@@ -1,4 +1,6 @@
-# SerialCtl V2.0.24
+# SerialCtl V2.0.25
+
+**开发基线，未正式发布。** 本阶段仅同步版本资料。恢复手动保存会话日志、清理命令栏底部常驻提示、排查并改善 SSH 与串口刷屏卡顿，均待后续实现和复测。实际验证见 [V2.0.25 开发说明](RELEASE-NOTES-V2.0.25.md)。
 
 Win7 SP1 x64 原生便携程序。解压后 serialctl.exe、固定 plink.exe 与 psftp.exe 保持同目录；Windows 主程序不需要 Python、.NET 或另外安装 VC Runtime。NI-VISA 18 完整离线驱动保持 drivers 目录，仅电源 USB 访问需要相应驱动。
 
