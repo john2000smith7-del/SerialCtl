@@ -68,6 +68,80 @@ struct AiPaneTestAccess {
     static void SetBusy(AiPane& pane, bool busy) { pane.busy_ = busy; }
 };
 struct AiDeviceTestAccess {
+    // Runs without the application's normal startup, real input, or any
+    // writes to the user's SerialCtl profile.
+    static void RunLogCommandUi(HWND parent) {
+        wchar_t dir[MAX_PATH]{}, ini[MAX_PATH]{};
+        Require(GetTempPathW(MAX_PATH, dir) && GetTempFileNameW(dir, L"sct", 0, ini), "Create private INI fixture");
+        struct IniFile { const wchar_t* path; ~IniFile() { DeleteFileW(path); } } fixture{ini};
+        Require(WritePrivateProfileStringW(L"Unrelated", L"Keep", L"7", ini), "Seed legacy ANSI settings");
+        Require(MainWindow::ReadManualLogPath(ini).empty(), "Old settings must have no remembered log");
+        const auto original = (std::filesystem::path(dir) / L"\u65e5\u5fd7 \u76ee\u5f55" / L"\u2022 \u4f1a\u8bdd 1.log").wstring();
+        const auto finalPath = (std::filesystem::path(original).parent_path() / L"\u4f1a\u8bdd 2.log").wstring();
+        {
+            MainWindow main;
+            main.uiSettingsPath_ = ini;
+            using Origin = MainWindow::LogExportOrigin;
+            auto complete = [&](Origin origin, const std::wstring& path, bool success, bool cancelled) {
+                auto job = std::make_shared<MainWindow::LogExportJob>();
+                job->destination = path;
+                job->origin = origin;
+                job->success = success;
+                job->cancel = cancelled;
+                job->done = true;
+                main.logExportJob_ = job;
+                main.PollLogExport();
+            };
+            complete(Origin::ManualSessionSave, original, true, false);
+            Require(main.lastManualLogPath_ == original, "Successful manual export must be remembered");
+            complete(Origin::Other, finalPath, true, false);
+            complete(Origin::ManualSessionSave, finalPath, false, false);
+            complete(Origin::ManualSessionSave, finalPath, false, true);
+            Require(main.lastManualLogPath_ == original, "Other, failed and cancelled exports must not overwrite the record");
+        }
+        Require(MainWindow::ReadManualLogPath(ini) == original, "Unicode path must survive ANSI INI write and reload");
+        {
+            MainWindow main;
+            main.uiSettingsPath_ = ini;
+            main.RememberManualLogSave(original);
+            auto job = std::make_shared<MainWindow::LogExportJob>();
+            job->destination = finalPath;
+            job->origin = MainWindow::LogExportOrigin::ManualSessionSave;
+            job->success = true;
+            job->done = true;
+            main.logExportJob_ = job;
+            main.RequestShutdown();
+            main.WaitForShutdown();
+            main.shutdownComplete_ = true;
+        }
+        Require(MainWindow::ReadManualLogPath(ini) == finalPath &&
+            GetPrivateProfileIntW(L"Unrelated", L"Keep", 0, ini) == 7,
+            "Shutdown must retain the last committed manual export and unrelated settings");
+
+        CommandNotebook notebook;
+        Require(notebook.Create(parent, 780), "Create native command notebook");
+        const auto font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+        for (bool dark : {false, true}) {
+            notebook.Style(dark, 96, font, font);
+            for (int width : {228, 360}) {
+                MoveWindow(notebook.Handle(), 0, 0, width, 320, FALSE);
+                RECT editor{};
+                GetWindowRect(notebook.Editor(), &editor);
+                MapWindowPoints(nullptr, notebook.Handle(), reinterpret_cast<POINT*>(&editor), 2);
+                Require(editor.left > 0 && editor.right == width - 16 && editor.bottom == 320 - 16,
+                    "Editor must fill the former footer except the scrollbar lanes, with a line-number gutter");
+                const HWND run = GetDlgItem(notebook.Handle(), 412);
+                notebook.State(true, true);
+                Require(MainWindow::ControlText(run) == L"\u6682\u505c\u53d1\u9001" && IsWindowEnabled(run),
+                    "Running state retains an enabled accessible Stop action");
+                notebook.State(false, false);
+                Require(!IsWindowEnabled(run), "Run disables without a writable target");
+            }
+        }
+        DestroyWindow(notebook.Handle());
+        std::cout << "[PASS] Manual log completion gating, ANSI INI Unicode round-trip and shutdown; native narrow/wide notebook geometry in both palettes\n";
+    }
+
     static void RunTransferPaneLayout(HWND parent) {
         constexpr int dpi = 120;
         const auto font = CreateFontW(-MulDiv(13, dpi, 96), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
@@ -2068,7 +2142,8 @@ int main(int argc, char **argv) {
     int result = 0;
     try {
         const std::string_view mode = argc < 2 ? "" : argv[1];
-        if (mode == "--transfer-layout") serialctl::AiDeviceTestAccess::RunTransferPaneLayout(parent);
+        if (mode == "--log-command-ui") serialctl::AiDeviceTestAccess::RunLogCommandUi(parent);
+        else if (mode == "--transfer-layout") serialctl::AiDeviceTestAccess::RunTransferPaneLayout(parent);
         else if (mode == "--ssh-save-layout") serialctl::AiDeviceTestAccess::RunSshSaveLayout(parent);
         else if (mode == "--serial-card-title") serialctl::AiDeviceTestAccess::RunSerialCardTitle();
         else if (mode == "--terminal-register") serialctl::AiDeviceTestAccess::RunTerminalRegisterUi(parent);

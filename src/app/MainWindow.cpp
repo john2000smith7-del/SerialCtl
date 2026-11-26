@@ -186,7 +186,8 @@ enum TerminalMenuId {
     IdMenuEncodingCmdAuto,
     IdMenuNetworkDiagnostics,
     IdMenuCancelLogExport,
-    IdMenuContinuousLog
+    IdMenuContinuousLog,
+    IdMenuOpenLastManualLog
 };
 
 enum LineEndingMenuId {
@@ -761,6 +762,59 @@ std::wstring JoinLocalPath(const std::wstring& directory, const std::wstring& na
     return directory + L"\\" + name;
 }
 
+bool IsExistingDirectory(const std::wstring& path) {
+    if (path.empty()) return false;
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+UiSettingsWriter::Entry ManualLogPathEntry(const std::wstring& path) {
+    // Legacy settings.ini may be ANSI. An ASCII JSON array preserves Unicode
+    // on any system code page and prevents INI from stripping JSON quotes.
+    auto entry = Json::array({WideToMultiByte(path, CP_UTF8)}).dump(-1, ' ', true);
+    return {L"Logs", L"LastManualSavePath", std::wstring(entry.begin(), entry.end())};
+}
+
+struct ShellApartment {
+    HRESULT result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    ~ShellApartment() { if (SUCCEEDED(result)) CoUninitialize(); }
+};
+
+template<class T> struct ShellPtr {
+    T* value = nullptr;
+    ~ShellPtr() { if (value) value->Release(); }
+};
+
+// SetFolder explicitly selects the directory on Win7 even if another common
+// dialog has since used a different location. Once shown, do not reopen on cancel.
+bool ShowLogSaveInFolder(HWND owner, const std::wstring& folder, const wchar_t* name, std::wstring& destination) {
+    ShellApartment apartment;
+    if (FAILED(apartment.result)) return false;
+    ShellPtr<IFileSaveDialog> dialog;
+    ShellPtr<IShellItem> item;
+    if (FAILED(CoCreateInstance(__uuidof(FileSaveDialog), nullptr, CLSCTX_INPROC_SERVER,
+            IID_PPV_ARGS(&dialog.value))) ||
+        FAILED(SHCreateItemFromParsingName(folder.c_str(), nullptr, IID_PPV_ARGS(&item.value)))) return false;
+    const COMDLG_FILTERSPEC filters[] = {{L"日志文件 (*.log)", L"*.log"},
+        {L"文本文件 (*.txt)", L"*.txt"}, {L"所有文件 (*.*)", L"*.*"}};
+    DWORD options = 0;
+    if (FAILED(dialog.value->GetOptions(&options)) || FAILED(dialog.value->SetOptions(
+            options | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM)) ||
+        FAILED(dialog.value->SetFileTypes(static_cast<UINT>(std::size(filters)), filters)) ||
+        FAILED(dialog.value->SetDefaultExtension(L"log")) || FAILED(dialog.value->SetFileName(name)) ||
+        FAILED(dialog.value->SetFolder(item.value))) return false;
+    if (SUCCEEDED(dialog.value->Show(owner))) {
+        ShellPtr<IShellItem> selected;
+        PWSTR path = nullptr;
+        if (SUCCEEDED(dialog.value->GetResult(&selected.value)) &&
+            SUCCEEDED(selected.value->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
+            const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> ownedPath(path, &CoTaskMemFree);
+            destination = path;
+        }
+    }
+    return true;
+}
+
 bool ExistingLocalPathsReferToSameFile(
     const std::wstring& left, const std::wstring& right) {
     if (CompareStringOrdinal(left.c_str(), -1, right.c_str(), -1, TRUE) == CSTR_EQUAL)
@@ -1020,7 +1074,14 @@ void MainWindow::WaitForShutdown() {
     if (serialPortScanThread_.joinable()) serialPortScanThread_.join();
     JoinLogExport();
     connectionCleanup_.Drain();
-    uiSettingsWriter_.Stop();
+    // The closing window does not consume export completion messages. A
+    // worker that already replaced the destination still counts as a save.
+    if (logExportJob_ && logExportJob_->SavedManualSessionLog() && !uiSettingsPath_.empty()) {
+        uiSettingsWriter_.Stop(UiSettingsWriter::Snapshot{
+            uiSettingsPath_, {ManualLogPathEntry(logExportJob_->destination)}});
+    } else {
+        uiSettingsWriter_.Stop();
+    }
 }
 
 void MainWindow::FinishShutdown() {
@@ -4363,7 +4424,7 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
         }
         const bool utility = id == IdMenuSaveLog || id == IdMenuClear || id == IdMenuCopy || id == IdMenuPaste ||
                              id == IdMenuSelectAll || id == IdSendSelectionToAi || id == IdMenuNetworkDiagnostics ||
-                             id == IdMenuCancelLogExport;
+                             id == IdMenuCancelLogExport || id == IdMenuOpenLastManualLog;
         if (utility) {
             RECT text = rect;
             text.left += Ui::Scale(38);
@@ -4380,6 +4441,7 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
                             : id == IdMenuPaste           ? UiGlyph::Paste
                             : id == IdMenuSelectAll       ? UiGlyph::SelectAll
                             : id == IdMenuCancelLogExport ? UiGlyph::Stop
+                            : id == IdMenuOpenLastManualLog ? UiGlyph::Folder
                                                           : UiGlyph::Document);
             DrawTextSimple(dc, ControlText(item.hwndItem), text, color, uiFont_,
                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -7540,7 +7602,7 @@ void MainWindow::AppendStatus(const std::wstring& text, bool isError) {
 }
 
 void MainWindow::StartLogExport(const std::wstring &source, const std::wstring &destination,
-                                std::uint64_t total, LogExportTask task) {
+                                std::uint64_t total, LogExportTask task, LogExportOrigin origin) {
     PollLogExport();
     if (logExportJob_) {
         if (!statusIsError_ && macro_.RunningIndex() < 0)
@@ -7550,6 +7612,7 @@ void MainWindow::StartLogExport(const std::wstring &source, const std::wstring &
     auto job = std::make_shared<LogExportJob>();
     job->source = source;
     job->destination = destination;
+    job->origin = origin;
     job->total.store(total);
     logExportJob_ = job;
     if (measurePaint_) {
@@ -7591,6 +7654,7 @@ void MainWindow::StartLogExport(const std::wstring &source, const std::wstring &
 }
 
 void MainWindow::PollLogExport() {
+    if (closing_) return;
     auto job = logExportJob_;
     if (!job) return;
     std::wstring notice;
@@ -7598,6 +7662,7 @@ void MainWindow::PollLogExport() {
     if (job->done.load(std::memory_order_acquire)) {
         if (logExportThread_.joinable()) logExportThread_.join();
         failed = !job->success && !job->cancel.load();
+        if (job->SavedManualSessionLog()) RememberManualLogSave(job->destination);
         notice = job->success ? L"日志已保存：" + job->destination + L" · " + job->source :
             job->error + L" · " + job->source;
         logExportJob_.reset();
@@ -7701,25 +7766,29 @@ void MainWindow::SaveCurrentLog(HWND owner) {
     const auto sessionId = activeSession_ ? activeSession_->id : 0;
     const auto originalPath = hasLogger ? logger_->Path() : std::wstring();
     wchar_t path[MAX_PATH] = L"SerialCtl-会话日志.log";
-    if (hasLogger) {
-        const size_t slash = logger_->Path().find_last_of(L"\\/");
-        const std::wstring fileName = slash == std::wstring::npos ? logger_->Path() : logger_->Path().substr(slash + 1);
-        if (!fileName.empty() && fileName.size() < std::size(path)) wcscpy_s(path, fileName.c_str());
+    const auto name = LocalFileNameOf(originalPath);
+    if (!name.empty() && name.size() < std::size(path)) wcscpy_s(path, name.c_str());
+    const auto folder = std::filesystem::path(lastManualLogPath_).parent_path().wstring();
+    std::wstring destination;
+    const bool rememberedFolderAvailable = IsExistingDirectory(folder);
+    if (!rememberedFolderAvailable || !ShowLogSaveInFolder(owner ? owner : window_, folder, path, destination)) {
+        OPENFILENAMEW dialog{};
+        dialog.lStructSize = sizeof(dialog);
+        dialog.hwndOwner = owner ? owner : window_;
+        dialog.lpstrFilter = L"日志文件 (*.log)\0*.log\0文本文件 (*.txt)\0*.txt\0所有文件 (*.*)\0*.*\0";
+        dialog.lpstrFile = path;
+        dialog.nMaxFile = static_cast<DWORD>(std::size(path));
+        dialog.lpstrInitialDir = rememberedFolderAvailable ? folder.c_str() : nullptr;
+        dialog.lpstrDefExt = L"log";
+        dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        if (!GetSaveFileNameW(&dialog)) return;
+        destination = path;
     }
-    OPENFILENAMEW dialog{};
-    dialog.lStructSize = sizeof(dialog);
-    dialog.hwndOwner = owner ? owner : window_;
-    dialog.lpstrFilter = L"日志文件 (*.log)\0*.log\0文本文件 (*.txt)\0*.txt\0所有文件 (*.*)\0*.*\0";
-    dialog.lpstrFile = path;
-    dialog.nMaxFile = static_cast<DWORD>(std::size(path));
-    dialog.lpstrDefExt = L"log";
-    dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
-    if (!GetSaveFileNameW(&dialog)) return;
+    if (destination.empty()) return;
     if (!activeSession_ || activeSession_->id != sessionId || (hasLogger && (!logger_ || logger_->Path() != originalPath))) {
         AppendStatus(L"原会话已切换或关闭，日志未保存；请重新选择会话", true);
         return;
     }
-    const std::wstring destination = path;
     if (!hasLogger) {
         const std::string utf8 = WideToMultiByte(activeSession_->terminal.ScreenText(100000), CP_UTF8);
         HANDLE file = CreateFileW(destination.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -7734,6 +7803,7 @@ void MainWindow::SaveCurrentLog(HWND owner) {
         if (!ok) {
             AppendStatus(L"保存终端日志失败：" + error, true);
         } else {
+            RememberManualLogSave(destination);
             logExportNotice_ = L"已保存当前终端屏幕日志";
             if (!statusIsError_ && macro_.RunningIndex() < 0)
                 AppendStatus(logExportNotice_, false);
@@ -7746,7 +7816,47 @@ void MainWindow::SaveCurrentLog(HWND owner) {
         [logger, point, destination](std::wstring& error, const std::atomic<bool>* cancel,
                                      const SessionLogger::ExportProgress& progress) {
             return logger->SaveCopy(destination, point, error, cancel, progress);
-        });
+        }, LogExportOrigin::ManualSessionSave);
+}
+
+void MainWindow::RememberManualLogSave(const std::wstring& path) {
+    lastManualLogPath_ = path;
+    SaveUiState();
+}
+
+void MainWindow::OpenLastManualLog(HWND owner) {
+    const auto path = lastManualLogPath_;
+    if (path.empty()) return;
+    const auto folder = std::filesystem::path(path).parent_path().wstring();
+    auto notify = [&](const wchar_t* text) { MessageBoxW(owner ? owner : window_, text,
+        L"打开上次保存位置", MB_OK | MB_ICONINFORMATION); };
+    if (!IsExistingDirectory(folder)) {
+        notify(L"上次保存的目录不可用。请使用“保存日志…”重新选择位置。");
+        return;
+    }
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    const bool fileExists = attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+    ShellApartment apartment;
+    if (fileExists) {
+        PIDLIST_ABSOLUTE raw = nullptr;
+        if (SUCCEEDED(apartment.result) &&
+            SUCCEEDED(SHParseDisplayName(path.c_str(), nullptr, &raw, 0, nullptr))) {
+            const auto opened = SHOpenFolderAndSelectItems(raw, 0, nullptr, 0);
+            CoTaskMemFree(raw);
+            if (SUCCEEDED(opened)) return;
+        }
+    }
+    // Open the directory itself, not its parent with the directory selected.
+    // Also cover a file disappearing between the attributes check and selection.
+    const DWORD current = GetFileAttributesW(path.c_str());
+    if (current == INVALID_FILE_ATTRIBUTES || (current & FILE_ATTRIBUTE_DIRECTORY)) {
+        if (reinterpret_cast<INT_PTR>(ShellExecuteW(owner ? owner : window_, L"explore",
+                folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32) {
+            notify(L"上次保存的日志文件已不存在，已打开原目录。");
+            return;
+        }
+    }
+    notify(L"无法打开上次保存位置。请检查该路径，或使用“保存日志…”重新选择位置。");
 }
 
 void MainWindow::SaveNetworkDiagnostics(HWND owner) {
@@ -7905,6 +8015,7 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         const bool canSaveLog = hasSession && !self->logExportJob_ &&
             ((self->logger_ && !self->logger_->Path().empty()) || self->activeSession_->terminal.DisplayLineCount() > 0);
         enable(IdMenuSaveLog, canSaveLog);
+        enable(IdMenuOpenLastManualLog, !self->lastManualLogPath_.empty());
         enable(IdMenuCancelLogExport, self->logExportJob_ && !self->logExportJob_->cancel.load());
         const auto note = self->logExportNotice_.empty() ?
             std::wstring(L"保存/取消仅影响选项；操作立即执行。") : self->logExportNotice_;
@@ -7981,11 +8092,12 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
             hasSession && self->activeSession_->rawTrace ? BST_CHECKED : BST_UNCHECKED);
         add(L"STATIC", L"会话操作 · 点击立即执行", -1, 16, 208, 404, 24);
         add(L"BUTTON", L"保存日志…", IdMenuSaveLog, 16, 240, 196, 32, button);
-        add(L"BUTTON", L"清空终端", IdMenuClear, 224, 240, 196, 32, button);
+        add(L"BUTTON", L"打开上次保存位置", IdMenuOpenLastManualLog, 224, 240, 196, 32, button);
         add(L"BUTTON", L"复制", IdMenuCopy, 16, 280, 128, 32, button);
         add(L"BUTTON", L"粘贴", IdMenuPaste, 156, 280, 128, 32, button);
         add(L"BUTTON", L"全选", IdMenuSelectAll, 296, 280, 124, 32, button);
-        add(L"BUTTON", L"发送选中内容到 AI", IdSendSelectionToAi, 16, 320, 404, 32, button);
+        add(L"BUTTON", L"发送选中内容到 AI", IdSendSelectionToAi, 16, 320, 196, 32, button);
+        add(L"BUTTON", L"清空终端", IdMenuClear, 224, 320, 196, 32, button);
         add(L"STATIC", L"本程序实例 · 诊断与日志导出", -1, 16, 364, 404, 24);
         add(L"BUTTON", L"保存网络连接诊断…", IdMenuNetworkDiagnostics, 16, 392, 196, 32, button);
         add(L"BUTTON", L"取消日志导出", IdMenuCancelLogExport, 224, 392, 196, 32, button);
@@ -8194,7 +8306,7 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
             return TRUE;
         }
         if (id == IdMenuNetworkDiagnostics || id == IdMenuCancelLogExport ||
-            id == IdMenuSaveLog || id == IdMenuClear ||
+            id == IdMenuSaveLog || id == IdMenuOpenLastManualLog || id == IdMenuClear ||
             id == IdMenuCopy || id == IdMenuPaste || id == IdMenuSelectAll) {
             refresh();
             if (IsWindowEnabled(GetDlgItem(dialog, id))) self->ExecuteTerminalAction(id, dialog);
@@ -8258,6 +8370,9 @@ void MainWindow::ExecuteTerminalAction(UINT command, HWND owner) {
     }
     case IdMenuSaveLog:
         SaveCurrentLog(owner);
+        break;
+    case IdMenuOpenLastManualLog:
+        OpenLastManualLog(owner);
         break;
     case IdMenuContinuousLog:
         ToggleContinuousLogSave(owner);
@@ -9139,6 +9254,19 @@ std::wstring MainWindow::BootProfileKey(const SessionState& session) const {
     return key;
 }
 
+std::wstring MainWindow::ReadManualLogPath(const std::wstring& settings) {
+    wchar_t buffer[32768]{};
+    const DWORD size = GetPrivateProfileStringW(L"Logs", L"LastManualSavePath", L"", buffer,
+        static_cast<DWORD>(std::size(buffer)), settings.c_str());
+    if (!size || size >= std::size(buffer) - 1) return {};
+    const auto entry = Json::parse(WideToMultiByte(buffer, CP_UTF8), nullptr, false);
+    if (!entry.is_array() || entry.size() != 1 || !entry[0].is_string()) return {};
+    const auto& value = entry[0].get_ref<const std::string&>();
+    if (value.find('\0') != std::string::npos) return {};
+    const auto path = MultiByteToWide(reinterpret_cast<const std::uint8_t*>(value.data()), value.size(), CP_UTF8);
+    return std::filesystem::path(path).is_absolute() && !LocalFileNameOf(path).empty() ? path : std::wstring{};
+}
+
 void MainWindow::LoadUiState() {
     std::wstring directory = DirectoryOf(DefaultCommandsPath());
     if (directory.empty()) {
@@ -9148,6 +9276,7 @@ void MainWindow::LoadUiState() {
     }
     uiSettingsPath_ = JoinLocalPath(directory, L"settings.ini");
     const std::wstring &path = uiSettingsPath_;
+    lastManualLogPath_ = ReadManualLogPath(path);
     serialF2CustomEnabled_ = GetPrivateProfileIntW(L"Shortcuts", L"SerialF2Custom", 1, path.c_str()) != 0;
     petSettings_.character = static_cast<pet::Character>(GetPrivateProfileIntW(L"Pet", L"Character", 0, path.c_str()));
     petSettings_.enabled = GetPrivateProfileIntW(L"Pet", L"Enabled", 1, path.c_str()) != 0;
@@ -9228,6 +9357,7 @@ void MainWindow::SaveUiState() {
     }
     UiSettingsWriter::Snapshot snapshot;
     snapshot.path = uiSettingsPath_;
+    if (!lastManualLogPath_.empty()) snapshot.entries.push_back(ManualLogPathEntry(lastManualLogPath_));
     auto add = [&](const wchar_t *section, const wchar_t *key, int value) {
         snapshot.entries.push_back({section, key, std::to_wstring(value)});
     };
@@ -10550,8 +10680,9 @@ void MainWindow::RefreshCommandList() { UpdateCommandActions(); }
 void MainWindow::UpdateCommandActions() {
     if (!commandList_) return;
     const auto transfer=xfer_.State();
-    notebook_.State(activeSession_ && !activeSession_->disconnecting && !activeSession_->disconnected && connection_ && connection_->IsConnected()&&!(transfer.busy&&activeSession_&&transfer.session==activeSession_->id),macro_.Running(),macro_.Accepted(),macro_.Total(),
-        activeSession_ ? L"发送至 " + activeSession_->name : L"");
+    notebook_.State(activeSession_ && !activeSession_->disconnecting && !activeSession_->disconnected &&
+        connection_ && connection_->IsConnected() && !(transfer.busy && transfer.session == activeSession_->id),
+        macro_.Running());
 }
 
 void MainWindow::UpdateCommandDrag(POINT point, bool edgeScroll) {

@@ -91,11 +91,16 @@ private:
         uint16_t mcpPort = 7080;
     };
 
+    enum class LogExportOrigin { Other, ManualSessionSave };
     struct LogExportJob {
         std::atomic<bool> cancel{false}, done{false}, copying{false};
         std::atomic<std::uint64_t> copied{0}, total{0};
         std::wstring source, destination, error;
+        LogExportOrigin origin = LogExportOrigin::Other;
         bool success = false;
+        bool SavedManualSessionLog() const {
+            return success && origin == LogExportOrigin::ManualSessionSave;
+        }
     };
     using LogExportTask = std::function<bool(std::wstring &, const std::atomic<bool> *,
                                             const SessionLogger::ExportProgress &)>;
@@ -257,7 +262,11 @@ private:
     void AppendStatus(const std::wstring& text, bool isError);
     void RefreshStatusDisplay();
     void SaveCurrentLog(HWND owner = nullptr);
-    void StartLogExport(const std::wstring &, const std::wstring &, std::uint64_t, LogExportTask);
+    void OpenLastManualLog(HWND owner);
+    void RememberManualLogSave(const std::wstring &path);
+    static std::wstring ReadManualLogPath(const std::wstring &settings);
+    void StartLogExport(const std::wstring &, const std::wstring &, std::uint64_t, LogExportTask,
+                        LogExportOrigin origin = LogExportOrigin::Other);
     void ToggleContinuousLogSave(HWND owner);
     void PollLogExport();
     void CancelLogExport();
@@ -431,6 +440,7 @@ private:
     AiPetPane aiPet_;
     pet::Settings petSettings_;
     std::wstring uiSettingsPath_;
+    std::wstring lastManualLogPath_;
     UiSettingsWriter uiSettingsWriter_;
     bool aiVisible_ = false;
     bool aiMonitorCollapsed_ = false;

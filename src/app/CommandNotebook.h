@@ -34,7 +34,7 @@ class CommandNotebook {
         SendMessageW(editor_, EM_SETMODIFY, FALSE, 0);
         InvalidateRect(window_, nullptr, FALSE);
     }
-    void State(bool writable, bool running, size_t sent = 0, size_t total = 0, std::wstring target = {});
+    void State(bool writable, bool running);
     void Selection(LONG a, LONG b);
     void SelectLine(size_t line);
     std::vector<std::wstring> SelectedCommands() const;
@@ -86,9 +86,8 @@ class CommandNotebook {
     int wheelRemainder_ = 0;
     int lastLayoutWidth_ = -1, lastLayoutHeight_ = -1, lastLayoutDpi_ = 0, lastLayoutGutter_ = -1;
     unsigned interval_ = 500;
-    size_t sent_ = 0, total_ = 0;
     CHARRANGE selection_{0, 0};
-    std::wstring text_, name_ = L"命令笔记.txt", target_;
+    std::wstring text_, name_ = L"命令笔记.txt";
     std::vector<CommandLine> lines_{{0, 0, 0}};
     RECT vertical_{}, horizontal_{};
 };
