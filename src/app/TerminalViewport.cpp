@@ -170,7 +170,7 @@ void TerminalViewport::ShowRegisterPreview(HWND window, std::wstring_view select
     registerPreview_ = RegisterPreview{*value, std::wstring(selection)};
     registerCardBounds_ = {};
     registerBitBounds_.fill(RECT{});
-    cache_.valid = false;
+    InvalidateRenderFrames();
     InvalidateRect(window, nullptr, FALSE);
 }
 
@@ -179,45 +179,35 @@ void TerminalViewport::DismissRegisterPreview(HWND window) {
     registerPreview_.reset();
     registerCardBounds_ = {};
     registerBitBounds_.fill(RECT{});
-    cache_.valid = false;
+    InvalidateRenderFrames();
     if (window) InvalidateRect(window, nullptr, FALSE);
 }
 
 void TerminalViewport::SetSearchHighlights(const State* owner, std::shared_ptr<const std::vector<TerminalSearchMatch>> matches,
                                            int currentIndex, std::uint64_t revision) {
+    if ((searchMatches_ && !searchMatches_->empty()) || (matches && !matches->empty()))
+        InvalidateRenderFrames();
     searchOwner_ = owner;
     searchMatches_ = std::move(matches);
     searchCurrentIndex_ = currentIndex;
     searchRevision_ = revision;
-    cache_.valid = false;
 }
 
 void TerminalViewport::ClearSearchHighlights() {
     if (!searchOwner_ && !searchMatches_ && searchCurrentIndex_ == -1 && searchRevision_ == 0)
         return;
+    if (searchMatches_ && !searchMatches_->empty()) InvalidateRenderFrames();
     searchOwner_ = nullptr;
     searchMatches_.reset();
     searchCurrentIndex_ = -1;
     searchRevision_ = 0;
-    cache_.valid = false;
 }
 
-namespace {
-struct FrameKey {
-    const TerminalViewport::State* state = nullptr;
-    std::uint64_t revision = 0;
-    int width = 0, height = 0, scroll = 0, horizontal = 0;
-    size_t anchorLine = 0, focusLine = 0;
-    int anchorColumn = 0, focusColumn = 0;
-    bool selection = false, newOutput = false, focused = false;
-    bool dark = false, timestamps = false, liveMonitor = false;
-    int mode = -1;
-    HFONT font = nullptr, smallFont = nullptr;
-    std::wstring draft;
-    size_t draftCursor = 0;
-    std::uint64_t searchRevision = 0;
-    bool operator==(const FrameKey& other) const {
-        return state == other.state && revision == other.revision &&
+bool TerminalViewport::FrameKey::CompatibleWith(const FrameKey& other) const {
+    return state == other.state && window == other.window &&
+               bufferGeneration == other.bufferGeneration && screenGeneration == other.screenGeneration &&
+               grid.cellWidth == other.grid.cellWidth && grid.lineHeight == other.grid.lineHeight &&
+               grid.columns == other.grid.columns && grid.rows == other.grid.rows &&
                width == other.width && height == other.height &&
                scroll == other.scroll && horizontal == other.horizontal &&
                anchorLine == other.anchorLine && focusLine == other.focusLine &&
@@ -227,12 +217,13 @@ struct FrameKey {
                timestamps == other.timestamps && liveMonitor == other.liveMonitor &&
                mode == other.mode && font == other.font && smallFont == other.smallFont &&
                draft == other.draft && draftCursor == other.draftCursor &&
-               searchRevision == other.searchRevision;
-    }
-};
+               emptyHint == other.emptyHint && searchRevision == other.searchRevision;
+}
 
+namespace {
 struct RenderFrameParams {
     int width = 0, height = 0;
+    int scrollbarLaneWidth = 0, timestampGap = 0;
     int padding = 0, textLeft = 0, cellWidth = 8, lineHeight = 16, columns = 80, rows = 24;
     int horizontalOffset = 0, scrollOffset = 0;
     size_t topLine = 0, totalLines = 0;
@@ -244,7 +235,7 @@ struct RenderFrameParams {
     int cursorColumn = 0;
     bool vScrollVisible = false, hScrollVisible = false;
     bool liveMonitor = false;
-    RECT vThumb{}, hThumb{};
+    RECT vThumb{}, hThumb{}, newOutputRect{};
     HFONT font = nullptr, smallFont = nullptr;
     int radius3 = 3, radiusCard = 6, outerRadius = 8;
     std::vector<TerminalSearchHighlightSpan> searchHighlights;
@@ -280,7 +271,7 @@ void RenderTerminalSurface(HDC buffer, const RECT& client, const RenderFramePara
         HFONT previousFont = reinterpret_cast<HFONT>(SelectObject(buffer, p.font));
         SetBkMode(buffer, TRANSPARENT);
         const int availableColumns = std::max(0,
-            (static_cast<int>(client.right) - p.textLeft - Ui::OverlayScrollLaneWidth) /
+            (static_cast<int>(client.right) - p.textLeft - p.scrollbarLaneWidth) /
                 std::max(1, p.cellWidth));
         std::wstring text;
         std::vector<int> advances;
@@ -299,7 +290,7 @@ void RenderTerminalSurface(HDC buffer, const RECT& client, const RenderFramePara
             const TerminalLine& line = lineAt(lineIndex);
             const int y = p.padding + viewRow * p.lineHeight;
             if (p.showTimestamps && !line.timestamp.empty()) {
-                RECT timestampRect{p.padding, y, p.textLeft - Ui::Gap, y + p.lineHeight};
+                RECT timestampRect{p.padding, y, p.textLeft - p.timestampGap, y + p.lineHeight};
                 DrawTextSimple(buffer, line.timestamp, timestampRect, colors.muted,
                     p.smallFont, DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
                 ++gdiCalls;
@@ -419,7 +410,7 @@ void RenderTerminalSurface(HDC buffer, const RECT& client, const RenderFramePara
             ++gdiCalls;
         }
         if (p.showNewOutput) {
-            const RECT notification = TerminalNewOutputRect(client, p.hScrollVisible);
+            const RECT& notification = p.newOutputRect;
             DrawRoundedBox(buffer, notification, p.radiusCard, colors.accentSoft, colors.accent);
             DrawTextSimple(buffer, L"↓  新输出", notification, UiAccentInk(p.dark),
                 p.smallFont, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -474,25 +465,43 @@ struct TerminalViewport::AsyncRasterizer {
         if (worker_.joinable()) worker_.join();
     }
 
-    bool TryConsume(const FrameKey& key, std::vector<std::uint32_t>& outPixels) {
+    std::optional<std::uint64_t> TryConsume(const FrameKey& key, std::uint64_t displayedRevision,
+                                            std::vector<std::uint32_t>& outPixels) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!readyValid_ || !(readyKey_ == key)) return false;
-        outPixels = readyPixels_;
-        return true;
+        if (!readyValid_ || !readyKey_.CompatibleWith(key) ||
+            readyKey_.revision <= displayedRevision || readyKey_.revision > key.revision) return {};
+        readyValid_ = false;
+        outPixels.swap(readyPixels_);
+        return readyKey_.revision;
+    }
+
+    bool NeedsJob(const FrameKey& key) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return !HasJob(key);
+    }
+
+    void Discard() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        pendingJob_.reset();
+        readyValid_ = false;
+        active_ = false;
+        ++generation_;
     }
 
     void Submit(Job job) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (stop_) return;
-        if (readyValid_ && readyKey_ == job.key) return;
-        if (pendingJob_ && pendingJob_->key == job.key) return;
-        if (active_ && activeKey_ == job.key) return;
+        if (stop_ || HasJob(job.key)) return;
         pendingJob_ = std::move(job);
         if (!worker_.joinable()) worker_ = std::thread([this] { WorkerLoop(); });
         cv_.notify_one();
     }
 
 private:
+    bool HasJob(const FrameKey& key) const {
+        return (readyValid_ && readyKey_ == key) || (pendingJob_ && pendingJob_->key == key) ||
+               (active_ && activeKey_ == key);
+    }
+
     void WorkerLoop() {
         HDC memDc = nullptr;
         HBITMAP dib = nullptr;
@@ -542,6 +551,7 @@ private:
 
         for (;;) {
             Job job;
+            std::uint64_t generation;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 cv_.wait(lock, [&] { return stop_ || pendingJob_.has_value(); });
@@ -550,6 +560,7 @@ private:
                 pendingJob_.reset();
                 active_ = true;
                 activeKey_ = job.key;
+                generation = generation_;
             }
 
             bool rendered = false;
@@ -574,9 +585,10 @@ private:
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 active_ = false;
-                if (rendered && !stop_) {
+                if (!stop_ && generation == generation_) {
                     readyKey_ = std::move(job.key);
-                    readyPixels_.swap(scratchPixels);
+                    if (rendered) readyPixels_.swap(scratchPixels);
+                    else readyPixels_.clear(); // Notify the UI so the current frame can fall back to GDI.
                     readyValid_ = true;
                     notify = job.notifyWindow;
                 }
@@ -596,6 +608,7 @@ private:
     std::thread worker_;
     bool stop_ = false;
     bool active_ = false;
+    std::uint64_t generation_ = 0;
     FrameKey activeKey_;
     std::optional<Job> pendingJob_;
     bool readyValid_ = false;
@@ -605,6 +618,16 @@ private:
 
 TerminalViewport::TerminalViewport() = default;
 TerminalViewport::~TerminalViewport() = default;
+
+void TerminalViewport::InvalidateRenderFrames() {
+    displayed_.reset();
+    if (rasterizer_) rasterizer_->Discard();
+}
+
+void TerminalViewport::Clear() {
+    controller_.Clear();
+    InvalidateRenderFrames();
+}
 
 void TerminalViewport::Paint(HDC dc, HWND terminal_, State* activeSession_, const Options& options) {
     const auto paintStarted = std::chrono::steady_clock::now();
@@ -631,21 +654,15 @@ void TerminalViewport::Paint(HDC dc, HWND terminal_, State* activeSession_, cons
     const bool focused = GetFocus() == terminal_;
     const std::uint64_t effectiveSearchRevision =
         (activeSession_ && searchOwner_ == activeSession_ && searchMatches_ && !searchMatches_->empty()) ? searchRevision_ : 0;
-    const bool reusable = buffer != dc && cache_.valid && cache_.state == activeSession_ &&
-        cache_.revision == revision && cache_.bufferGeneration == paintBuffer_.Generation() &&
-        cache_.width == client.right && cache_.height == client.bottom &&
-        cache_.scroll == (activeSession_ ? activeSession_->terminalScrollOffset : 0) &&
-        cache_.horizontal == (activeSession_ ? activeSession_->terminalHorizontalOffset : 0) &&
-        cache_.anchorLine == input.anchorLine && cache_.focusLine == input.focusLine &&
-        cache_.anchorColumn == input.anchorColumn && cache_.focusColumn == input.focusColumn &&
-        cache_.selection == input.selectionActive &&
-        cache_.newOutput == (activeSession_ && activeSession_->terminalHasNewOutput) &&
-        cache_.focused == focused && cache_.dark == options.dark && cache_.timestamps == options.timestamps &&
-        cache_.liveMonitor == options.liveMonitor && cache_.mode == options.mode &&
-        cache_.font == options.font && cache_.smallFont == options.smallFont &&
-        cache_.draft == draft && cache_.draftCursor == draftCursor &&
-        cache_.emptyHint == options.emptyHint &&
-        cache_.searchRevision == effectiveSearchRevision;
+    FrameKey key{activeSession_, terminal_, revision, paintBuffer_.Generation(),
+        activeSession_ ? activeSession_->terminal.ScreenGeneration() : 0,
+        client.right, client.bottom, activeSession_ ? activeSession_->terminalScrollOffset : 0,
+        activeSession_ ? activeSession_->terminalHorizontalOffset : 0, Metrics(),
+        input.anchorLine, input.focusLine, input.anchorColumn, input.focusColumn, input.selectionActive,
+        activeSession_ && activeSession_->terminalHasNewOutput, focused, options.dark, options.timestamps,
+        options.liveMonitor, options.mode, options.font, options.smallFont, draft, std::wstring(options.emptyHint),
+        draftCursor, effectiveSearchRevision};
+    const bool reusable = buffer != dc && displayed_ && *displayed_ == key;
     if (reusable) {
         BitBlt(dc, 0, 0, client.right, client.bottom, buffer, 0, 0, SRCCOPY);
         if (options.measure)
@@ -654,26 +671,6 @@ void TerminalViewport::Paint(HDC dc, HWND terminal_, State* activeSession_, cons
     }
     const int savedBuffer = SaveDC(buffer);
     std::uint64_t gdiCalls = 1;
-
-    auto updateCache = [&] {
-        cache_.state = activeSession_;
-        cache_.revision = revision;
-        cache_.bufferGeneration = paintBuffer_.Generation();
-        cache_.width = client.right; cache_.height = client.bottom;
-        cache_.scroll = activeSession_ ? activeSession_->terminalScrollOffset : 0;
-        cache_.horizontal = activeSession_ ? activeSession_->terminalHorizontalOffset : 0;
-        cache_.anchorLine = input.anchorLine; cache_.focusLine = input.focusLine;
-        cache_.anchorColumn = input.anchorColumn; cache_.focusColumn = input.focusColumn;
-        cache_.selection = input.selectionActive;
-        cache_.newOutput = activeSession_ && activeSession_->terminalHasNewOutput;
-        cache_.focused = focused; cache_.dark = options.dark; cache_.timestamps = options.timestamps;
-        cache_.liveMonitor = options.liveMonitor; cache_.mode = options.mode;
-        cache_.font = options.font; cache_.smallFont = options.smallFont;
-        cache_.draft = draft; cache_.draftCursor = draftCursor;
-        cache_.emptyHint.assign(options.emptyHint);
-        cache_.searchRevision = effectiveSearchRevision;
-        cache_.valid = buffer != dc;
-    };
 
     if (activeSession_) {
         const TerminalModel& model = activeSession_->terminal;
@@ -704,6 +701,8 @@ void TerminalViewport::Paint(HDC dc, HWND terminal_, State* activeSession_, cons
             static_cast<int>(totalLines) - Metrics().rows);
         activeSession_->terminalScrollOffset = std::max(0,
             std::min(activeSession_->terminalScrollOffset, maximumOffset));
+        key.scroll = activeSession_->terminalScrollOffset;
+        key.horizontal = horizontalOffset;
         const size_t topLine = totalLines > static_cast<size_t>(Metrics().rows +
             activeSession_->terminalScrollOffset)
             ? totalLines - static_cast<size_t>(Metrics().rows +
@@ -748,6 +747,8 @@ void TerminalViewport::Paint(HDC dc, HWND terminal_, State* activeSession_, cons
         RenderFrameParams params;
         params.width = client.right;
         params.height = client.bottom;
+        params.scrollbarLaneWidth = Ui::OverlayScrollLaneWidth;
+        params.timestampGap = Ui::Gap;
         params.padding = padding;
         params.textLeft = textLeft;
         params.cellWidth = Metrics().cellWidth;
@@ -776,6 +777,7 @@ void TerminalViewport::Paint(HDC dc, HWND terminal_, State* activeSession_, cons
         params.liveMonitor = options.liveMonitor;
         params.vThumb = scroll.thumb;
         params.hThumb = horizontalScroll.thumb;
+        params.newOutputRect = TerminalNewOutputRect(client, horizontalScroll.visible);
         params.font = options.font;
         params.smallFont = options.smallFont;
         params.radius3 = Ui::Scale(3);
@@ -786,16 +788,12 @@ void TerminalViewport::Paint(HDC dc, HWND terminal_, State* activeSession_, cons
                 *searchMatches_, searchCurrentIndex_, topLine, topLine + static_cast<size_t>(Metrics().rows));
         }
 
-        if (!options.measure && buffer != dc && !registerPreview_) {
-            FrameKey key{activeSession_, revision, client.right, client.bottom,
-                activeSession_->terminalScrollOffset, activeSession_->terminalHorizontalOffset,
-                input.anchorLine, input.focusLine, input.anchorColumn, input.focusColumn,
-                input.selectionActive, activeSession_->terminalHasNewOutput, focused,
-                options.dark, options.timestamps, options.liveMonitor, options.mode,
-                options.font, options.smallFont, draft, draftCursor, effectiveSearchRevision};
-            std::vector<std::uint32_t> readyPixels;
-            if (rasterizer_ && rasterizer_->TryConsume(key, readyPixels) &&
-                readyPixels.size() == static_cast<size_t>(client.right) * static_cast<size_t>(client.bottom)) {
+        if (!options.measure && buffer != dc && !registerPreview_ && displayed_ &&
+            displayed_->CompatibleWith(key) && displayed_->revision <= revision) {
+            const auto ready = rasterizer_ ? rasterizer_->TryConsume(key, displayed_->revision, transferPixels_)
+                                           : std::optional<std::uint64_t>{};
+            bool failed = false;
+            if (ready && transferPixels_.size() == static_cast<size_t>(client.right) * static_cast<size_t>(client.bottom)) {
                 BITMAPINFO bmi{};
                 bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
                 bmi.bmiHeader.biWidth = client.right;
@@ -803,33 +801,33 @@ void TerminalViewport::Paint(HDC dc, HWND terminal_, State* activeSession_, cons
                 bmi.bmiHeader.biPlanes = 1;
                 bmi.bmiHeader.biBitCount = 32;
                 bmi.bmiHeader.biCompression = BI_RGB;
-                SetDIBitsToDevice(buffer, 0, 0, client.right, client.bottom, 0, 0, 0, client.bottom,
-                                  readyPixels.data(), &bmi, DIB_RGB_COLORS);
-                BitBlt(dc, 0, 0, client.right, client.bottom, buffer, 0, 0, SRCCOPY);
-                updateCache();
-                RestoreDC(buffer, savedBuffer);
-                return;
+                if (SetDIBitsToDevice(buffer, 0, 0, client.right, client.bottom, 0, 0, 0, client.bottom,
+                                     transferPixels_.data(), &bmi, DIB_RGB_COLORS) == client.bottom)
+                    displayed_->revision = *ready; // The buffer represents the completed frame, not the live model.
+                else failed = true;
+            } else if (ready) {
+                failed = true;
             }
-            if (cache_.valid && cache_.state == activeSession_ &&
-                cache_.width == client.right && cache_.height == client.bottom &&
-                cache_.bufferGeneration == paintBuffer_.Generation() &&
-                cache_.dark == options.dark) {
-                if (!rasterizer_) rasterizer_ = std::make_unique<AsyncRasterizer>();
-                AsyncRasterizer::Job job;
-                job.key = std::move(key);
-                job.params = params;
-                job.params.font = nullptr;
-                job.params.smallFont = nullptr;
-                job.hasFontLog = options.font && GetObjectW(options.font, sizeof(LOGFONTW), &job.fontLog) > 0;
-                job.hasSmallFontLog = options.smallFont && GetObjectW(options.smallFont, sizeof(LOGFONTW), &job.smallFontLog) > 0;
-                job.notifyWindow = terminal_;
-                const size_t endLine = std::min(totalLines, topLine + static_cast<size_t>(Metrics().rows));
-                if (endLine > topLine) {
-                    job.visibleLines.reserve(endLine - topLine);
-                    for (size_t i = topLine; i < endLine; ++i)
-                        job.visibleLines.push_back(displayLine(i));
+            if (!failed) {
+                // Showing an intermediate frame never replaces the request for the latest one.
+                if (displayed_->revision < revision) {
+                    if (!rasterizer_) rasterizer_ = std::make_unique<AsyncRasterizer>();
+                    if (rasterizer_->NeedsJob(key)) {
+                        AsyncRasterizer::Job job;
+                        job.key = key;
+                        job.params = std::move(params);
+                        job.params.font = nullptr;
+                        job.params.smallFont = nullptr;
+                        job.hasFontLog = options.font && GetObjectW(options.font, sizeof(LOGFONTW), &job.fontLog) > 0;
+                        job.hasSmallFontLog = options.smallFont && GetObjectW(options.smallFont, sizeof(LOGFONTW), &job.smallFontLog) > 0;
+                        job.notifyWindow = terminal_;
+                        const size_t endLine = std::min(totalLines, topLine + static_cast<size_t>(Metrics().rows));
+                        job.visibleLines.reserve(endLine - topLine);
+                        for (size_t i = topLine; i < endLine; ++i)
+                            job.visibleLines.push_back(displayLine(i));
+                        rasterizer_->Submit(std::move(job));
+                    }
                 }
-                rasterizer_->Submit(std::move(job));
                 BitBlt(dc, 0, 0, client.right, client.bottom, buffer, 0, 0, SRCCOPY);
                 RestoreDC(buffer, savedBuffer);
                 return;
@@ -911,7 +909,10 @@ void TerminalViewport::Paint(HDC dc, HWND terminal_, State* activeSession_, cons
         SetPropW(terminal_, L"SerialCtl.PaintProbe", reinterpret_cast<HANDLE>(activeSession_->paintProbe));
         activeSession_->pendingProbeArrival = 0;
     }
-    updateCache();
+    // A synchronous draw is a new compatibility boundary, even if the view switches back later.
+    if (rasterizer_) rasterizer_->Discard();
+    if (buffer != dc) displayed_ = std::move(key);
+    else displayed_.reset();
     RestoreDC(buffer, savedBuffer);
 }
 void TerminalViewport::Measure(HWND window, HFONT font, bool timestamps) {
@@ -956,7 +957,7 @@ TerminalViewport::PointerResult TerminalViewport::Pointer(HWND window, UINT mess
             for (unsigned bit = 0; bit < 32; ++bit) {
                 if (PointInRect(registerBitBounds_[bit], click)) {
                     registerPreview_->value = FlipRegisterBit(registerPreview_->value, bit);
-                    cache_.valid = false;
+                    InvalidateRenderFrames();
                     InvalidateRect(window, &registerCardBounds_, FALSE);
                     break;
                 }

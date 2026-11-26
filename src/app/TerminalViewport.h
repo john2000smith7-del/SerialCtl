@@ -29,7 +29,9 @@ public:
     const auto& Metrics() const { return controller_.Metrics(); }
     auto& Input() { return controller_.Input(); }
     const auto& Input() const { return controller_.Input(); }
-    void Clear() { controller_.Clear(); cache_.valid = false; }
+    void Clear();
+    // UI-thread lifecycle boundary (including a view switch with no intervening paint).
+    void InvalidateRenderFrames();
     void Scroll(State& state, int lines) { controller_.Scroll(state, lines); }
     void ScrollHorizontal(State& state, int columns) { controller_.ScrollHorizontal(state, columns); }
     void ToBottom(State& state) { controller_.ToBottom(state); }
@@ -47,10 +49,12 @@ public:
     enum class PointerResult { Unhandled, Handled, CopySelection };
     PointerResult Pointer(HWND, UINT, LPARAM, State*, const Options&);
 private:
-    struct RenderCache {
+    struct FrameKey {
         const State* state = nullptr;
-        std::uint64_t revision = 0, bufferGeneration = 0;
+        HWND window = nullptr;
+        std::uint64_t revision = 0, bufferGeneration = 0, screenGeneration = 0;
         int width = 0, height = 0, scroll = 0, horizontal = 0;
+        TerminalViewportController::Grid grid;
         size_t anchorLine = 0, focusLine = 0;
         int anchorColumn = 0, focusColumn = 0;
         bool selection = false, newOutput = false, focused = false;
@@ -61,8 +65,13 @@ private:
         std::wstring emptyHint;
         size_t draftCursor = 0;
         std::uint64_t searchRevision = 0;
-        bool valid = false;
-    } cache_;
+        bool CompatibleWith(const FrameKey&) const;
+        bool operator==(const FrameKey& other) const {
+            return revision == other.revision && CompatibleWith(other);
+        }
+    };
+    std::optional<FrameKey> displayed_;
+    std::vector<std::uint32_t> transferPixels_;
     struct RegisterPreview {
         std::uint32_t value;
         std::wstring selection;

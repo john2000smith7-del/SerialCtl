@@ -242,6 +242,148 @@ struct AiDeviceTestAccess {
         std::cout << "[PASS] COM-first connection card captions\n";
     }
 
+    static void RunTerminalAsyncPaint(HWND parent) {
+        HWND window = CreateWindowExW(0, L"STATIC", L"Terminal async fixture", WS_CHILD | WS_VISIBLE,
+            0, 0, 640, 360, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
+        Require(window != nullptr, "Create native async terminal fixture");
+        ShowWindow(parent, SW_SHOWNOACTIVATE);
+        TerminalViewport view;
+        TerminalViewport::State state;
+        TerminalViewport::Options options;
+        options.font = options.smallFont = reinterpret_cast<HFONT>(GetStockObject(ANSI_FIXED_FONT));
+        view.Measure(window, options.font, false);
+        state.terminal.Resize(view.Metrics().columns, view.Metrics().rows);
+        PaintBuffer capture;
+        const HDC screen = GetDC(window);
+        Require(screen != nullptr, "Acquire native terminal DC");
+        const HDC dc = capture.Get(screen, 640, 360, Ui::Dpi);
+        ReleaseDC(window, screen);
+        Require(dc != nullptr, "Create terminal capture buffer");
+        using Clock = std::chrono::steady_clock;
+        const auto start = Clock::now();
+        const auto elapsed = [&] {
+            return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
+        };
+        const auto marker = [](int n) { return RGB(n, 80, 140); };
+        std::array<long long, 256> inputTimes{};
+        const auto feed = [&](int n) {
+            inputTimes[n] = elapsed();
+            state.terminal.Feed(L"\x1b[H\x1b[48;2;" + std::to_wstring(n) + L";80;140m " +
+                L"\x1b[0m frame " + std::to_wstring(n), L"");
+        };
+        const auto paint = [&] {
+            ValidateRect(window, nullptr);
+            view.Paint(dc, window, &state, options);
+            return GetPixel(dc, Ui::TerminalPadding + 2, Ui::TerminalPadding + 2);
+        };
+        const auto waitReady = [&] {
+            const auto end = Clock::now() + std::chrono::seconds(2);
+            while (!GetUpdateRect(window, nullptr, FALSE) && Clock::now() < end) Sleep(1);
+            Require(GetUpdateRect(window, nullptr, FALSE) != FALSE, "Raster worker must signal a completed frame");
+        };
+        feed(1);
+        Require(paint() == marker(1), "Initial native frame contains its sequence marker");
+        feed(2);
+        Require(paint() == marker(1), "First changed frame must use production async path");
+        int advances = 0, last = 1;
+        auto lastAdvance = elapsed();
+        std::cout << "async viewport 640x360 renderer_dpi=" << Ui::Dpi
+                  << " grid=" << view.Metrics().columns << 'x' << view.Metrics().rows << '\n';
+        for (int n = 3; n <= 40; ++n) {
+            waitReady();
+            feed(n); // The previous frame has completed, but the model is already newer.
+            const auto color = paint();
+            Require(color == marker(GetRValue(color)), "Painted sequence marker color is intact");
+            const int shown = GetRValue(color);
+            Require(shown >= last && shown < n, "Displayed sequence cannot regress or be rendered synchronously");
+            const auto now = elapsed();
+            std::cout << "current=" << n << " shown=" << shown << " elapsed_us=" << now;
+            if (shown > last) {
+                std::cout << " feed_to_gdi_us=" << now - inputTimes[shown]
+                          << " advance_gap_us=" << now - lastAdvance;
+                ++advances;
+                lastAdvance = now;
+            }
+            std::cout << '\n';
+            last = shown;
+        }
+        waitReady();
+        Require(paint() == marker(40), "Final raster must reach the exact final model without further input");
+        const auto final = elapsed();
+        std::cout << "final=40 advances_during_feed=" << advances << " final_gap_us=" << final - lastAdvance
+                  << " feed_to_gdi_us=" << final - inputTimes[40] << '\n';
+        Require(advances == 38, "Every completed compatible frame must advance under deterministic model lead");
+        const auto queueThen = [&](int pending, auto change, COLORREF expected, const char* message) {
+            feed(pending);
+            Require(paint() != marker(pending), "Transition fixture must have asynchronous pixels pending");
+            waitReady();
+            change();
+            Require(paint() == expected, message);
+        };
+        const auto blank = UiTheme(false).field;
+        queueThen(41, [&] { state.terminal.Clear(); }, blank, "Clear must not display pre-clear pixels");
+        queueThen(42, [&] { state.terminal.Feed(L"\x1b[?1049h", L""); }, blank,
+                  "Entering alternate screen must not display primary pixels");
+        queueThen(43, [&] { state.terminal.Feed(L"\x1b[?1049l", L""); }, marker(42),
+                  "Leaving alternate screen must not display alternate pixels");
+        queueThen(44, [&] { state.terminal.Feed(L"\x1b[?1049h\x1b[?1049l", L""); feed(45); }, marker(45),
+                  "Both screen transitions within one feed still invalidate old pixels");
+        queueThen(46, [&] { view.Select(0, 0, false); view.Select(0, 1, true); }, UiTheme(false).accentSoft,
+                  "Selection must be reflected on the first paint");
+        view.ClearSelection();
+        Require(paint() == marker(46), "Selection removal restores current pixels");
+        queueThen(47, [&] {
+            auto matches = std::make_shared<const std::vector<TerminalSearchMatch>>(
+                std::initializer_list<TerminalSearchMatch>{{0, 0, 0, 1}});
+            view.SetSearchHighlights(&state, std::move(matches), 0, 1);
+        }, RGB(255, 212, 59), "Search matches must be reflected on the first paint");
+        view.ClearSearchHighlights();
+        Require(paint() == marker(47), "Closing search restores current pixels");
+        queueThen(48, [&] { ++view.Metrics().cellWidth; }, marker(48),
+                  "Grid geometry change must not reuse stale pixels");
+        TerminalViewport::State other;
+        other.terminal.Resize(view.Metrics().columns, view.Metrics().rows);
+        feed(49);
+        Require(paint() == marker(48), "Session switch fixture has a pending frame");
+        waitReady();
+        ValidateRect(window, nullptr);
+        view.Paint(dc, window, &other, options);
+        Require(GetPixel(dc, Ui::TerminalPadding + 2, Ui::TerminalPadding + 2) == blank,
+                "Session switch must not present another session's pending pixels");
+        feed(50);
+        Require(paint() == marker(50), "Switching back must not present old work");
+        queueThen(51, [&] { view.InvalidateRenderFrames(); feed(52); }, marker(52),
+                  "Explicit view lifecycle boundary discards completed pixels even for the same state");
+
+        // Leave search highlighting enabled while several pending revisions compete for a single raster slot.
+        view.SetSearchHighlights(&state, std::make_shared<const std::vector<TerminalSearchMatch>>(
+            std::initializer_list<TerminalSearchMatch>{{0, 1, 0, 2}}), 0, 2);
+        Require(paint() == marker(52), "Search-enabled warm frame has its sequence marker");
+        last = 52;
+        for (int n = 53; n <= 252; ++n) {
+            feed(n);
+            const auto color = paint();
+            const int shown = GetRValue(color);
+            Require(color == marker(shown) && shown >= last && shown <= n,
+                    "Coalesced frames under search must remain monotonic and belong to the current view");
+            last = shown;
+        }
+        const auto drainEnd = Clock::now() + std::chrono::seconds(2);
+        while (last < 252 && Clock::now() < drainEnd) {
+            waitReady();
+            const auto color = paint();
+            const int shown = GetRValue(color);
+            Require(color == marker(shown) && shown >= last && shown <= 252,
+                    "Draining coalesced frames must not roll back pixels");
+            last = shown;
+        }
+        Require(last == 252 && GetPixel(dc, Ui::TerminalPadding + view.Metrics().cellWidth + 2,
+                                        Ui::TerminalPadding + 2) == RGB(255, 212, 59),
+                "Final coalesced frame must contain both the exact sequence and the search highlight");
+        std::cout << "search_burst_updates=200 final=252 feed_to_gdi_us=" << elapsed() - inputTimes[252] << '\n';
+        std::cout << "[PASS] Production asynchronous terminal paint progresses and converges\n";
+    }
+
     static void RunTerminalRegisterUi(HWND parent) {
         HWND terminal = CreateWindowExW(0, L"STATIC", L"Terminal register fixture", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
             0, 0, Ui::Scale(480), Ui::Scale(320), parent, nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -2072,6 +2214,7 @@ int main(int argc, char **argv) {
         else if (mode == "--ssh-save-layout") serialctl::AiDeviceTestAccess::RunSshSaveLayout(parent);
         else if (mode == "--serial-card-title") serialctl::AiDeviceTestAccess::RunSerialCardTitle();
         else if (mode == "--terminal-register") serialctl::AiDeviceTestAccess::RunTerminalRegisterUi(parent);
+        else if (mode == "--terminal-async-paint") serialctl::AiDeviceTestAccess::RunTerminalAsyncPaint(parent);
         else if (mode == "--power-keywords") serialctl::AiDeviceTestAccess::RunPowerKeywordUi(parent);
         else serialctl::AiDeviceTestAccess::RunPowerDisconnect();
         if (mode.empty()) {
