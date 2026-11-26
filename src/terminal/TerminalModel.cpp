@@ -442,8 +442,10 @@ void TerminalModel::EraseDisplay(int mode) {
     Screen& screen = ActiveScreen();
     if (mode == 2 || mode == 3) {
         for (TerminalLine& line : screen.lines) line = EraseBlankLine();
-        if (mode == 3)
+        if (mode == 3) {
+            ++screenGeneration_;
             ClearHistory();
+        }
         return;
     }
     if (mode == 0) {
@@ -814,6 +816,7 @@ void TerminalModel::SetPrivateMode(int mode, bool enabled) {
 
 void TerminalModel::SwitchAlternateScreen(bool enabled, bool saveCursor) {
     if (enabled == alternateScreen_) return;
+    ++screenGeneration_;
     if (enabled) {
         primaryModes_ = (autoWrap_ ? 1u : 0u) | (originMode_ ? 2u : 0u) | (insertMode_ ? 4u : 0u) |
             (cursorVisible_ ? 8u : 0u) | (applicationCursorKeys_ ? 16u : 0u) |
@@ -938,6 +941,7 @@ void TerminalModel::Resize(int columns, int rows) {
     rows = std::max(1, rows);
     if (columns == columns_ && rows == rows_)
         return;
+    ++screenGeneration_;
     const int oldColumns = columns_;
     const int oldRows = rows_;
     columns_ = columns;
@@ -1147,6 +1151,7 @@ void TerminalModel::BeginConnection() {
 
 void TerminalModel::Reset() {
     ++revision_;
+    ++screenGeneration_;
     projectionDirty_ = true;
     ClearHistory();
     resizeHistoryLines_ = 0;
@@ -1176,6 +1181,7 @@ void TerminalModel::Reset() {
 
 void TerminalModel::Clear() {
     ++revision_;
+    ++screenGeneration_;
     projectionDirty_ = true;
     Screen& screen = ActiveScreen();
     for (TerminalLine& line : screen.lines) line = BlankLine();
@@ -1190,6 +1196,7 @@ void TerminalModel::Clear() {
 
 void TerminalModel::ClearScrollback() {
     ++revision_;
+    ++screenGeneration_;
     projectionDirty_ = true;
     ClearHistory();
     resizeHistoryLines_ = 0;
@@ -1202,6 +1209,7 @@ size_t TerminalModel::HistorySize() const {
 void TerminalModel::SetLineWrapView(bool enabled) {
     if (lineWrapView_ != enabled) {
         ++revision_;
+        ++screenGeneration_;
         lineWrapView_ = enabled;
         projectionDirty_ = true;
     }
