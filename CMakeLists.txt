@@ -477,7 +477,10 @@ if(BUILD_TESTING)
     add_test(NAME serial_card_title COMMAND ai_device_test --serial-card-title)
     add_test(NAME transfer_pane_layout COMMAND ai_device_test --transfer-layout)
     add_test(NAME ssh_save_layout COMMAND ai_device_test --ssh-save-layout)
-    set_tests_properties(ai_device terminal_register_ui transfer_pane_layout ssh_save_layout PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
+    add_test(NAME log_command_ui COMMAND ai_device_test --log-command-ui)
+    add_test(NAME terminal_async_paint COMMAND ai_device_test --terminal-async-paint)
+    set_tests_properties(ai_device terminal_register_ui transfer_pane_layout ssh_save_layout
+        log_command_ui terminal_async_paint PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
     add_executable(ui_buffered_paint_test tests/unit/UiBufferedPaintTest.cpp)
     serialctl_configure_native_target(ui_buffered_paint_test CONSOLE)
     target_sources(ui_buffered_paint_test PRIVATE "${SERIALCTL_GENERATED_DIR}/ui-assets.rc")
@@ -839,7 +842,9 @@ if(BUILD_TESTING)
         PROPERTIES LABELS "tier:desktop_full;mod:ui")
     set_tests_properties(ai_pet_pane ai_pane ai_composer ai_reply_format ai_voice_composer ai_pane_layout_audit ai_device
         PROPERTIES LABELS "tier:desktop_full;mod:ai;mod:ui")
-    set_tests_properties(terminal_register_ui
+    set_tests_properties(log_command_ui
+        PROPERTIES LABELS "tier:desktop_full;mod:ui;mod:logger;mod:command")
+    set_tests_properties(terminal_register_ui terminal_async_paint
         PROPERTIES LABELS "tier:desktop_full;mod:ui;mod:terminal")
     set_tests_properties(serial_card_title
         PROPERTIES LABELS "tier:desktop_full;mod:ui;mod:serial")

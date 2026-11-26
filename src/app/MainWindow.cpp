@@ -5646,7 +5646,10 @@ void MainWindow::CompleteConnection(bool success, const std::wstring& error) {
         const auto previous=std::find_if(sessions_.begin(),sessions_.end(),[reconnectId](const auto& item){return item->id==reconnectId;});
         if(previous!=sessions_.end()) {
             connectedIndex=static_cast<size_t>(previous-sessions_.begin());
-            if(previous->get()==activeSession_) {activeSession_=nullptr;connection_=nullptr;logger_=nullptr;}
+            if(previous->get()==activeSession_) {
+                terminalViewport_.InvalidateRenderFrames();
+                activeSession_=nullptr;connection_=nullptr;logger_=nullptr;
+            }
             if(!(*previous)->password.empty()) SecureZeroMemory((*previous)->password.data(),(*previous)->password.size()*sizeof(wchar_t));
             terminalParser_.Cancel((*previous)->terminalParser);
             *previous=std::move(pendingSession_);
@@ -6888,6 +6891,8 @@ void MainWindow::ShowPowerPage() {
 
 void MainWindow::SwitchSession(size_t index, SessionFocus focus) {
     if (index >= sessions_.size()) return;
+    if (activeSession_ != sessions_[index].get())
+        terminalViewport_.InvalidateRenderFrames();
     const bool sameVisibleSession = activeSession_ == sessions_[index].get() && !aiVisible_ && !powerVisible_;
     if (focus != SessionFocus::AiPreview && focus != SessionFocus::PowerPreview) {
         KillTimer(window_, SideAnimationTimerId);
@@ -12867,6 +12872,7 @@ void MainWindow::SelectAiSidebarTab(AiSidebarTab tab, bool userInitiated) {
     aiSidebarTab_ = tab;
     if (card) card->sidebarTab = tab;
     if (changed) {
+        terminalViewport_.InvalidateRenderFrames();
         terminalViewport_.ClearSelection();
         if (terminalSearchBar_.Visible()) RefreshTerminalSearch(false);
         else terminalViewport_.ClearSearchHighlights();
