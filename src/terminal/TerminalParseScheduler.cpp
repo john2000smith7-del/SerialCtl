@@ -272,8 +272,10 @@ void TerminalParseScheduler::Worker() {
                 update->alternateScreen = context->model.AlternateScreen();
                 // TerminalModel history entries are shared immutable lines, but skipping
                 // snapshot clones for backgrounded tabs eliminates 50x deep model copies.
-                if (context->visible.load(std::memory_order_acquire))
+                if (context->visible.load(std::memory_order_acquire)) {
                     update->snapshot = std::make_unique<TerminalModel>(context->model);
+                    update->snapshotSequence = update->sequence;
+                }
             }
             if (context->log && !update->logEntries.empty())
                 context->log(update->logEntries);
@@ -332,7 +334,10 @@ bool TerminalParseScheduler::StageCoalescedUpdate(const std::shared_ptr<Context>
     } else {
         auto& dst = *context->coalescedUpdate;
         dst.sequence = (std::max)(dst.sequence, update->sequence);
-        if (update->snapshot) dst.snapshot = std::move(update->snapshot);
+        if (update->snapshot) {
+            dst.snapshot = std::move(update->snapshot);
+            dst.snapshotSequence = update->snapshotSequence;
+        }
         MergeResult(dst.result, std::move(update->result));
         dst.decoded += update->decoded;
         dst.observedDecoded += update->observedDecoded;

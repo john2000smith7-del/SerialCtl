@@ -271,7 +271,7 @@ void RenderTerminalSurface(HDC buffer, const RECT& client, const RenderFramePara
         HFONT previousFont = reinterpret_cast<HFONT>(SelectObject(buffer, p.font));
         SetBkMode(buffer, TRANSPARENT);
         const int availableColumns = std::max(0,
-            (static_cast<int>(client.right) - p.textLeft - p.scrollbarLaneWidth) /
+            (TerminalTextRight(client, p.scrollbarLaneWidth) - p.textLeft) /
                 std::max(1, p.cellWidth));
         std::wstring text;
         std::vector<int> advances;
@@ -846,7 +846,7 @@ void TerminalViewport::Paint(HDC dc, HWND terminal_, State* activeSession_, cons
                 const int lastRow = static_cast<int>(std::min(selectionEndLine - topLine,
                                                              static_cast<size_t>(Metrics().rows - 1)));
                 const bool singleLine = selectionStartLine == selectionEndLine;
-                const int textRight = client.right - Ui::OverlayScrollLaneWidth;
+                const int textRight = TerminalTextRight(client, Ui::OverlayScrollLaneWidth);
                 const RECT selection{
                     singleLine ? std::max(textLeft, textLeft + (selectionStartColumn - horizontalOffset) * Metrics().cellWidth)
                                : textLeft,
@@ -926,9 +926,10 @@ void TerminalViewport::Measure(HWND window, HFONT font, bool timestamps) {
     grid.cellWidth = std::max(Ui::Scale(7), static_cast<int>(characterSize.cx));
     grid.lineHeight = std::max(Ui::Scale(15), static_cast<int>(metrics.tmHeight) + Ui::Scale(2));
     const int timestampWidth = timestamps ? Ui::TerminalTimestampWidth : 0;
-    const int width = std::max(1, static_cast<int>(client.right) - Ui::TerminalPadding * 2 - timestampWidth - Ui::OverlayScrollLaneWidth);
+    const int width = TerminalTextRight(client, Ui::OverlayScrollLaneWidth) - Ui::TerminalPadding - timestampWidth;
     const int height = std::max(1, static_cast<int>(client.bottom) - Ui::TerminalPadding * 2);
-    grid.columns = std::max(20, width / grid.cellWidth); grid.rows = std::max(2, height / grid.lineHeight);
+    // Keep room for a full wide glyph even while the child is being hidden.
+    grid.columns = std::max(2, width / grid.cellWidth); grid.rows = std::max(2, height / grid.lineHeight);
 }
 bool TerminalViewport::PointToCell(HWND window, const State& state, POINT point, const Options& options,
                                    size_t& line, int& column) const {
@@ -936,7 +937,7 @@ bool TerminalViewport::PointToCell(HWND window, const State& state, POINT point,
     const bool timestamps = options.timestamps && !options.liveMonitor && !state.terminal.AlternateScreen();
     return controller_.PointToCell(state, point.x, point.y,
         Ui::TerminalPadding + (timestamps ? Ui::TerminalTimestampWidth : 0), Ui::TerminalPadding,
-        client.right - Ui::OverlayScrollLaneWidth, line, column);
+        TerminalTextRight(client, Ui::OverlayScrollLaneWidth), line, column);
 }
 
 TerminalViewport::PointerResult TerminalViewport::Pointer(HWND window, UINT message, LPARAM lParam,

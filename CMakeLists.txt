@@ -480,6 +480,8 @@ if(BUILD_TESTING)
     add_test(NAME log_command_ui COMMAND ai_device_test --log-command-ui)
     add_test(NAME settings_shortcuts_ui COMMAND ai_device_test --settings-shortcuts)
     add_test(NAME terminal_async_paint COMMAND ai_device_test --terminal-async-paint)
+    add_test(NAME serial_recovery COMMAND ai_device_test --serial-recovery)
+    set_tests_properties(serial_recovery PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE LABELS "tier:desktop_full;mod:serial;mod:ui")
     set_tests_properties(ai_device terminal_register_ui transfer_pane_layout ssh_save_layout
         log_command_ui settings_shortcuts_ui terminal_async_paint PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
     add_executable(ui_buffered_paint_test tests/unit/UiBufferedPaintTest.cpp)

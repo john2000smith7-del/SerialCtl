@@ -120,7 +120,9 @@ private:
     struct SessionState : AiDeviceBridge::State, TerminalViewport::State, SftpController::Session {
         bool disconnected = false, disconnecting = false, closeAfterStop = false;
         std::shared_ptr<std::atomic_bool> cleanupDone;
+        std::unique_ptr<BackgroundCleanup> serialCleanup;
         std::wstring disconnectCommandOutcome;
+        std::wstring disconnectFailure;
         SerialSettings serialSettings;
         std::string remoteInstance;
         std::wstring lastStatus;
@@ -210,7 +212,7 @@ private:
     void ConnectFromDialog();
     void CompleteConnection(bool success, const std::wstring& error);
     void Disconnect();
-    void BeginDisconnect(SessionState&);
+    void BeginDisconnect(SessionState&, const std::wstring& failure = {});
     void CloseSession(std::uint64_t);
     void PollSessionCleanup();
     void Reconnect();
@@ -230,6 +232,7 @@ private:
     void SendTerminalText(const std::wstring& text);
     void SendTerminalKey(WPARAM key, bool shift, bool control, bool alt);
     void PasteToTerminal();
+    void PasteTerminalText(const std::wstring& pasted);
     void PaintTerminal(HDC dc);
     TerminalViewport::Options TerminalViewportOptions() const;
     void UpdateTerminalDimensions();
@@ -285,6 +288,7 @@ private:
     void FinishShutdown();
     void DrainShutdownMessages();
     void FinishPendingConnection();
+    void CancelPendingConnection();
     void SaveNetworkDiagnostics(HWND owner = nullptr);
     void ShowSettings();
     void ExecuteTerminalAction(UINT command, HWND owner = nullptr);

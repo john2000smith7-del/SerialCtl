@@ -10,6 +10,8 @@ public:
     explicit SerialConnection(SerialSettings settings);
     ~SerialConnection() override;
     bool Start(DataCallback onData, StatusCallback onStatus, std::wstring& error) override;
+    void CancelStart() override { RequestStop(); }
+    void RequestStop() override { device_.RequestStop(); }
     void Stop() override;
     bool Send(const Bytes& data, std::wstring& error) override;
     bool IsConnected() const override;
@@ -31,6 +33,9 @@ public:
     }
 
 private:
+#ifdef SERIALCTL_AI_TESTING
+    friend struct AiDeviceTestAccess;
+#endif
     SerialSettings settings_;
     SerialDevice device_;
     StatusCallback onStatus_;

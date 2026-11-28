@@ -1000,6 +1000,8 @@ void MainWindow::RequestShutdown() {
     updateCancel_ = true;
     connectionCancel_ = true;
     if (pendingSession_ && pendingSession_->connection) pendingSession_->connection->CancelStart();
+    for (const auto& session : sessions_)
+        if (session->mode == 1 && session->connection) session->connection->RequestStop();
     if (pendingSession_ && pendingSession_->boot) pendingSession_->boot->Cancel();
     for (const auto &session : sessions_) if (session->boot) session->boot->Cancel();
     StopCommandSequence(CommandSequenceEnd::Silent);
@@ -1042,6 +1044,7 @@ void MainWindow::WaitForShutdown() {
     if (tftpServer_) tftpServer_->Stop();
     connectionCleanup_.Drain();
     for (const auto &session : sessions_) {
+        if (session->serialCleanup) session->serialCleanup->Drain();
         if (session->connection) session->connection->Stop();
     }
     apiServer_.Stop(); // Serial Stop cancels any in-flight remote transfer write first.
@@ -3135,11 +3138,14 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         }
         for (auto id : overflow) {
             SessionState* session = FindSession(id);
-            if (session && session->connection) {
-                auto transport = session->connection;
-                connectionCleanup_.Retire([transport] { transport->Stop(); });
+            const std::wstring failure = L"接收数据超过缓冲上限；存在数据缺口，正在断开连接。";
+            if (session && !session->disconnecting && !session->disconnected) {
+                PostStatus(id, failure, true);
+                BeginDisconnect(*session, failure);
+            } else if (pendingSession_ && pendingSession_->id == id && !cancelledConnectionPending_) {
+                CancelPendingConnection();
+                AppendStatus(failure, true);
             }
-            PostStatus(id, L"接收数据超过缓冲上限，已停止连接以避免丢失后继续显示。", true);
         }
         return 0;
     }
@@ -3180,8 +3186,11 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         if (closing_) return 0;
         if (status) {
             SessionState* session = FindSession(status->sessionId);
+            if (!session && (!pendingSession_ || pendingSession_->id != status->sessionId ||
+                             cancelledConnectionPending_)) return 0;
             if (session && (session->disconnected || session->disconnecting)) return 0;
-            if (session && session->connection && !session->connection->IsConnected()) BeginDisconnect(*session);
+            if (session && session->connection && !session->connection->IsConnected())
+                BeginDisconnect(*session, status->isError ? status->text : std::wstring{});
             const auto displayText = session && !session->disconnectCommandOutcome.empty()
                 ? session->disconnectCommandOutcome + L"\n" + status->text : status->text;
             const bool messageIsError = status->isError || (session && !session->disconnectCommandOutcome.empty());
@@ -5635,7 +5644,8 @@ void MainWindow::ConnectFromDialog() {
 void MainWindow::CompleteConnection(bool success, const std::wstring& error) {
     if (!pendingSession_) return;
     const auto reconnectId = pendingReconnectId_; pendingReconnectId_ = 0;
-    if (success && !pendingSession_->connection->IsConnected()) { success=false; }
+    const bool lostDuringStart = success && !pendingSession_->connection->IsConnected();
+    if (lostDuringStart) success = false;
     if (!success || closing_ || connectionCancel_.load()) {
         aiRemoteConnect_ = false;
         if (pendingSession_->mode == 0 && ai::IsAuthenticationFailure(error)) {
@@ -5654,7 +5664,7 @@ void MainWindow::CompleteConnection(bool success, const std::wstring& error) {
         pendingConnectionData_.clear();
         pendingConnectionBytes_ = 0;
         if (!closing_) {
-            auto reason=error.empty()?L"连接已取消。":error;
+            auto reason = !error.empty() ? error : lostDuringStart ? L"连接在初始化完成前已断开。" : L"连接已取消。";
             if(!pendingEmployeeNumber_.empty())reason=PlatformConnectionFailure(reason);
             if(ai::IsAuthenticationFailure(reason))reason+=L" 请重新输入用户名和密码后重试；如主机身份有变化，可在 SSH 窗口选择重新核验主机。";
             AppendStatus(reason,true);
@@ -5733,9 +5743,11 @@ void MainWindow::CompleteConnection(bool success, const std::wstring& error) {
     } else SetFocus(terminal_);
 }
 
-void MainWindow::BeginDisconnect(SessionState& session) {
+void MainWindow::BeginDisconnect(SessionState& session, const std::wstring& failure) {
     if (session.disconnecting || session.disconnected) return;
     session.disconnecting = true;
+    session.disconnectFailure = failure;
+    if (session.mode == 1 && session.connection) session.connection->RequestStop();
     powerPane_.KeywordTargetDisconnected(session.id);
     if (session.boot) session.boot->Cancel();
     if (macro_.Running() && macro_.Session() == session.id)
@@ -5748,15 +5760,28 @@ void MainWindow::BeginDisconnect(SessionState& session) {
     const auto done = session.cleanupDone;
     const auto transport = session.connection; const auto log = session.logger;
     const HWND notify=window_;
-    connectionCleanup_.Retire([transport, log, done, notify] {
+    // An unresponsive COM driver must not serialize cleanup of other cards.
+    if (session.mode == 1) session.serialCleanup = std::make_unique<BackgroundCleanup>();
+    auto& cleanup = session.serialCleanup ? *session.serialCleanup : connectionCleanup_;
+    cleanup.Retire([transport, log, done, notify, failure] {
         if (transport) transport->Stop();
+        if (log && !failure.empty()) log->WriteStatus(failure);
         if (log) log->Stop();
         done->store(true);
         PostMessageW(notify,MessageSessionCleanup,0,0);
     });
     SetTimer(window_, SessionCleanupTimerId, 40, nullptr);
     RefreshConnectionActions(); RefreshConnectionList();
-    if (&session == activeSession_) SetConnectedUi(false);
+    if (!failure.empty()) {
+        session.lastStatus = failure;
+        session.lastStatusIsError = true;
+        session.unreadStatus = &session != activeSession_;
+        GetLocalTime(&session.statusTime);
+    }
+    if (&session == activeSession_) {
+        SetConnectedUi(false);
+        if (!failure.empty()) AppendStatus(failure, true);
+    }
 }
 
 bool MainWindow::ConfirmActiveTransfers(const wchar_t* actionLabel, bool activeSessionOnly) const {
@@ -5790,8 +5815,7 @@ void MainWindow::Disconnect() {
     if (!activeSession_ || activeSession_->disconnecting) return;
     if (pendingReconnectId_ == activeSession_->id && pendingSession_) {
         if (!cancelledConnectionPending_) {
-            connectionCancel_=true; cancelledConnectionPending_=true;
-            pendingSession_->connection->CancelStart(); FinishPendingConnection();
+            CancelPendingConnection();
         }
         RefreshConnectionActions(); return;
     }
@@ -5837,10 +5861,15 @@ void MainWindow::PollSessionCleanup() {
     for (const auto& session : sessions_) {
         if (!session->disconnecting) continue;
         if (!session->cleanupDone || !session->cleanupDone->load()) { pending = true; continue; }
+        session->serialCleanup.reset();
         session->disconnecting=false; session->disconnected=true; session->cleanupDone.reset();
         if (session->closeAfterStop) close.push_back(session->id);
         if (session.get()==activeSession_) {
-            const auto& outcome = session->disconnectCommandOutcome;
+            auto outcome = session->disconnectCommandOutcome;
+            if (!session->disconnectFailure.empty()) {
+                if (!outcome.empty()) outcome += L"\n";
+                outcome += session->disconnectFailure;
+            }
             AppendStatus(outcome.empty() ? L"已断开，连接资源已释放；可重连或关闭卡片" :
                          outcome + L"\n已断开，连接资源已释放；可重连或关闭卡片", !outcome.empty());
         }
@@ -5920,7 +5949,7 @@ void MainWindow::DisconnectAll() {
     const std::wstring commandOutcome = macroSession ? statusText_ : L"";
     if (auto* owner = FindSession(macroSession)) owner->disconnectCommandOutcome = commandOutcome;
     connectionCancel_=true;
-    if(pendingSession_) {cancelledConnectionPending_=true;pendingSession_->connection->CancelStart();FinishPendingConnection();}
+    if (pendingSession_) CancelPendingConnection();
     for(const auto& session:sessions_) BeginDisconnect(*session);
     OperationAuditLogger::Instance().Record("MANUAL", "session.disconnect_all", "all",
                                             "count=" + std::to_string(sessions_.size()));
@@ -5936,10 +5965,21 @@ void MainWindow::DisconnectAll() {
                  commandOutcome + L"\n正在断开全部连接，卡片将保留；完成后可点击全部关闭", !commandOutcome.empty());
 }
 
+void MainWindow::CancelPendingConnection() {
+    if (!pendingSession_ || cancelledConnectionPending_) return;
+    connectionCancel_ = true;
+    cancelledConnectionPending_ = true;
+    pendingSession_->connection->CancelStart();
+    sessionService_.Unregister("session-" + std::to_string(pendingSession_->id));
+    apiServer_.EnqueueSessions(sessionService_.Ids());
+    AppendStatus(L"已请求取消连接，等待驱动或连接线程释放资源。", false);
+    FinishPendingConnection();
+}
+
 void MainWindow::FinishPendingConnection() {
     if (!cancelledConnectionPending_ && !connectionResultReady_) return;
     if (connectionThread_.joinable() &&
-        WaitForSingleObject(reinterpret_cast<HANDLE>(connectionThread_.native_handle()), 0) == WAIT_TIMEOUT) {
+        WaitForSingleObject(reinterpret_cast<HANDLE>(connectionThread_.native_handle()), 0) != WAIT_OBJECT_0) {
         SetTimer(window_, PendingConnectionTimerId, 10, nullptr);
         return;
     }
@@ -5969,6 +6009,7 @@ void MainWindow::FinishPendingConnection() {
     pendingSession_.reset(); pendingReconnectId_=0;
     pendingConnectionData_.clear(); pendingConnectionBytes_=0;
     cancelledConnectionPending_ = false;
+    AppendStatus(L"连接已取消。", false);
     RefreshConnectionActions(); RefreshConnectionList();
 }
 
@@ -6958,10 +6999,7 @@ void MainWindow::SwitchSession(size_t index, SessionFocus focus) {
     pendingPort_ = activeSession_->port;
     sftp_.Select(*activeSession_);
     ClearTerminalSelection();
-    if (terminalSearchBar_.Visible()) RefreshTerminalSearch(false);
-    else terminalViewport_.ClearSearchHighlights();
     SyncTerminalVisibility();
-    UpdateTerminalDimensions();
     InvalidateRect(terminal_, nullptr, TRUE);
     const auto listTop = SendMessageW(connectionList_, LB_GETTOPINDEX, 0, 0);
     SendMessageW(connectionList_, LB_SETCURSEL, index, 0);
@@ -6977,6 +7015,8 @@ void MainWindow::SwitchSession(size_t index, SessionFocus focus) {
     }
     RefreshConnectionList();
     RECT client{}; GetClientRect(window_, &client); LayoutControls(client.right, client.bottom);
+    if (terminalSearchBar_.Visible()) RefreshTerminalSearch(false);
+    else terminalViewport_.ClearSearchHighlights();
     InvalidateRect(window_, nullptr, FALSE);
     for (HWND button : toolbarButtons_) InvalidateRect(button, nullptr, FALSE);
     if (focus == SessionFocus::Terminal) SetFocus(terminal_);
@@ -7446,11 +7486,9 @@ void MainWindow::AppendData(std::uint64_t sessionId, Bytes data, UINT codePage, 
     const std::wstring timestamp = timestampEnabled_ ? CurrentTerminalTimestamp() : std::wstring();
     if (!terminalParser_.Enqueue(session->terminalParser, std::move(data),
                                  codePage ? codePage : session->codePage, timestamp, arrival)) {
-        if (session->connection) {
-            auto transport = session->connection;
-            connectionCleanup_.Retire([transport] { transport->Stop(); });
-        }
-        PostStatus(sessionId, L"终端解析队列超过有界容量，已停止连接；存在明确数据缺口。", true);
+        const std::wstring failure = L"终端解析队列超过有界容量；存在数据缺口，正在断开连接。";
+        PostStatus(sessionId, failure, true);
+        BeginDisconnect(*session, failure);
     }
 }
 
@@ -7460,10 +7498,10 @@ void MainWindow::CompleteTerminalParse(std::unique_ptr<TerminalParseScheduler::U
     performanceMetrics_.Record(PerformanceMetrics::Timing::Parse, update->parseUsec);
     if (update->sessionId == kAiExecSessionId) {
         if (!aiExecParser_ || update->context != aiExecParser_ || !update->snapshot) return;
-        if (update->sequence >= aiExecMinimumSequence_ &&
-            update->sequence > aiExecSnapshotSequence_) {
+        if (update->snapshotSequence >= aiExecMinimumSequence_ &&
+            update->snapshotSequence > aiExecSnapshotSequence_) {
             aiExecTerminalState_.terminal = std::move(*update->snapshot);
-            aiExecSnapshotSequence_ = update->sequence;
+            aiExecSnapshotSequence_ = update->snapshotSequence;
         }
         if (ShowingAiExecTerminal() && terminal_) {
             const ULONGLONG now = GetTickCount64();
@@ -7479,10 +7517,10 @@ void MainWindow::CompleteTerminalParse(std::unique_ptr<TerminalParseScheduler::U
     }
     SessionState* session = FindSession(update->sessionId);
     if (!session || session->terminalParser != update->context) return;
-    if (!session->pendingScreenClears && update->snapshot && update->sequence >= session->terminalMinimumSequence &&
-        update->sequence > session->terminalSnapshotSequence) {
+    if (!session->pendingScreenClears && update->snapshot && update->snapshotSequence >= session->terminalMinimumSequence &&
+        update->snapshotSequence > session->terminalSnapshotSequence) {
         session->terminal = std::move(*update->snapshot);
-        session->terminalSnapshotSequence = update->sequence;
+        session->terminalSnapshotSequence = update->snapshotSequence;
     }
     if (measurePaint_ && update->arrival) {
         session->paintProbeText += update->decoded;
@@ -8588,8 +8626,11 @@ void MainWindow::PasteToTerminal() {
             L"内存不足，无法粘贴；未发送，原草稿保留", true);
         return;
     }
-    if (pasted.empty()) return;
+    PasteTerminalText(pasted);
+}
 
+void MainWindow::PasteTerminalText(const std::wstring& pasted) {
+    if (pasted.empty()) return;
     if (selectedMode_ == 4) {
         auto &editor = activeSession_->cmdEditor;
         CmdLineEditor::PastePlan plan;
@@ -8762,7 +8803,7 @@ void MainWindow::ScrollTerminalToMatch(const TerminalSearchMatch& match) {
     geom.padding = Ui::TerminalPadding;
     geom.textLeft = Ui::TerminalPadding + (showTimestamps ? Ui::TerminalTimestampWidth : 0);
     geom.textRight = std::max(geom.textLeft + std::max(1, metrics.cellWidth),
-        static_cast<int>(client.right) - Ui::OverlayScrollLaneWidth);
+        TerminalTextRight(client, Ui::OverlayScrollLaneWidth));
     geom.cellWidth = std::max(1, metrics.cellWidth);
     geom.lineHeight = std::max(1, metrics.lineHeight);
     geom.rows = std::max(1, metrics.rows);

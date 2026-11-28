@@ -96,6 +96,19 @@ int main() {
               !latest[1]->snapshot->LineWrapView());
     }
 
+    // A hidden-tab batch advances event delivery without supplying a new grid.
+    // It must not let an earlier snapshot claim the later resize sequence.
+    auto stale = std::make_unique<TerminalParseScheduler::Update>();
+    stale->sequence = stale->snapshotSequence = 1;
+    stale->snapshot = std::make_unique<TerminalModel>(59, 24);
+    Check(TerminalParseScheduler::StageCoalescedUpdate(first, std::move(stale)));
+    auto hidden = std::make_unique<TerminalParseScheduler::Update>();
+    hidden->sequence = 2;
+    Check(!TerminalParseScheduler::StageCoalescedUpdate(first, std::move(hidden)));
+    const auto combined = TerminalParseScheduler::TakeCoalescedUpdate(first);
+    Check(combined && combined->sequence == 2 && combined->snapshotSequence == 1 &&
+          combined->snapshot->Columns() == 59);
+
     Check(!scheduler.Enqueue(first, Bytes(4 * 1024 * 1024 + 1, 'x'), CP_UTF8, L""));
     Check(scheduler.Stats().overflowEvents == 1);
     scheduler.Cancel(second);

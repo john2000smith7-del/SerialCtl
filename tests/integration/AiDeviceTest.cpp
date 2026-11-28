@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "SerialConnection.h"
 #include "GatewayFixture.h"
 #include "UiTestEvidence.h"
 #include "UiMetrics.h"
@@ -68,6 +69,149 @@ struct AiPaneTestAccess {
     static void SetBusy(AiPane& pane, bool busy) { pane.busy_ = busy; }
 };
 struct AiDeviceTestAccess {
+    static void RunSerialRecovery() {
+        SerialSettings settings;
+        settings.portName = L"NUL"; // OS null device, never a COM port.
+        auto serial = std::make_unique<SerialConnection>(settings);
+        auto* inner = serial.get();
+        auto gate = std::make_shared<HeldTransport>();
+        struct Release { HANDLE event; ~Release() { SetEvent(event); } };
+        HANDLE opened = INVALID_HANDLE_VALUE;
+        inner->device_.afterOpenForTest_ = [&](HANDLE handle) {
+            opened = handle;
+            SetEvent(gate->entered);
+            WaitForSingleObject(gate->release, INFINITE);
+        };
+        QueuedConnection queue(std::move(serial));
+        std::wstring error;
+        std::atomic_int callbacks{0};
+        auto opening = std::async(std::launch::async, [&] {
+            return queue.Start([&](const Bytes&) { ++callbacks; },
+                [&](const std::wstring&, bool) { ++callbacks; }, error);
+        });
+        Release allowOpen{gate->release};
+        Require(WaitForSingleObject(gate->entered, 3000) == WAIT_OBJECT_0 && opened != INVALID_HANDLE_VALUE,
+                "Production serial open reached a controlled delay with a valid non-COM handle");
+        queue.CancelStart();
+        std::wstring sendError;
+        Require(!queue.IsConnected() && !queue.Send(Bytes{'N'}, sendError) &&
+                opening.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout,
+                "Cancellation rejects TX without destroying an in-flight driver call");
+        // The startup worker owns its error output; do not read it until it returns.
+        SetEvent(gate->release);
+        Require(!opening.get() && callbacks == 0 && !queue.IsConnected() && !error.empty(),
+                "Late open result must not connect or publish receive/status callbacks");
+        DWORD flags = 0;
+        Require(!GetHandleInformation(opened, &flags) && GetLastError() == ERROR_INVALID_HANDLE,
+                "Canceled startup released the opened handle");
+        queue.Stop();
+        SerialConnection next(settings);
+        Require(!next.Start({}, {}, error) && !next.IsConnected() && !error.empty(),
+                "Fresh transport reports a genuine GetCommState failure on NUL");
+        std::cout << "[PASS] SerialConnection/QueuedConnection: delayed open cancellation, no late callback, handle released, fresh configuration failure\n";
+
+        MainWindow main;
+        Require(main.Create(GetModuleHandleW(nullptr), SW_SHOWNOACTIVATE), "Create serial recovery window");
+        auto held = std::make_shared<HeldTransport>();
+        Release allowStop{held->release};
+        auto other = std::make_shared<Transport>();
+        auto add = [&](std::uint64_t id, const std::shared_ptr<IConnection>& wire) {
+            auto session = std::make_unique<MainWindow::SessionState>();
+            session->id = id;
+            session->mode = 1;
+            session->name = L"controlled serial";
+            session->connection = wire;
+            session->logger = std::make_shared<SessionLogger>();
+            main.sessionService_.Register({{"id", "session-" + std::to_string(id)}, {"kind", "serial"}}, wire);
+            main.sessions_.push_back(std::move(session));
+        };
+        add(700, held);
+        add(701, other);
+        main.SwitchSession(0);
+        auto pump = [] {
+            MSG msg{};
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) continue;
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        };
+        auto until = [&](auto ready, const char* why) {
+            const auto deadline = GetTickCount64() + 5000;
+            while (!ready() && GetTickCount64() < deadline) { pump(); Sleep(1); }
+            Require(ready(), why);
+        };
+        main.SwitchSession(1);
+        main.timestampEnabled_ = true;
+        main.UpdateTerminalDimensions();
+        auto& view = *main.activeSession_;
+        auto text = [&] { return view.terminal.PlainText(false); };
+        auto bytes = [](const std::wstring& value) {
+            const auto encoded = WideToMultiByte(value, CP_UTF8);
+            return Bytes(encoded.begin(), encoded.end());
+        };
+        const int columns = main.terminalViewport_.Metrics().columns;
+        const std::wstring command = std::wstring(columns - 2, L'x') + L"\u4e2d";
+        main.localEchoEnabled_ = true;
+        main.SendTerminalCharacter(L'x');
+        Require(other->sent == Bytes{'x'}, "Typing transmits one byte without synthetic line break");
+        main.PasteTerminalText(command.substr(1));
+        Require(other->sent == bytes(command.substr(1)), "Paste preserves exact UTF-8 tail bytes");
+        until([&] { return text() == command; }, "Local echo completes one exact-fit line");
+        TerminalModel worker;
+        std::uint64_t sequence = 0;
+        Require(TerminalParseScheduler::CopySnapshot(view.terminalParser, worker, sequence) &&
+                view.terminal.Columns() == columns && worker.Columns() == columns &&
+                view.terminal.CursorColumn() == columns - 1 && !view.terminal.DisplayLine(0).wrapped,
+                "Viewport, UI model and worker agree at exact-fit paste boundary");
+        main.localEchoEnabled_ = false;
+        main.RunNotebook({command});
+        Require(other->sent == bytes(command + L"\r"), "Notebook transmits unchanged command and configured CR");
+        Require(text() == command, "With local echo disabled notebook does not inject another displayed command");
+        main.PostData(view.id, bytes(L"\r\n" + command + L"Z\r\nR_\x1b[D!"), CP_UTF8);
+        const std::wstring expected = command + L"\r\n" + command + L"Z\r\nR!";
+        until([&] { return text() == expected; }, "Ordered device echo, hard CR/LF and ANSI cursor edit reach UI");
+        Require(view.terminal.DisplayLine(1).wrapped && TerminalSearchEngine::FindAll(view.terminal, L"\u4e2dZ").size() == 1,
+                "Search spans the device echo soft wrap");
+        main.SwitchSession(0);
+        main.rightPanelCollapsed_ = !main.rightPanelCollapsed_;
+        main.ZoomTerminalFont(-2);
+        main.SwitchSession(1);
+        until([&] { return text() == expected && view.terminalSnapshotSequence >= view.terminalMinimumSequence; },
+              "Switch, font zoom and sidebar change preserve reflowed input and output");
+        Require(TerminalParseScheduler::CopySnapshot(view.terminalParser, worker, sequence) &&
+                worker.Columns() == main.terminalViewport_.Metrics().columns &&
+                worker.Columns() == view.terminal.Columns() && worker.PlainText(false) == expected,
+                "Committed UI and worker grids converge after sidebar/font/session changes");
+        std::cout << "[PASS] Controlled serial input: initial columns=" << columns
+                  << " resized columns=" << worker.Columns() << " exact TX/RX, hard breaks and ANSI preserved\n";
+        main.SwitchSession(0);
+        const auto start = GetTickCount64();
+        main.AppendData(700, Bytes(4 * 1024 * 1024 + 1, 'x'));
+        const auto elapsed = GetTickCount64() - start;
+        Require(elapsed < 250 && main.sessions_[0]->disconnecting &&
+                main.sessionService_.State("session-700").contains("error"),
+                "Parser overflow immediately makes the failed card and its shared resource unavailable");
+        Require(WaitForSingleObject(held->entered, 3000) == WAIT_OBJECT_0,
+                "Overflow retires the failed transport off the UI thread");
+        main.SwitchSession(1);
+        Require(main.SendBytesToActive(Bytes{'O','K'}, false) && other->sent == Bytes{'O','K'},
+                "Other session can still send while serial cleanup is blocked");
+        main.Disconnect();
+        until([&] { return main.sessions_[1]->disconnected; }, "Other card cleans up independently");
+        Require(main.sessions_[0]->disconnecting && IsWindowEnabled(main.reconnectButton_),
+                "Another card can reconnect before the held COM is released");
+        SetEvent(held->release);
+        until([&] { return main.sessions_[0]->disconnected; }, "Failed card becomes reconnectable after cleanup");
+        main.SwitchSession(0);
+        Require(IsWindowEnabled(main.reconnectButton_) && main.statusIsError_ &&
+                main.statusText_.find(L"数据缺口") != std::wstring::npos,
+                "Failed card preserves its diagnostic and offers reconnect in place");
+        main.RequestShutdown(); main.WaitForShutdown(); main.FinishShutdown();
+        std::cout << "[PASS] Parser overflow -> retained serial card: UI return=" << elapsed
+                  << " ms; another card sent and cleaned up independently\n";
+    }
+
     static void RunSettingsShortcuts(HWND parent) {
         MainWindow main;
         main.window_ = parent;
@@ -548,6 +692,33 @@ struct AiDeviceTestAccess {
         TerminalViewport::State state;
         TerminalViewport::Options options;
         options.font = options.smallFont = reinterpret_cast<HFONT>(GetStockObject(ANSI_FIXED_FONT));
+        view.Measure(window, options.font, false);
+        const int cell = view.Metrics().cellWidth;
+        for (bool timestamps : {false, true}) {
+            constexpr int columns = 60;
+            const int gutter = timestamps ? Ui::TerminalTimestampWidth : 0;
+            const int width = Ui::TerminalPadding + gutter + columns * cell + Ui::OverlayScrollLaneWidth;
+            Require(SetWindowPos(window, nullptr, 0, 0, width, 360, SWP_NOMOVE | SWP_NOZORDER) != FALSE,
+                    "Size wrap fixture to exact cell boundary");
+            view.Measure(window, options.font, timestamps);
+            std::cout << "wrap: width=" << width << " cell=" << cell << " timestamps=" << timestamps
+                      << " visible=" << columns << " measured=" << view.Metrics().columns << std::endl;
+            for (const auto& command : {std::wstring(columns, L'x'), std::wstring(columns - 2, L'x') + L"\u4e2d"}) {
+                state.terminal.Reset();
+                state.terminal.Resize(view.Metrics().columns, view.Metrics().rows);
+                state.terminal.Feed(command, L"12:34:56.789");
+                Require(!state.terminal.DisplayLine(0).wrapped && state.terminal.CursorColumn() == columns - 1,
+                        "Exact-fit ASCII and wide commands stay on the first row");
+                state.terminal.Feed(L"z\r\nHARD", L"");
+                Require(state.terminal.DisplayLine(0).wrapped, "Next cell soft-wraps at actual right edge");
+                state.terminal.Resize(columns + 5, view.Metrics().rows);
+                Require(state.terminal.PlainText(false) == command + L"z\r\nHARD",
+                        "Widening rejoins soft wraps, not device CR/LF");
+            }
+        }
+        Require(SetWindowPos(window, nullptr, 0, 0, 640, 360, SWP_NOMOVE | SWP_NOZORDER) != FALSE,
+                "Restore async paint fixture width");
+        state.terminal.Reset();
         view.Measure(window, options.font, false);
         state.terminal.Resize(view.Metrics().columns, view.Metrics().rows);
         PaintBuffer capture;
@@ -2342,6 +2513,7 @@ struct AiDeviceTestAccess {
         struct ReleaseCancel {std::shared_ptr<HeldTransport> p;~ReleaseCancel(){SetEvent(p->release);}} releaseCancel{cancelStart};
         auto pending=std::make_unique<MainWindow::SessionState>();
         pending->id=799;pending->mode=3;pending->connection=cancelStart;pending->logger=std::make_shared<SessionLogger>();
+        main.sessionService_.Register({{"id","session-799"},{"kind","serial"}},cancelStart);
         main.pendingSession_=std::move(pending);main.pendingReconnectId_=oldId;
         main.connectionThread_=std::thread([cancelStart]{SetEvent(cancelStart->entered);WaitForSingleObject(cancelStart->release,INFINITE);});
         Require(WaitForSingleObject(cancelStart->entered,3000)==WAIT_OBJECT_0,"Controlled reconnect worker is waiting");
@@ -2349,6 +2521,8 @@ struct AiDeviceTestAccess {
         Require(cancelStart->cancelled&&main.cancelledConnectionPending_,"Header disconnect requests cancellation of pending reconnect");
         SetEvent(cancelStart->release);
         until([&]{return !main.pendingSession_&&!main.connectionCleanup_.Busy();},"Canceled reconnect owns cleanup until worker exits");
+        Require(main.sessionService_.State("session-799").contains("error"),
+                "Canceled startup must revoke its pre-registered shared resource");
         Require(main.sessions_.size()==1&&main.sessions_[0]->id==oldId&&main.sessions_[0]->disconnected,"Cancel preserves original card and history");
         until([&]{return IsWindowEnabled(main.reconnectButton_)!=FALSE;},"Canceled reconnect enables its action without another user event");
         main.Reconnect();Require(main.pendingSession_&&main.pendingReconnectId_==oldId,"Reconnect begins in the retained card");
@@ -2514,6 +2688,7 @@ int main(int argc, char **argv) {
         else if (mode == "--serial-card-title") serialctl::AiDeviceTestAccess::RunSerialCardTitle();
         else if (mode == "--terminal-register") serialctl::AiDeviceTestAccess::RunTerminalRegisterUi(parent);
         else if (mode == "--terminal-async-paint") serialctl::AiDeviceTestAccess::RunTerminalAsyncPaint(parent);
+        else if (mode == "--serial-recovery") serialctl::AiDeviceTestAccess::RunSerialRecovery();
         else if (mode == "--power-keywords") serialctl::AiDeviceTestAccess::RunPowerKeywordUi(parent);
         else serialctl::AiDeviceTestAccess::RunPowerDisconnect();
         if (mode.empty()) {

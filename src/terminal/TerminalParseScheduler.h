@@ -27,6 +27,7 @@ public:
         std::shared_ptr<Context> context;
         std::uint64_t sessionId = 0;
         std::uint64_t sequence = 0;
+        std::uint64_t snapshotSequence = 0;
         std::unique_ptr<TerminalModel> snapshot;
         TerminalFeedResult result;
         std::wstring decoded;

@@ -15,11 +15,16 @@ public:
     ~SerialDevice();
 
     bool Open(const SerialSettings& settings, DataCallback onData, StatusCallback onStatus, std::wstring& error);
+    void RequestStop();
     void Close();
     bool Write(const Bytes& data, std::wstring& error,HANDLE operationCancel=nullptr);
     bool IsOpen() const;
 
 private:
+#ifdef SERIALCTL_AI_TESTING
+    friend struct AiDeviceTestAccess;
+    std::function<void(HANDLE)> afterOpenForTest_;
+#endif
     void ReadLoop();
 
     std::atomic_bool connected_{false};
