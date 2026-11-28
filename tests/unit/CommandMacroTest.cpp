@@ -16,12 +16,92 @@ std::string Read(const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary);
     return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
+
+void CheckIpCommandFiltering() {
+    const struct { const wchar_t* input; const wchar_t* expected; } cases[] = {
+        {L"//192.0.2.10", L"//192.0.2.10"},
+        {L"//192.0.2.10/share", L"//192.0.2.10/share"},
+        {L"//255.255.255.255", L"//255.255.255.255"},
+        {L"//0.0.0.0/", L"//0.0.0.0/"},
+        {L"//[2001:db8::10]", L"//[2001:db8::10]"},
+        {L"//[2001:db8::10]/share", L"//[2001:db8::10]/share"},
+        {L"//[::]", L"//[::]"},
+        {L"//[::1]", L"//[::1]"},
+        {L"//[2001:DB8::]", L"//[2001:DB8::]"},
+        {L"//[2001:DB8:0:1:2:3:4:5]", L"//[2001:DB8:0:1:2:3:4:5]"},
+        {L"//[::ffff:192.0.2.10]/share", L"//[::ffff:192.0.2.10]/share"},
+        {L"//[ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255]/share",
+         L"//[ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255]/share"},
+        {L"mount -t cifs //192.0.2.10/share /mnt", L"mount -t cifs //192.0.2.10/share /mnt"},
+        {L"\t//192.0.2.10\t//[::1]/share # note", L"\t//192.0.2.10\t//[::1]/share"},
+        {L"//192.0.2.10/share // real note", L"//192.0.2.10/share"},
+        {L"//[::1]\t/# real note", L"//[::1]"},
+        {L"//192.0.2.10/share//leaf#tag", L"//192.0.2.10/share//leaf#tag"},
+        {L"echo '//host //192.0.2.10' \"//[::1] # text\" // note",
+         L"echo '//host //192.0.2.10' \"//[::1] # text\""},
+        {LR"(echo \//host \#literal //192.0.2.10/share // note)",
+         LR"(echo \//host \#literal //192.0.2.10/share)"},
+        {LR"(echo "a\" //host" //192.0.2.10 /# note)", LR"(echo "a\" //host" //192.0.2.10)"},
+        {L"curl https://host/path#tag // note 192.0.2.10", L"curl https://host/path#tag"},
+        {L"", L""}, {L"   \t", L""}, {L"//", L""}, {L"//[]", L""},
+        {L"// \u5907\u6ce8", L""}, {L"// 192.0.2.10 \u662f\u6d4b\u8bd5\u673a", L""},
+        {L"// note mentions //192.0.2.10/share", L""}, {L"echo //note 192.0.2.10", L"echo"},
+        {L"//host/share", L""}, {L"//192.0.2", L""}, {L"//192.0..10", L""},
+        {L"//192.0.02.10", L""}, {L"//192.0.2.256/share", L""}, {L"//192.0.2.10.1", L""},
+        {L"//192.0.2.10.example/share", L""}, {L"//255.255.255.255x", L""},
+        {L"//192.0.2.10:445/share", L""}, {L"//192.0.2.10, note", L""},
+        {L"//2001:db8::10/share", L""}, {L"//[192.0.2.10]/share", L""},
+        {L"//[2001:db8::10/share", L""}, {L"//[2001:db8::10]x/share", L""},
+        {L"//[::1]:445/share", L""}, {L"//[::1]]/share", L""}, {L"//[::g]", L""},
+        {L"//[:::1]", L""}, {L"//[1::2::3]", L""}, {L"//[1:2:3:4:5:6:7:]", L""},
+        {L"//[1:2:3:4:5:6:7]", L""}, {L"//[1:2:3:4::5:6:7:8]", L""},
+        {L"//[1:2:3:4:5:6:7:8:9]", L""}, {L"//[192.0.2.10::]", L""},
+        {L"//[::ffff:192.0.2.256]", L""}, {L"//[12345::1]", L""},
+        {L"//[fe80::1%3]/share", L""},
+    };
+    for (const auto& entry : cases) {
+        const std::wstring line = entry.input;
+        if (CommandLineText(line, {0, line.size(), line.size()}) != entry.expected) {
+            std::wcerr << L"Unexpected IP command filter result for: " << line << L'\n';
+            Check(false, "IP literal or remark boundary");
+        }
+    }
+
+    const std::wstring doc = L"[[macro interval=500]]\r\n//192.0.2.10\n// note 192.0.2.10\r"
+                             L"mount -t cifs //[2001:db8::10]/share /mnt // note\r\n[[/macro]]";
+    const auto rows = CommandLines(doc);
+    const std::vector<std::wstring> expected{L"//192.0.2.10", L"mount -t cifs //[2001:db8::10]/share /mnt"};
+    Check(CommandLineText(doc, rows[3]) == expected[1], "double-click row filter retains IP operand");
+    Check(CommandSelection(doc, rows[1].start + 2, rows[1].start + 2) ==
+          std::vector<std::wstring>{expected[0]}, "caret command keeps bare IP");
+    Check(CommandSelection(doc, rows[3].start + 4, rows[1].start + 2) == expected,
+          "reverse partial selection retains whole IP command rows only");
+
+    CommandMacroController controller;
+    CommandItem plan;
+    plan.name = L"IP notebook fixture";
+    plan.commands = CommandSelection(doc, 0, doc.size());
+    Check(plan.commands == expected, "batch filters remarks and legacy macro markers");
+    Check(controller.BeginPlan(std::move(plan), 42, 65001, L"\r\n"), "begin filtered notebook plan");
+    for (int round = 0; round < 2; ++round) {
+        for (const auto& command : expected) {
+            std::wstring next;
+            Check(controller.Next(42, true, next) && next == command + L"\r\n", "submit exact filtered plan step");
+            controller.Accept();
+        }
+        Check(controller.Complete(), "filtered plan has no comment or marker step");
+        if (round == 0) controller.RestartRound();
+    }
+    Check(controller.Stop(CommandMacroController::End::Submitted).accepted == expected.size(), "repeat round accounting");
+    std::cout << "IP literal filtering, caret/row/selection and two simulated send rounds passed\n";
+}
 }
 int main() {
     auto directory = std::filesystem::temp_directory_path() /
         (L"SerialCtl-macro-" + std::to_wstring(GetCurrentProcessId()));
     struct Cleanup { std::filesystem::path path; ~Cleanup() { std::error_code error; std::filesystem::remove_all(path, error); } } cleanup{directory};
     try {
+        CheckIpCommandFiltering();
         std::filesystem::create_directories(directory);
         const auto path = directory / L"中文 commands.txt";
         // Real selection boundaries: partial text, reversed drags, CR/LF and Unicode offsets.
