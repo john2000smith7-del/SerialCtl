@@ -466,12 +466,12 @@ LRESULT CALLBACK CommandNotebook::EditProc(HWND h, UINT m, WPARAM w, LPARAM l, U
         self->Wheel(w);
         return 0;
     }
-    if (m == WM_KEYDOWN && (GetKeyState(VK_CONTROL) & 0x8000) && (w == 'S' || w == 'O')) {
+    if (m == WM_KEYDOWN && (GetKeyState(VK_CONTROL) & 0x8000) && w == 'O') {
         if (self->action)
-            self->action(w == 'S' ? 2 : 3);
+            self->action(3);
         return 0;
     }
-    if (m == WM_CHAR && (w == 19 || w == 15))
+    if (m == WM_CHAR && w == 15)
         return 0;
     if (m == WM_CONTEXTMENU) {
         HMENU menu = CreatePopupMenu();

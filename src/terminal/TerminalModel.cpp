@@ -1180,6 +1180,12 @@ void TerminalModel::Reset() {
 }
 
 void TerminalModel::Clear() {
+    ClearCurrentScreen();
+    if (!alternateScreen_)
+        ClearHistory();
+}
+
+void TerminalModel::ClearCurrentScreen() {
     ++revision_;
     ++screenGeneration_;
     projectionDirty_ = true;
@@ -1190,8 +1196,6 @@ void TerminalModel::Clear() {
     screen.scrollTop = 0;
     screen.scrollBottom = rows_ - 1;
     screen.wrapPending = false;
-    if (!alternateScreen_)
-        ClearHistory();
 }
 
 void TerminalModel::ClearScrollback() {

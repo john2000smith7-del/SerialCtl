@@ -84,6 +84,7 @@ public:
     void BeginConnection(); // Preserve scrollback, reset parser/modes and start a fresh live screen.
     void Reset();
     void Clear();
+    void ClearCurrentScreen();
     void ClearScrollback();
 
     std::uint64_t Revision() const { return revision_; }

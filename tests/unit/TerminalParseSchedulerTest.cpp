@@ -56,6 +56,22 @@ int main() {
               << " parse_high_water_bytes=" << burst.highWaterBytes << " pending_bytes=" << burst.pendingBytes
               << " updates=" << burst.updates << " overflow_events=" << burst.overflowEvents << '\n';
 
+    Check(scheduler.EnqueueText(first, L"PRE_CLEAR", L""));
+    const auto screenClear = scheduler.Clear(first, TerminalParseScheduler::ClearMode::Screen);
+    Check(screenClear > 101);
+    Check(scheduler.EnqueueText(first, L"POST_CLEAR", L""));
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        Check(changed.wait_for(lock, std::chrono::seconds(5), [&] {
+            return latest[1]->sequence > screenClear;
+        }));
+        const auto& model = *latest[1]->snapshot;
+        const auto text = model.PlainText(false);
+        Check(model.HistorySize() > 0 && text.find(L"0\r\n1\r\n") == 0);
+        Check(text.find(L"PRE_CLEAR") == std::wstring::npos);
+        Check(model.ScreenText(1000).find(L"POST_CLEAR") == 0);
+        Check(latest[2]->snapshot->PlainText(false) == expectedSecond);
+    }
     const auto clearSequence = scheduler.Clear(first);
     Check(clearSequence > 100);
     Check(scheduler.EnqueueText(first, L"after clear\r\n", L"", false, L"input status"));

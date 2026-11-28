@@ -68,6 +68,229 @@ struct AiPaneTestAccess {
     static void SetBusy(AiPane& pane, bool busy) { pane.busy_ = busy; }
 };
 struct AiDeviceTestAccess {
+    static void RunSettingsShortcuts(HWND parent) {
+        MainWindow main;
+        main.window_ = parent;
+        main.instance_ = GetModuleHandleW(nullptr);
+        main.uiFont_ = main.smallFont_ = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+        main.mcpEnabled_ = true;
+        main.mcpBindIp_ = "127.0.0.1";
+        wchar_t tmp[MAX_PATH]{}, ini[MAX_PATH]{};
+        Require(GetTempPathW(MAX_PATH, tmp) && GetTempFileNameW(tmp, L"scs", 0, ini), "Create isolated settings INI");
+        struct Cleanup { const wchar_t* path; ~Cleanup() { DeleteFileW(path); } } cleanup{ini};
+        main.uiSettingsPath_ = ini;
+        Require(shortcuts::Read(ini) == shortcuts::Defaults, "Legacy missing keys use defaults");
+        WSADATA wsa{};
+        Require(WSAStartup(MAKEWORD(2, 2), &wsa) == 0, "Initialize loopback fixture");
+        struct SocketGuard {
+            SOCKET socket = INVALID_SOCKET;
+            ~SocketGuard() { if (socket != INVALID_SOCKET) closesocket(socket); WSACleanup(); }
+        } bound;
+        bound.socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET; addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        int len = sizeof(addr);
+        const BOOL exclusive = TRUE;
+        Require(bound.socket != INVALID_SOCKET &&
+            setsockopt(bound.socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                       reinterpret_cast<const char*>(&exclusive), sizeof(exclusive)) == 0 &&
+            bind(bound.socket, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0 &&
+            listen(bound.socket, 1) == 0 && getsockname(bound.socket, reinterpret_cast<sockaddr*>(&addr), &len) == 0,
+            "Occupy isolated loopback endpoint");
+        main.mcpPort_ = ntohs(addr.sin_port);
+        struct Driver {
+            HWND owner;
+            std::function<void(HWND)> run;
+            std::exception_ptr error;
+        } driver{parent};
+        static thread_local Driver* current = nullptr;
+        const auto timer = +[](HWND, UINT, UINT_PTR id, DWORD) {
+            HWND dialog = GetLastActivePopup(current->owner);
+            if (dialog == current->owner || !IsWindowVisible(dialog)) return;
+            KillTimer(nullptr, id);
+            try { current->run(dialog); }
+            catch (...) { current->error = std::current_exception(); EndDialog(dialog, IDCANCEL); }
+        };
+        auto modal = [&](std::function<void(HWND)> run) {
+            driver.run = std::move(run);
+            current = &driver;
+            const auto id = SetTimer(nullptr, 0, 5, timer);
+            Require(id != 0, "Schedule native modal driver");
+            main.ShowSettings();
+            KillTimer(nullptr, id);
+            current = nullptr;
+            if (driver.error) std::rethrow_exception(driver.error);
+        };
+        auto key = [](HWND h, unsigned vk, bool ctrl, bool shift = false, bool repeated = false) {
+            BYTE original[256]{}, keys[256]{};
+            GetKeyboardState(original);
+            keys[VK_CONTROL] = ctrl ? 0x80 : 0;
+            keys[VK_SHIFT] = shift ? 0x80 : 0;
+            SetKeyboardState(keys);
+            MSG msg{}; msg.hwnd = h; msg.message = WM_KEYDOWN; msg.wParam = vk;
+            msg.lParam = repeated ? (1LL << 30) : 1;
+            const auto result = IsDialogMessageW(GetParent(h), &msg);
+            SetKeyboardState(original);
+            return result;
+        };
+        ShowWindow(parent, SW_SHOW);
+        for (bool dark : {false, true}) {
+            main.darkMode_ = dark;
+            main.panelBrush_ = CreateSolidBrush(UiTheme(dark).surface);
+            main.dialogFieldStyle_ = {&main.darkMode_, main.uiFont_, Ui::Dpi};
+            modal([&](HWND h) {
+                const auto click = [&](int id) { SendMessageW(GetDlgItem(h, id), BM_CLICK, 0, 0); };
+                const auto capture = [&](const wchar_t* page) {
+                    const auto name = std::wstring(dark ? L"settings-dark-" : L"settings-light-") + page + L".png";
+                    ui_test::SaveUiEvidence(h, name);
+                };
+                Require(IsWindowVisible(GetDlgItem(h, 2501)) && !IsWindowEnabled(GetDlgItem(h, 2503)) &&
+                        !IsWindowVisible(GetDlgItem(h, 2540)), "General default, session controls disabled");
+                capture(L"general");
+                click(2501);
+                click(2531);
+                Require(!IsWindowVisible(GetDlgItem(h, 2501)) && IsWindowVisible(GetDlgItem(h, 2521)), "Keyboard page and F2 select visible");
+                click(2540);
+                capture(L"record");
+                Require(GetFocus() == GetDlgItem(h, 2540) && key(GetFocus(), 'C', true), "Record captures Ctrl+C via dialog navigation");
+                click(IDOK);
+                Require(IsWindowVisible(h) && MainWindow::ControlText(GetDlgItem(h, 2560)).find(L"Ctrl+C") != std::wstring::npos,
+                        "Reserved key explains conflict without applying draft");
+                click(2522);
+                click(2540);
+                Require(key(GetFocus(), 'T', true, true), "Record duplicate action");
+                click(IDOK);
+                Require(MainWindow::ControlText(GetDlgItem(h, 2560)).find(L"Ctrl+Shift+T") != std::wstring::npos,
+                        "Duplicate binding identifies conflict");
+                click(2522);
+                click(2540);
+                Require(key(GetFocus(), 'K', true), "Record valid custom save key");
+                click(2551);
+                click(2532);
+                Require(IsWindowVisible(GetDlgItem(h, IdSettingsMcpEnabled)) && !IsWindowVisible(GetDlgItem(h, 2540)), "MCP page selected");
+                capture(L"mcp");
+                if (!dark) {
+                    click(IdSettingsMcpStart);
+                    Require(!main.mcpEmbeddedServer_ && !main.mcpStartError_.empty() &&
+                            MainWindow::ControlText(GetDlgItem(h, IdSettingsMcpStatus)).find(main.mcpStartError_) != std::wstring::npos,
+                            "Occupied port reports real failure and retains Start");
+                    closesocket(bound.socket); bound.socket = INVALID_SOCKET;
+                    click(IdSettingsMcpStart);
+                    Require(main.mcpEmbeddedServer_ && main.mcpEmbeddedServer_->IsRunning() &&
+                            MainWindow::ControlText(GetDlgItem(h, IdSettingsMcpStart)) == L"停止服务", "Start shows actual listener");
+                    click(IdSettingsMcpStart);
+                    Require(!main.mcpEmbeddedServer_ && MainWindow::ControlText(GetDlgItem(h, IdSettingsMcpStart)) == L"启动服务",
+                            "Stop returns to Start");
+                }
+                click(2530);
+                Require(IsDlgButtonChecked(h, 2501) != (main.localEchoEnabled_ ? BST_CHECKED : BST_UNCHECKED), "General draft survived page switches");
+                click(2531);
+                Require(MainWindow::ControlText(GetDlgItem(h, 2540)) == L"Ctrl+K", "Shortcut draft survived page switches");
+                click(dark ? IDOK : IDCANCEL);
+            });
+            if (!dark) Require(main.shortcutBindings_ == shortcuts::Defaults, "Cancel discards bindings");
+            DeleteObject(main.panelBrush_); main.panelBrush_ = nullptr;
+        }
+        Require(main.shortcutBindings_[shortcuts::Save] == shortcuts::Chord('K', shortcuts::Ctrl) &&
+                main.shortcutBindings_[shortcuts::ClearScreen] == 0, "Save applies custom and disabled bindings");
+        const auto reloadEnd = GetTickCount64() + 2000;
+        while (shortcuts::Read(ini) != main.shortcutBindings_ && GetTickCount64() < reloadEnd) Sleep(5);
+        Require(shortcuts::Read(ini) == main.shortcutBindings_, "Fresh read preserves explicit zero and custom key");
+        Require(main.notebook_.Create(parent, 781), "Create native command editor");
+        main.notebook_.Style(false, 96, main.uiFont_, main.uiFont_);
+        ShowWindow(main.notebook_.Handle(), SW_SHOW);
+        unsigned saves = 0;
+        main.notebook_.action = [&](int action) { if (action == 2) ++saves; };
+        const auto hwnd = main.notebook_.Editor();
+        SetFocus(hwnd);
+        auto route = [&](unsigned vk, bool shift = false, bool repeat = false) {
+            BYTE original[256]{}, keys[256]{};
+            GetKeyboardState(original); keys[VK_CONTROL] = 0x80; keys[VK_SHIFT] = shift ? 0x80 : 0;
+            SetKeyboardState(keys);
+            MSG msg{}; msg.hwnd = GetFocus(); msg.message = WM_KEYDOWN; msg.wParam = vk;
+            msg.lParam = repeat ? (1LL << 30) : 1; msg.time = GetTickCount();
+            const bool claimed = main.PreTranslate(msg);
+            SetKeyboardState(original);
+            return claimed;
+        };
+        Require(route('K') && route('K', false, true) && !route('K', true) && !route('S') && saves == 1,
+                "Editor exact rebind, suppression before translation, no auto-repeat or old path");
+        main.terminal_ = CreateWindowExW(0, L"STATIC", L"Terminal key fixture", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            0, 0, 480, 320, parent, nullptr, main.instance_, nullptr);
+        Require(main.terminal_ && SetWindowSubclass(main.terminal_, MainWindow::TerminalSubclassProc, 1,
+            reinterpret_cast<DWORD_PTR>(&main)), "Create the native interactive terminal key target");
+        Require(!route('T', true) && !route('C', true), "Editor is not a target for terminal-only shortcuts");
+        auto session = std::make_unique<MainWindow::SessionState>();
+        session->id = 6789;
+        session->mode = 2;
+        auto transport = std::make_shared<Transport>();
+        session->connection = transport;
+        session->terminal.Resize(80, 3);
+        session->terminal.Feed(L"HISTORY\r\nLIVE 1\r\nLIVE 2\r\nLIVE 3", L"");
+        main.activeSession_ = session.get();
+        main.connection_ = transport.get();
+        main.selectedMode_ = 2;
+        main.sessions_.push_back(std::move(session));
+        SetFocus(main.terminal_);
+        Require(!route('C', true), "Cleared binding does not claim the terminal key");
+        Require(route('K', false, true) && !route('S'), "Rebind is shared with interactive terminal");
+        const auto folder = std::filesystem::path(tmp).lexically_normal().parent_path();
+        const auto savedLog = std::filesystem::path(ini).wstring() + L".log";
+        Cleanup cleanupLog{savedLog.c_str()};
+        main.lastManualLogPath_ = (folder / L"previous.log").wstring();
+        unsigned pickers = 0;
+        main.logSavePickerForTest_ = [&](HWND owner, const std::wstring& initial, const wchar_t*) {
+            ++pickers;
+            Require(owner == parent && std::filesystem::path(initial) == folder, "Terminal Save passes remembered folder and owner");
+            return savedLog;
+        };
+        Require(route('K') && route('K', false, true) && pickers == 1 && main.lastManualLogPath_ == savedLog,
+                "Rebound terminal Save opens one picker and remembers actual successful path");
+        std::ifstream saved{std::filesystem::path(savedLog), std::ios::binary};
+        const std::string savedText{std::istreambuf_iterator<char>(saved), std::istreambuf_iterator<char>()};
+        Require(savedText.find("LIVE 3") != std::string::npos, "Saved log contains real terminal output");
+        main.shortcutBindings_ = shortcuts::Defaults;
+        const auto lastFolder = std::filesystem::path(savedLog).parent_path();
+        main.logSavePickerForTest_ = [&](HWND, const std::wstring& initial, const wchar_t*) {
+            ++pickers;
+            Require(std::filesystem::path(initial) == lastFolder, "Default Ctrl+S reuses last successful folder");
+            return std::wstring();
+        };
+        Require(route('S') && pickers == 2 && main.lastManualLogPath_ == savedLog, "Cancel preserves remembered log path");
+        const bool timestamp = main.timestampEnabled_;
+        Require(route('T', true) && main.timestampEnabled_ != timestamp && route('T', true, true) &&
+                main.timestampEnabled_ != timestamp && transport->writes == 0, "Timestamp toggles once, sends no transport input");
+        const DWORD clipboard = GetClipboardSequenceNumber();
+        auto& active = *main.activeSession_;
+        main.receiveWindow_ = parent;
+        for (int i = 0; i < 500; ++i)
+            main.QueueReceived({active.id, {'b','u','r','s','t','\r','\n'}, CP_UTF8});
+        main.QueueReceived({active.id, {'P','R','E'}, CP_UTF8});
+        Require(route('C', true) && route('C', true, true) && active.pendingScreenClears == 1,
+                "One clear marker under keyboard repeat");
+        main.QueueReceived({active.id, {'P','O','S','T'}, CP_UTF8});
+        const auto end = GetTickCount64() + 5000;
+        while (main.receiveDispatcher_.HasPending() && GetTickCount64() < end)
+            main.HandleMessage(WM_APP + 1, 0, 0);
+        while (active.terminal.ScreenText(1000).find(L"POST") == std::wstring::npos && GetTickCount64() < end) {
+            MSG msg{};
+            while (PeekMessageW(&msg, parent, WM_APP + 27, WM_APP + 27, PM_REMOVE))
+                main.HandleMessage(msg.message, msg.wParam, msg.lParam);
+            Sleep(1);
+        }
+        Require(active.terminal.ScreenText(1000).find(L"POST") != std::wstring::npos &&
+                active.terminal.PlainText(false).find(L"PRE") == std::wstring::npos &&
+                active.terminal.PlainText(false).find(L"HISTORY") == 0 && clipboard == GetClipboardSequenceNumber() &&
+                transport->writes == 0, "Clear spans receive and parse FIFO, keeps history, never sends or copies");
+        main.receiveWindow_ = nullptr;
+        KillTimer(parent, 4013); // The plain fixture owner does not handle the main-window settings timer.
+        DestroyWindow(main.terminal_);
+        main.terminal_ = nullptr;
+        DestroyWindow(main.notebook_.Handle());
+        main.window_ = nullptr;
+        main.smallFont_ = main.uiFont_ = nullptr;
+        std::cout << "[PASS] Native settings in both palettes; no-session, capture, conflicts, reset, clear, cancel, saved reload, editor and terminal routes, remembered log save, receive/parse ordering and isolated MCP transitions\n";
+    }
     // Runs without the application's normal startup, real input, or any
     // writes to the user's SerialCtl profile.
     static void RunLogCommandUi(HWND parent) {
@@ -2285,6 +2508,7 @@ int main(int argc, char **argv) {
     try {
         const std::string_view mode = argc < 2 ? "" : argv[1];
         if (mode == "--log-command-ui") serialctl::AiDeviceTestAccess::RunLogCommandUi(parent);
+        else if (mode == "--settings-shortcuts") serialctl::AiDeviceTestAccess::RunSettingsShortcuts(parent);
         else if (mode == "--transfer-layout") serialctl::AiDeviceTestAccess::RunTransferPaneLayout(parent);
         else if (mode == "--ssh-save-layout") serialctl::AiDeviceTestAccess::RunSshSaveLayout(parent);
         else if (mode == "--serial-card-title") serialctl::AiDeviceTestAccess::RunSerialCardTitle();

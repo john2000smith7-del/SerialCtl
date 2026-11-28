@@ -1,5 +1,12 @@
 # SerialCtl UI Design Guide
 
+## V2.0.25 Settings and local shortcuts
+
+- Settings uses the shared native capsule buttons as a three-page selector: General, Keyboard Shortcuts, MCP Service. Only the selected page participates in focus traversal. Use the shared work-area viewport for overflow and a common Save/Cancel footer. Page changes preserve drafts. Session controls remain bound to the session identified at open; a switched or closed session cannot be modified through that dialog.
+- General retains manual log save and last saved folder, diagnostics, auditing and the existing process-local Power Test gate. Immediate actions are not rolled back by Cancel. MCP start/stop is immediate; the action and result reflect the actual listener. The access checkbox is a draft until Save. Never show authentication material or weaken existing service-side restrictions.
+- Route configurable local keys before character translation, with exact modifiers and no repeat. Save defaults to Ctrl+S in the interactive terminal and command editor. Screen Clear and millisecond timestamps default to Ctrl+Shift+C and Ctrl+Shift+T in the interactive terminal only. Physical F2 and its saved serial mode are independent. Settings records keys without forwarding them; missing INI values use defaults and explicit zero disables a binding.
+- Screen Clear is a receive FIFO marker followed by a parser operation. Suppress old snapshots and raster frames, preserve already-scrolled history and logging, and show post-marker data normally. General's existing full clear remains separate. Preserve release-to-copy, Ctrl+C and one right-click paste; clearing never writes the clipboard.
+
 SerialCtl uses an Apple-inspired desktop design language adapted to native Win32 and Windows 7. It should feel calm, precise, compact, and consistent without copying macOS window controls.
 
 ## Foundations

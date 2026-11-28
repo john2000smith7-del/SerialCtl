@@ -58,7 +58,8 @@ public:
                      std::wstring timestamp, bool observe = false,
                      std::wstring statusAfter = {});
     std::uint64_t Resize(const std::shared_ptr<Context>&, int columns, int rows, bool wrap);
-    std::uint64_t Clear(const std::shared_ptr<Context>&, bool scrollbackOnly = false);
+    enum class ClearMode { All, Scrollback, Screen };
+    std::uint64_t Clear(const std::shared_ptr<Context>&, ClearMode mode = ClearMode::All);
     void Cancel(const std::shared_ptr<Context>&);
     void Stop();
 
@@ -84,7 +85,8 @@ public:
     private:
         friend class TerminalParseScheduler;
         struct Job {
-            enum class Kind { Bytes, Text, Resize, Clear, ClearScrollback } kind = Kind::Bytes;
+            enum class Kind { Bytes, Text, Resize, Clear } kind = Kind::Bytes;
+            ClearMode clearMode = ClearMode::All;
             Bytes data;
             std::wstring text;
             unsigned codePage = 0;

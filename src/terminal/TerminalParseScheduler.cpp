@@ -132,7 +132,7 @@ std::uint64_t TerminalParseScheduler::Resize(const std::shared_ptr<Context>& con
     return sequence;
 }
 
-std::uint64_t TerminalParseScheduler::Clear(const std::shared_ptr<Context>& context, bool scrollbackOnly) {
+std::uint64_t TerminalParseScheduler::Clear(const std::shared_ptr<Context>& context, ClearMode mode) {
     if (!context) return 0;
     std::uint64_t sequence = 0;
     {
@@ -140,7 +140,8 @@ std::uint64_t TerminalParseScheduler::Clear(const std::shared_ptr<Context>& cont
         std::lock_guard<std::mutex> contextLock(context->mutex);
         if (stopping_ || context->canceled) return 0;
         Context::Job job;
-        job.kind = scrollbackOnly ? Context::Job::Kind::ClearScrollback : Context::Job::Kind::Clear;
+        job.kind = Context::Job::Kind::Clear;
+        job.clearMode = mode;
         sequence = job.sequence = ++context->nextSequence;
         context->jobs.push_back(std::move(job));
         if (!context->scheduled) {
@@ -235,10 +236,12 @@ void TerminalParseScheduler::Worker() {
                         update->sequence = job.sequence;
                         continue;
                     }
-                    if (job.kind == Context::Job::Kind::Clear ||
-                        job.kind == Context::Job::Kind::ClearScrollback) {
-                        if (job.kind == Context::Job::Kind::Clear) context->model.Clear();
-                        else context->model.ClearScrollback();
+                    if (job.kind == Context::Job::Kind::Clear) {
+                        switch (job.clearMode) {
+                        case ClearMode::All: context->model.Clear(); break;
+                        case ClearMode::Scrollback: context->model.ClearScrollback(); break;
+                        case ClearMode::Screen: context->model.ClearCurrentScreen(); break;
+                        }
                         update->sequence = job.sequence;
                         continue;
                     }
