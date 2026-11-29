@@ -281,14 +281,6 @@ void TerminalParseScheduler::Worker() {
                 context->log(update->logEntries);
         }
 
-        bool requeue = false;
-        {
-            std::lock_guard<std::mutex> lock(context->mutex);
-            if (!context->canceled && !context->jobs.empty())
-                requeue = true;
-            else
-                context->scheduled = false;
-        }
         Publish publish;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -299,15 +291,20 @@ void TerminalParseScheduler::Worker() {
             publish = publish_;
         }
         if (update && publish) publish(std::move(update));
-        // Publish before another worker may process this context, preserving
-        // completion and logger order even when contexts migrate in the pool.
-        if (requeue) {
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
+        // Keep ownership through publication, even when the queue was empty.
+        // Enqueues during the callback are picked up at this handoff.
+        bool requeue = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            std::lock_guard<std::mutex> contextLock(context->mutex);
+            if (!context->canceled && !context->jobs.empty()) {
                 ready_.push_back(context);
+                requeue = true;
+            } else {
+                context->scheduled = false;
             }
-            wake_.notify_one();
         }
+        if (requeue) wake_.notify_one();
     }
 }
 
@@ -334,7 +331,7 @@ bool TerminalParseScheduler::StageCoalescedUpdate(const std::shared_ptr<Context>
     } else {
         auto& dst = *context->coalescedUpdate;
         dst.sequence = (std::max)(dst.sequence, update->sequence);
-        if (update->snapshot) {
+        if (update->snapshot && (!dst.snapshot || update->snapshotSequence > dst.snapshotSequence)) {
             dst.snapshot = std::move(update->snapshot);
             dst.snapshotSequence = update->snapshotSequence;
         }

@@ -7,12 +7,74 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #define Check(condition) do { if (!(condition)) { std::cerr << "FAIL line " << __LINE__ << ": " << #condition << "\n"; std::exit(1); } } while (false)
 
 using namespace serialctl;
+using namespace std::chrono_literals;
+
+static void CheckPublishOrder() {
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool firstEntered = false;
+    bool releaseFirst = false;
+    bool otherPublished = false;
+    std::vector<std::uint64_t> published;
+    TerminalParseScheduler scheduler(2);
+    const auto terminal = scheduler.Create(1, TerminalModel(59, 24));
+    const auto other = scheduler.Create(2, TerminalModel(80, 24));
+    scheduler.SetPublish([&](std::unique_ptr<TerminalParseScheduler::Update> update) {
+        std::unique_lock<std::mutex> lock(mutex);
+        if (update->context == other) {
+            otherPublished = true;
+        } else {
+            const auto sequence = update->sequence;
+            if (sequence == 1) {
+                firstEntered = true;
+                changed.notify_all();
+                Check(changed.wait_for(lock, 10s, [&] { return releaseFirst; }));
+            }
+            TerminalParseScheduler::StageCoalescedUpdate(terminal, std::move(update));
+            published.push_back(sequence);
+        }
+        changed.notify_all();
+    });
+
+    Check(scheduler.EnqueueText(terminal, L"old geometry", L""));
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        Check(changed.wait_for(lock, 5s, [&] { return firstEntered; }));
+    }
+    const auto resize = scheduler.Resize(terminal, 60, 24, true);
+    Check(resize == 2);
+    // If resize incorrectly made this context ready, the one free worker
+    // must publish it before reaching the other context in the FIFO.
+    Check(scheduler.EnqueueText(other, L"independent", L""));
+    bool resizedEarly = false;
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        Check(changed.wait_for(lock, 5s, [&] { return otherPublished; }));
+        resizedEarly = !published.empty();
+        releaseFirst = true;
+        changed.notify_all();
+        Check(changed.wait_for(lock, 5s, [&] { return published.size() == 2; }));
+    }
+    scheduler.Stop();
+    const auto result = TerminalParseScheduler::TakeCoalescedUpdate(terminal);
+    Check(result && result->snapshot);
+    std::cout << "publish_order=" << published[0] << ',' << published[1]
+              << " resize_before_release=" << resizedEarly
+              << " event_sequence=" << result->sequence
+              << " snapshot_sequence=" << result->snapshotSequence
+              << " columns=" << result->snapshot->Columns() << '\n';
+    Check(!resizedEarly && published[0] == 1 && published[1] == resize);
+    Check(result->sequence == resize && result->snapshotSequence == resize &&
+          result->snapshot->Columns() == 60);
+}
 
 int main() {
+    CheckPublishOrder();
     TerminalParseScheduler scheduler(2);
     std::mutex mutex;
     std::condition_variable changed;
@@ -108,6 +170,25 @@ int main() {
     const auto combined = TerminalParseScheduler::TakeCoalescedUpdate(first);
     Check(combined && combined->sequence == 2 && combined->snapshotSequence == 1 &&
           combined->snapshot->Columns() == 59);
+
+    // Compare grid versions, not event versions, when merging snapshots.
+    auto latestEvents = std::make_unique<TerminalParseScheduler::Update>();
+    latestEvents->sequence = 4;
+    latestEvents->snapshotSequence = 1;
+    latestEvents->snapshot = std::make_unique<TerminalModel>(59, 24);
+    Check(TerminalParseScheduler::StageCoalescedUpdate(first, std::move(latestEvents)));
+    auto newerGrid = std::make_unique<TerminalParseScheduler::Update>();
+    newerGrid->sequence = newerGrid->snapshotSequence = 2;
+    newerGrid->snapshot = std::make_unique<TerminalModel>(60, 24);
+    Check(!TerminalParseScheduler::StageCoalescedUpdate(first, std::move(newerGrid)));
+    auto lateOldGrid = std::make_unique<TerminalParseScheduler::Update>();
+    lateOldGrid->sequence = 3;
+    lateOldGrid->snapshotSequence = 1;
+    lateOldGrid->snapshot = std::make_unique<TerminalModel>(59, 24);
+    Check(!TerminalParseScheduler::StageCoalescedUpdate(first, std::move(lateOldGrid)));
+    const auto latestGrid = TerminalParseScheduler::TakeCoalescedUpdate(first);
+    Check(latestGrid && latestGrid->snapshot && latestGrid->sequence == 4 &&
+          latestGrid->snapshotSequence == 2 && latestGrid->snapshot->Columns() == 60);
 
     Check(!scheduler.Enqueue(first, Bytes(4 * 1024 * 1024 + 1, 'x'), CP_UTF8, L""));
     Check(scheduler.Stats().overflowEvents == 1);
