@@ -8,7 +8,7 @@ SerialCtl 是面向 Windows 的原生 C++17 / Win32 串口与远程终端工具�
 
 PR、main／标签保护配置、Actions权限、发布证据门槛及当前GitHub套餐／管理权限限制见 [仓库保护与开发发布流程](docs/maintenance/REPOSITORY-PROTECTION.md)。安全问题按 [SECURITY.md](SECURITY.md) 处理；配置文件存在不代表服务端保护已启用。
 
-V2.0.25 本地候选增加“打开上次保存位置”以找回上次手动保存会话日志的位置，移除命令笔记底部常驻提示，并修正持续输出时终端异步绘制停帧。Windows x64 Release 目标构建及两项受控原生回归已通过；完整验收与现场验证尚未运行，详见 [V2.0.25 开发说明](docs/package/RELEASE-NOTES-V2.0.25.md)。正式交付状态以 GitHub Releases 和对应成功 main 构建为准，不覆盖旧包或旧标签。
+V2.0.25 本地候选包含日志保存位置记忆、命令笔记备注/IP 保留、三页设置与可配置快捷键、终端持续输出绘制及串口折行/取消恢复调整。工程师本地有 x64 Release 生产构建和针对性回归证据；最终本地测试、实机验收、原身份签名升级及正式发布仍待各自门槛完成。详见 [V2.0.25 发布说明](docs/package/RELEASE-NOTES-V2.0.25.md)。正式状态以精确 main 提交对应的构建、旧版升级和 Release 门槛为准；本地候选不替换旧包或旧标签。
 
 ## 主要功能
 
