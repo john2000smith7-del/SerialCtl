@@ -132,7 +132,7 @@ std::uint64_t TerminalParseScheduler::Resize(const std::shared_ptr<Context>& con
     return sequence;
 }
 
-std::uint64_t TerminalParseScheduler::Clear(const std::shared_ptr<Context>& context, bool scrollbackOnly) {
+std::uint64_t TerminalParseScheduler::Clear(const std::shared_ptr<Context>& context, ClearMode mode) {
     if (!context) return 0;
     std::uint64_t sequence = 0;
     {
@@ -140,7 +140,8 @@ std::uint64_t TerminalParseScheduler::Clear(const std::shared_ptr<Context>& cont
         std::lock_guard<std::mutex> contextLock(context->mutex);
         if (stopping_ || context->canceled) return 0;
         Context::Job job;
-        job.kind = scrollbackOnly ? Context::Job::Kind::ClearScrollback : Context::Job::Kind::Clear;
+        job.kind = Context::Job::Kind::Clear;
+        job.clearMode = mode;
         sequence = job.sequence = ++context->nextSequence;
         context->jobs.push_back(std::move(job));
         if (!context->scheduled) {
@@ -235,10 +236,12 @@ void TerminalParseScheduler::Worker() {
                         update->sequence = job.sequence;
                         continue;
                     }
-                    if (job.kind == Context::Job::Kind::Clear ||
-                        job.kind == Context::Job::Kind::ClearScrollback) {
-                        if (job.kind == Context::Job::Kind::Clear) context->model.Clear();
-                        else context->model.ClearScrollback();
+                    if (job.kind == Context::Job::Kind::Clear) {
+                        switch (job.clearMode) {
+                        case ClearMode::All: context->model.Clear(); break;
+                        case ClearMode::Scrollback: context->model.ClearScrollback(); break;
+                        case ClearMode::Screen: context->model.ClearCurrentScreen(); break;
+                        }
                         update->sequence = job.sequence;
                         continue;
                     }
@@ -269,21 +272,15 @@ void TerminalParseScheduler::Worker() {
                 update->alternateScreen = context->model.AlternateScreen();
                 // TerminalModel history entries are shared immutable lines, but skipping
                 // snapshot clones for backgrounded tabs eliminates 50x deep model copies.
-                if (context->visible.load(std::memory_order_acquire))
+                if (context->visible.load(std::memory_order_acquire)) {
                     update->snapshot = std::make_unique<TerminalModel>(context->model);
+                    update->snapshotSequence = update->sequence;
+                }
             }
             if (context->log && !update->logEntries.empty())
                 context->log(update->logEntries);
         }
 
-        bool requeue = false;
-        {
-            std::lock_guard<std::mutex> lock(context->mutex);
-            if (!context->canceled && !context->jobs.empty())
-                requeue = true;
-            else
-                context->scheduled = false;
-        }
         Publish publish;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -294,15 +291,20 @@ void TerminalParseScheduler::Worker() {
             publish = publish_;
         }
         if (update && publish) publish(std::move(update));
-        // Publish before another worker may process this context, preserving
-        // completion and logger order even when contexts migrate in the pool.
-        if (requeue) {
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
+        // Keep ownership through publication, even when the queue was empty.
+        // Enqueues during the callback are picked up at this handoff.
+        bool requeue = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            std::lock_guard<std::mutex> contextLock(context->mutex);
+            if (!context->canceled && !context->jobs.empty()) {
                 ready_.push_back(context);
+                requeue = true;
+            } else {
+                context->scheduled = false;
             }
-            wake_.notify_one();
         }
+        if (requeue) wake_.notify_one();
     }
 }
 
@@ -329,7 +331,10 @@ bool TerminalParseScheduler::StageCoalescedUpdate(const std::shared_ptr<Context>
     } else {
         auto& dst = *context->coalescedUpdate;
         dst.sequence = (std::max)(dst.sequence, update->sequence);
-        if (update->snapshot) dst.snapshot = std::move(update->snapshot);
+        if (update->snapshot && (!dst.snapshot || update->snapshotSequence > dst.snapshotSequence)) {
+            dst.snapshot = std::move(update->snapshot);
+            dst.snapshotSequence = update->snapshotSequence;
+        }
         MergeResult(dst.result, std::move(update->result));
         dst.decoded += update->decoded;
         dst.observedDecoded += update->observedDecoded;

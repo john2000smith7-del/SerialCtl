@@ -3,7 +3,105 @@
 #include "Win32Helpers.h"
 #include <cstdio>
 #include <io.h>
+#include <string_view>
 namespace serialctl {
+namespace {
+bool IsIpv4Literal(std::wstring_view address) {
+    for (unsigned part = 0; part < 4; ++part) {
+        const auto dot = address.find(L'.');
+        if ((dot == address.npos) != (part == 3)) return false;
+        const auto octet = address.substr(0, dot);
+        if (octet.empty() || octet.size() > 3 || (octet.size() > 1 && octet.front() == L'0'))
+            return false;
+        unsigned value = 0;
+        for (const auto ch : octet) {
+            if (ch < L'0' || ch > L'9') return false;
+            value = value * 10 + (ch - L'0');
+        }
+        if (value > 255) return false;
+        if (dot != address.npos) address.remove_prefix(dot + 1);
+    }
+    return true;
+}
+
+bool CountIpv6Groups(std::wstring_view text, bool allowIpv4Tail, unsigned &groups) {
+    if (text.empty()) return true; // An empty side of :: contributes no explicit groups.
+    for (;;) {
+        const auto colon = text.find(L':');
+        const auto group = text.substr(0, colon);
+        if (allowIpv4Tail && colon == text.npos && group.find(L'.') != group.npos) {
+            if (!IsIpv4Literal(group)) return false;
+            groups += 2;
+        } else {
+            if (group.empty() || group.size() > 4 ||
+                group.find_first_not_of(L"0123456789abcdefABCDEF") != group.npos)
+                return false;
+            ++groups;
+        }
+        if (colon == text.npos) return true;
+        text.remove_prefix(colon + 1);
+    }
+}
+
+bool IsIpv6Literal(std::wstring_view address) {
+    unsigned groups = 0;
+    const auto compression = address.find(L"::");
+    if (compression == address.npos)
+        return CountIpv6Groups(address, true, groups) && groups == 8;
+    // A second :: leaves an empty explicit group and is rejected by the group parser.
+    return CountIpv6Groups(address.substr(0, compression), false, groups) &&
+           CountIpv6Groups(address.substr(compression + 2), true, groups) && groups < 8;
+}
+
+bool StartsWithIpPath(std::wstring_view text) {
+    if (text.empty()) return false;
+    if (text.front() == L'[') {
+        // 45 characters covers the longest IPv6 literal with a dotted-decimal tail.
+        const auto close = text.substr(0, 47).find(L']');
+        if (close == text.npos || !IsIpv6Literal(text.substr(1, close - 1))) return false;
+        text.remove_prefix(close + 1);
+        return text.empty() || text.front() == L'/' || text.front() == L' ' || text.front() == L'\t';
+    }
+    // Check one character beyond the longest IPv4 address to distinguish a delimiter from a suffix.
+    const auto host = text.substr(0, 16);
+    return IsIpv4Literal(host.substr(0, host.find_first_of(L"/ \t")));
+}
+} // namespace
+
+std::wstring StripCommandRemark(std::wstring command) {
+    wchar_t quote = 0;
+    for (size_t i = 0; i < command.size(); ++i) {
+        const wchar_t ch = command[i];
+        if (ch == L'\\' && i + 1 < command.size() &&
+            (command[i + 1] == L'\\' || command[i + 1] == L'"' ||
+             command[i + 1] == L'\'' || command[i + 1] == L'#' || command[i + 1] == L'/')) {
+            ++i;
+            continue;
+        }
+        if (quote) {
+            if (ch == quote) quote = 0;
+            continue;
+        }
+        if (ch == L'"' || ch == L'\'') {
+            quote = ch;
+            continue;
+        }
+        const bool boundary = i == 0 || command[i - 1] == L' ' || command[i - 1] == L'\t';
+        const bool slashComment = ch == L'/' && i + 1 < command.size() &&
+            (command[i + 1] == L'/' || command[i + 1] == L'#');
+        if (boundary && (ch == L'#' || slashComment)) {
+            if (slashComment && command[i + 1] == L'/' &&
+                StartsWithIpPath(std::wstring_view(command).substr(i + 2)))
+                continue; // Keep the operand but still scan for later remarks.
+            const auto end = command.find_last_not_of(L" \t", i == 0 ? 0 : i - 1);
+            command.resize(i == 0 || end == std::wstring::npos ? 0 : end + 1);
+            break;
+        }
+    }
+    return command;
+}
+
+
 bool ReadCommandDocument(const std::wstring &path, std::wstring &text, std::wstring &error) {
     FILE *f = nullptr;
     if (_wfopen_s(&f, ExtendedFilePath(path).c_str(), L"rb") || !f) {

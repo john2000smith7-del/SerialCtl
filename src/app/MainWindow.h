@@ -26,6 +26,7 @@
 #include "CommandNotebook.h"
 #include "AiDeviceBridge.h"
 #include "UiSettingsWriter.h"
+#include "SerialShortcut.h"
 #include "SshConnectionHistory.h"
 #include "XferPane.h"
 #include "TftpServer.h"
@@ -87,15 +88,23 @@ private:
         std::uint64_t sessionId = 0;
         int initialEncoding = 0;
         wchar_t exportTip[2048]{};
-        bool mcpEnabled = true;
-        uint16_t mcpPort = 7080;
+        shortcuts::Bindings bindings = shortcuts::Defaults;
+        std::array<std::vector<HWND>, 3> pages;
+        int page = 0;
+        int recording = -1;
+        bool mcpActionUsed = false;
     };
 
+    enum class LogExportOrigin { Other, ManualSessionSave };
     struct LogExportJob {
         std::atomic<bool> cancel{false}, done{false}, copying{false};
         std::atomic<std::uint64_t> copied{0}, total{0};
         std::wstring source, destination, error;
+        LogExportOrigin origin = LogExportOrigin::Other;
         bool success = false;
+        bool SavedManualSessionLog() const {
+            return success && origin == LogExportOrigin::ManualSessionSave;
+        }
     };
     using LogExportTask = std::function<bool(std::wstring &, const std::atomic<bool> *,
                                             const SessionLogger::ExportProgress &)>;
@@ -111,7 +120,9 @@ private:
     struct SessionState : AiDeviceBridge::State, TerminalViewport::State, SftpController::Session {
         bool disconnected = false, disconnecting = false, closeAfterStop = false;
         std::shared_ptr<std::atomic_bool> cleanupDone;
+        std::unique_ptr<BackgroundCleanup> serialCleanup;
         std::wstring disconnectCommandOutcome;
+        std::wstring disconnectFailure;
         SerialSettings serialSettings;
         std::string remoteInstance;
         std::wstring lastStatus;
@@ -125,6 +136,7 @@ private:
         std::shared_ptr<TerminalParseScheduler::Context> terminalParser;
         std::uint64_t terminalSnapshotSequence = 0;
         std::uint64_t terminalMinimumSequence = 0;
+        unsigned pendingScreenClears = 0;
         int lineEndingIndex = 0;
         UINT codePage = CP_UTF8;
         bool rawTrace = false;
@@ -169,8 +181,7 @@ private:
     static INT_PTR CALLBACK CommandDialogProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam);
     static INT_PTR CALLBACK SftpInputDialogProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam);
     static INT_PTR CALLBACK SettingsDialogProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam);
-    static INT_PTR CALLBACK ShortcutSettingsDialogProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam);
-    void ShowShortcutSettings(HWND owner);
+    static LRESULT CALLBACK ShortcutRecordProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     static void PrepareDialogEditField(HWND dialog, HWND edit, MainWindow* self);
     LRESULT HandleMessage(UINT message, WPARAM wParam, LPARAM lParam);
     static INT_PTR CALLBACK UpdateDialogProc(HWND, UINT, WPARAM, LPARAM);
@@ -201,7 +212,7 @@ private:
     void ConnectFromDialog();
     void CompleteConnection(bool success, const std::wstring& error);
     void Disconnect();
-    void BeginDisconnect(SessionState&);
+    void BeginDisconnect(SessionState&, const std::wstring& failure = {});
     void CloseSession(std::uint64_t);
     void PollSessionCleanup();
     void Reconnect();
@@ -221,6 +232,7 @@ private:
     void SendTerminalText(const std::wstring& text);
     void SendTerminalKey(WPARAM key, bool shift, bool control, bool alt);
     void PasteToTerminal();
+    void PasteTerminalText(const std::wstring& pasted);
     void PaintTerminal(HDC dc);
     TerminalViewport::Options TerminalViewportOptions() const;
     void UpdateTerminalDimensions();
@@ -231,6 +243,7 @@ private:
     bool TerminalPointToCell(POINT point, size_t& line, int& column) const;
     void UpdateTerminalSelection(size_t line, int column, bool extend);
     void ClearTerminalSelection();
+    void QueueTerminalScreenClear();
     bool HasTerminalSelection() const;
     std::wstring TerminalSelectionText(bool selectAll) const;
     void CopyTerminalSelection(bool selectAll, bool inspectRegister = false);
@@ -257,7 +270,14 @@ private:
     void AppendStatus(const std::wstring& text, bool isError);
     void RefreshStatusDisplay();
     void SaveCurrentLog(HWND owner = nullptr);
-    void StartLogExport(const std::wstring &, const std::wstring &, std::uint64_t, LogExportTask);
+#ifdef SERIALCTL_AI_TESTING
+    std::function<std::wstring(HWND, const std::wstring&, const wchar_t*)> logSavePickerForTest_;
+#endif
+    void OpenLastManualLog(HWND owner);
+    void RememberManualLogSave(const std::wstring &path);
+    static std::wstring ReadManualLogPath(const std::wstring &settings);
+    void StartLogExport(const std::wstring &, const std::wstring &, std::uint64_t, LogExportTask,
+                        LogExportOrigin origin = LogExportOrigin::Other);
     void ToggleContinuousLogSave(HWND owner);
     void PollLogExport();
     void CancelLogExport();
@@ -268,6 +288,7 @@ private:
     void FinishShutdown();
     void DrainShutdownMessages();
     void FinishPendingConnection();
+    void CancelPendingConnection();
     void SaveNetworkDiagnostics(HWND owner = nullptr);
     void ShowSettings();
     void ExecuteTerminalAction(UINT command, HWND owner = nullptr);
@@ -418,6 +439,7 @@ private:
     bool timestampEnabled_ = true;
     // Missing INI key defaults to the user-requested ASCII shortcut.
     bool serialF2CustomEnabled_ = true;
+    shortcuts::Bindings shortcutBindings_ = shortcuts::Defaults;
     wchar_t pendingHighSurrogate_ = 0;
     UiFieldStyle dialogFieldStyle_{&darkMode_, nullptr, 96};
 
@@ -431,6 +453,7 @@ private:
     AiPetPane aiPet_;
     pet::Settings petSettings_;
     std::wstring uiSettingsPath_;
+    std::wstring lastManualLogPath_;
     UiSettingsWriter uiSettingsWriter_;
     bool aiVisible_ = false;
     bool aiMonitorCollapsed_ = false;
@@ -739,11 +762,11 @@ private:
     std::unique_ptr<mcp::McpDispatcher> CreateMcpDispatcher(
         bool http, std::shared_ptr<ai::LocalWorkspaceService> workspaceOverride = nullptr);
     void StartEmbeddedMcpServer();
+    std::wstring mcpStartError_;
     void StopEmbeddedMcpServer();
     uint16_t EnsureAiCardMcpPort(std::uint64_t cardId);
     void RunAiRemoteFsForCard(std::uint64_t cardId, const std::string& op, const Json& params,
                               AiPane::RemoteFsCallback done);
-    void ApplyMcpSettings(bool enabled, uint16_t port);
     Json DispatchMcpToUi(const std::string& method, const Json& params, bool http);
     Json McpExecute(const std::string& method, const Json& params);
     SessionState* ResolveTargetSession(const Json& params, std::string& err);

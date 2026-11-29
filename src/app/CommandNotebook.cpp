@@ -125,15 +125,11 @@ std::vector<std::wstring> CommandNotebook::SelectedCommands() const {
     }
     return commands;
 }
-void CommandNotebook::State(bool writable, bool running, size_t sent, size_t total, std::wstring target) {
-    const bool different =
-        writable != writable_ || running != running_ || sent != sent_ || total != total_ || target != target_;
+void CommandNotebook::State(bool writable, bool running) {
+    const bool different = writable != writable_ || running != running_;
     const bool wasRunning = running_;
     writable_ = writable;
     running_ = running;
-    sent_ = sent;
-    total_ = total;
-    target_ = std::move(target);
     EnableWindow(buttons_[0], running || writable);
     for (int i = 1; i < 4; ++i)
         EnableWindow(buttons_[i], !running);
@@ -179,10 +175,10 @@ void CommandNotebook::Refresh(bool edit) {
     RECT client{};
     GetClientRect(window_, &client);
     RECT left{0, top_, gutter_, bottom_};
-    RECT footer{0, bottom_, client.right, client.bottom};
+    RECT horizontalLane{0, bottom_ - D(16), client.right, bottom_};
     RECT right{client.right - D(16), top_, client.right, bottom_};
     InvalidateRect(window_, &left, FALSE);
-    InvalidateRect(window_, &footer, FALSE);
+    InvalidateRect(window_, &horizontalLane, FALSE);
     InvalidateRect(window_, &right, FALSE);
     if (edit) {
         RECT title{0, 0, client.right, D(32)};
@@ -217,7 +213,7 @@ void CommandNotebook::Layout() {
     for (int i = 0; i < 4; ++i)
         batch.Move(buttons_[i],start+i*(width+gap),D(40),width,height);
     top_ = D(80);
-    bottom_ = std::max(top_ + D(24), static_cast<int>(r.bottom) - D(48));
+    bottom_ = std::max(top_ + D(24), static_cast<int>(r.bottom));
     batch.Move(editor_, gutter_, top_, std::max(1, w - gutter_ - D(16)), std::max(1, bottom_ - top_ - D(16)));
     batch.Commit();
     RECT format{};
@@ -297,27 +293,6 @@ void CommandNotebook::Paint(HDC dc) {
         horizontal_ = {x, bottom_ - D(8), x + thumb, bottom_ - D(3)};
         UiDrawScrollbarThumb(dc, horizontal_, dpi_, c);
     }
-    Fill(dc, {0, bottom_, r.right, bottom_ + 1}, c.border);
-    RECT footer{0, bottom_ + D(4), r.right, bottom_ + D(24)};
-    footer.right -= D(96);
-    TextAt(dc, ui_, footer, target_.empty() ? L"未选择终端" : target_, c.muted);
-    RECT count = footer;
-    count.right = r.right;
-    count.left = r.right - D(88);
-    TextAt(dc, ui_, count,
-           range.first == range.second ? L"行 " + std::to_wstring(range.first + 1)
-                                       : L"已选 " + std::to_wstring(range.second - range.first + 1) + L" 行",
-           c.muted, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-    RECT detail{0, bottom_ + D(24), r.right, r.bottom};
-    std::wstring hint;
-    if (running_)
-        hint = L"已提交 " + std::to_wstring(sent_) + L"/" + std::to_wstring(total_) + L" · 停止仅取消后续发送";
-    else if (range.first != range.second)
-        hint =
-            L"运行第 " + std::to_wstring(range.first + 1) + L"–" + std::to_wstring(range.second + 1) + L" 行完整命令";
-    else
-        hint = doubleClick_ ? L"多行选中后运行 · 双击本行 · Ctrl+Enter" : L"多行选中后运行 · Ctrl+Enter";
-    TextAt(dc, ui_, detail, hint, c.muted);
 }
 void CommandNotebook::Scroll(int x, int y) {
     POINT p{std::max(0, x), std::max(0, y)};
@@ -491,12 +466,12 @@ LRESULT CALLBACK CommandNotebook::EditProc(HWND h, UINT m, WPARAM w, LPARAM l, U
         self->Wheel(w);
         return 0;
     }
-    if (m == WM_KEYDOWN && (GetKeyState(VK_CONTROL) & 0x8000) && (w == 'S' || w == 'O')) {
+    if (m == WM_KEYDOWN && (GetKeyState(VK_CONTROL) & 0x8000) && w == 'O') {
         if (self->action)
-            self->action(w == 'S' ? 2 : 3);
+            self->action(3);
         return 0;
     }
-    if (m == WM_CHAR && (w == 19 || w == 15))
+    if (m == WM_CHAR && w == 15)
         return 0;
     if (m == WM_CONTEXTMENU) {
         HMENU menu = CreatePopupMenu();

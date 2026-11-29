@@ -1,4 +1,6 @@
-# SerialCtl V2.0.24
+# SerialCtl V2.0.25
+
+V2.0.25 包含三页设置与可配置快捷键、手动日志导出位置记忆、命令笔记备注/IP 路径保留、终端持续输出异步绘制和快照顺序修复，以及串口折行和连接取消恢复调整。正式下载以 [GitHub Releases](https://github.com/john2000smith7-del/SerialCtl/releases) 为准；版本变更和验收边界见 [V2.0.25 发布说明](RELEASE-NOTES-V2.0.25.md)。
 
 Win7 SP1 x64 原生便携程序。解压后 serialctl.exe、固定 plink.exe 与 psftp.exe 保持同目录；Windows 主程序不需要 Python、.NET 或另外安装 VC Runtime。NI-VISA 18 完整离线驱动保持 drivers 目录，仅电源 USB 访问需要相应驱动。
 

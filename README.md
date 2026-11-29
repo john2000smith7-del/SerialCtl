@@ -2,13 +2,13 @@
 
 SerialCtl 是面向 Windows 的原生 C++17 / Win32 串口与远程终端工具。
 
-当前源码版本：`V2.0.24`。生产程序不依赖 .NET Framework，使用 `/MT` 静态运行库，并以 Windows 7 SP1 为最低系统版本。正式便携包须通过 MSVC 与 Windows 兼容性检查后生成。
+当前源码版本：`V2.0.25`。生产程序不依赖 .NET Framework，使用 `/MT` 静态运行库，并以 Windows 7 SP1 为最低系统版本。正式便携包须通过 MSVC 与 Windows 兼容性检查后生成。
 
 开发者与 AI 接手先读 [AGENTS.md](AGENTS.md)，再读 [架构](docs/architecture/README.md)、[UI 规则](docs/architecture/UI-DESIGN-GUIDE.md)、[构建发布操作](docs/architecture/build-release.md)和[发布包文件范围](docs/architecture/RELEASE-CONTENTS.md)。Windows 7 SP1 与原签名身份下的自动更新兼容均为发布红线；原私钥不随 clone 获取。
 
 PR、main／标签保护配置、Actions权限、发布证据门槛及当前GitHub套餐／管理权限限制见 [仓库保护与开发发布流程](docs/maintenance/REPOSITORY-PROTECTION.md)。安全问题按 [SECURITY.md](SECURITY.md) 处理；配置文件存在不代表服务端保护已启用。
 
-本版说明见 [V2.0.24](docs/package/RELEASE-NOTES-V2.0.24.md)，正式交付状态以 GitHub Releases 和对应成功 main 构建为准。保留历史 V2.0.18、V2.0.19 发布资产，不覆盖旧包或旧标签。
+V2.0.25 包含日志保存位置记忆、命令笔记备注/IP 保留、三页设置与可配置快捷键、终端持续输出绘制和快照顺序修复，以及串口折行和连接取消恢复调整。详见 [V2.0.25 发布说明](docs/package/RELEASE-NOTES-V2.0.25.md)。正式下载以 [GitHub Releases](https://github.com/john2000smith7-del/SerialCtl/releases) 为准；构建和旧版升级验证以对应发布工作流记录为准。
 
 ## 主要功能
 
@@ -95,11 +95,7 @@ SSH、SFTP 和主机验证统一通过仅限当前用户及 SYSTEM 的本机一�
 
 ### 日志与命令
 
-会话日志默认写入：
-
-```text
-%LOCALAPPDATA%\SerialCtl\logs\
-```
+自动会话日志优先写入环境变量 `SERIALCTL_LOG_DIR` 指定的可写目录，其次使用程序目录下可写的 `logs`，最后回退到 `%LOCALAPPDATA%\SerialCtl\logs`。手动保存成功后，可从顶部“设置”打开上次保存位置；此操作不会恢复会话内容。
 
 命令笔记保存到 `%APPDATA%\SerialCtl\command-notebook.txt`，首次从旧 `commands.txt` 带入内容，旧文件保留。直接编辑或拖入 UTF-8 TXT，运行按钮发送当前行或选中涉及行的完整命令，空行/注释跳过；正文双击运行默认开启，可在文件栏更多菜单关闭。支持 Ctrl+Enter、保存、导入/导出和统一滚动条。更多菜单可开启“持续发送”（每次启动默认关闭），按设定间隔循环当前行或选中的完整命令行，跨轮同样等待。运行时按钮变为红色暂停图标，点击即结束任务，再次运行从头开始；尚未写出的本任务排队内容失效，已交给传输层或设备的内容无法撤回。换会话/断线即停止，不自动重发。
 
@@ -166,10 +162,10 @@ CMake 会从 `third_party/yy-thunks/yy-thunks.1.2.1.nupkg` 临时解出所需兼
 .\scripts\release.ps1
 ```
 
-构建流程会重新构建并测试 x64，检查 PE 架构、文件版本、子系统版本 6.01 和禁止依赖，生成固定白名单内容，压缩后重新解压并核对 SHA-256。成功后 `bin` 中保留完整 ZIP；正式签名完成后，交付其配套 `update.json`：
+构建流程会重新构建并测试 x64，检查 PE 架构、文件版本、子系统版本 6.01 和禁止依赖，生成固定白名单内容，压缩后重新解压并核对 SHA-256。V2.0.25 的正式交付使用以下两个配套文件：
 
 ```text
-SerialCtl-V2.0.24-Win7-x64.zip
+SerialCtl-V2.0.25-Win7-x64.zip
 update.json
 ```
 

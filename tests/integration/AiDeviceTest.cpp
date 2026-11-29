@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "SerialConnection.h"
 #include "GatewayFixture.h"
 #include "UiTestEvidence.h"
 #include "UiMetrics.h"
@@ -68,6 +69,446 @@ struct AiPaneTestAccess {
     static void SetBusy(AiPane& pane, bool busy) { pane.busy_ = busy; }
 };
 struct AiDeviceTestAccess {
+    static void RunSerialRecovery() {
+        SerialSettings settings;
+        settings.portName = L"NUL"; // OS null device, never a COM port.
+        auto serial = std::make_unique<SerialConnection>(settings);
+        auto* inner = serial.get();
+        auto gate = std::make_shared<HeldTransport>();
+        struct Release { HANDLE event; ~Release() { SetEvent(event); } };
+        HANDLE opened = INVALID_HANDLE_VALUE;
+        inner->device_.afterOpenForTest_ = [&](HANDLE handle) {
+            opened = handle;
+            SetEvent(gate->entered);
+            WaitForSingleObject(gate->release, INFINITE);
+        };
+        QueuedConnection queue(std::move(serial));
+        std::wstring error;
+        std::atomic_int callbacks{0};
+        auto opening = std::async(std::launch::async, [&] {
+            return queue.Start([&](const Bytes&) { ++callbacks; },
+                [&](const std::wstring&, bool) { ++callbacks; }, error);
+        });
+        Release allowOpen{gate->release};
+        Require(WaitForSingleObject(gate->entered, 3000) == WAIT_OBJECT_0 && opened != INVALID_HANDLE_VALUE,
+                "Production serial open reached a controlled delay with a valid non-COM handle");
+        queue.CancelStart();
+        std::wstring sendError;
+        Require(!queue.IsConnected() && !queue.Send(Bytes{'N'}, sendError) &&
+                opening.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout,
+                "Cancellation rejects TX without destroying an in-flight driver call");
+        // The startup worker owns its error output; do not read it until it returns.
+        SetEvent(gate->release);
+        Require(!opening.get() && callbacks == 0 && !queue.IsConnected() && !error.empty(),
+                "Late open result must not connect or publish receive/status callbacks");
+        DWORD flags = 0;
+        Require(!GetHandleInformation(opened, &flags) && GetLastError() == ERROR_INVALID_HANDLE,
+                "Canceled startup released the opened handle");
+        queue.Stop();
+        SerialConnection next(settings);
+        Require(!next.Start({}, {}, error) && !next.IsConnected() && !error.empty(),
+                "Fresh transport reports a genuine GetCommState failure on NUL");
+        std::cout << "[PASS] SerialConnection/QueuedConnection: delayed open cancellation, no late callback, handle released, fresh configuration failure\n";
+
+        MainWindow main;
+        Require(main.Create(GetModuleHandleW(nullptr), SW_SHOWNOACTIVATE), "Create serial recovery window");
+        auto held = std::make_shared<HeldTransport>();
+        Release allowStop{held->release};
+        auto other = std::make_shared<Transport>();
+        auto add = [&](std::uint64_t id, const std::shared_ptr<IConnection>& wire) {
+            auto session = std::make_unique<MainWindow::SessionState>();
+            session->id = id;
+            session->mode = 1;
+            session->name = L"controlled serial";
+            session->connection = wire;
+            session->logger = std::make_shared<SessionLogger>();
+            main.sessionService_.Register({{"id", "session-" + std::to_string(id)}, {"kind", "serial"}}, wire);
+            main.sessions_.push_back(std::move(session));
+        };
+        add(700, held);
+        add(701, other);
+        main.SwitchSession(0);
+        auto pump = [] {
+            MSG msg{};
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) continue;
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        };
+        auto until = [&](auto ready, const char* why) {
+            const auto deadline = GetTickCount64() + 5000;
+            while (!ready() && GetTickCount64() < deadline) { pump(); Sleep(1); }
+            Require(ready(), why);
+        };
+        main.SwitchSession(1);
+        main.timestampEnabled_ = true;
+        main.UpdateTerminalDimensions();
+        auto& view = *main.activeSession_;
+        auto text = [&] { return view.terminal.PlainText(false); };
+        auto bytes = [](const std::wstring& value) {
+            const auto encoded = WideToMultiByte(value, CP_UTF8);
+            return Bytes(encoded.begin(), encoded.end());
+        };
+        const int columns = main.terminalViewport_.Metrics().columns;
+        const std::wstring command = std::wstring(columns - 2, L'x') + L"\u4e2d";
+        main.localEchoEnabled_ = true;
+        main.SendTerminalCharacter(L'x');
+        Require(other->sent == Bytes{'x'}, "Typing transmits one byte without synthetic line break");
+        main.PasteTerminalText(command.substr(1));
+        Require(other->sent == bytes(command.substr(1)), "Paste preserves exact UTF-8 tail bytes");
+        until([&] { return text() == command; }, "Local echo completes one exact-fit line");
+        TerminalModel worker;
+        std::uint64_t sequence = 0;
+        Require(TerminalParseScheduler::CopySnapshot(view.terminalParser, worker, sequence) &&
+                view.terminal.Columns() == columns && worker.Columns() == columns &&
+                view.terminal.CursorColumn() == columns - 1 && !view.terminal.DisplayLine(0).wrapped,
+                "Viewport, UI model and worker agree at exact-fit paste boundary");
+        main.localEchoEnabled_ = false;
+        main.RunNotebook({command});
+        Require(other->sent == bytes(command + L"\r"), "Notebook transmits unchanged command and configured CR");
+        Require(text() == command, "With local echo disabled notebook does not inject another displayed command");
+        main.PostData(view.id, bytes(L"\r\n" + command + L"Z\r\nR_\x1b[D!"), CP_UTF8);
+        const std::wstring expected = command + L"\r\n" + command + L"Z\r\nR!";
+        until([&] { return text() == expected; }, "Ordered device echo, hard CR/LF and ANSI cursor edit reach UI");
+        Require(view.terminal.DisplayLine(1).wrapped && TerminalSearchEngine::FindAll(view.terminal, L"\u4e2dZ").size() == 1,
+                "Search spans the device echo soft wrap");
+        main.SwitchSession(0);
+        main.rightPanelCollapsed_ = !main.rightPanelCollapsed_;
+        main.ZoomTerminalFont(-2);
+        main.SwitchSession(1);
+        until([&] { return text() == expected && view.terminalSnapshotSequence >= view.terminalMinimumSequence; },
+              "Switch, font zoom and sidebar change preserve reflowed input and output");
+        Require(TerminalParseScheduler::CopySnapshot(view.terminalParser, worker, sequence) &&
+                worker.Columns() == main.terminalViewport_.Metrics().columns &&
+                worker.Columns() == view.terminal.Columns() && worker.PlainText(false) == expected,
+                "Committed UI and worker grids converge after sidebar/font/session changes");
+        std::cout << "[PASS] Controlled serial input: initial columns=" << columns
+                  << " resized columns=" << worker.Columns() << " exact TX/RX, hard breaks and ANSI preserved\n";
+        main.SwitchSession(0);
+        const auto start = GetTickCount64();
+        main.AppendData(700, Bytes(4 * 1024 * 1024 + 1, 'x'));
+        const auto elapsed = GetTickCount64() - start;
+        Require(elapsed < 250 && main.sessions_[0]->disconnecting &&
+                main.sessionService_.State("session-700").contains("error"),
+                "Parser overflow immediately makes the failed card and its shared resource unavailable");
+        Require(WaitForSingleObject(held->entered, 3000) == WAIT_OBJECT_0,
+                "Overflow retires the failed transport off the UI thread");
+        main.SwitchSession(1);
+        Require(main.SendBytesToActive(Bytes{'O','K'}, false) && other->sent == Bytes{'O','K'},
+                "Other session can still send while serial cleanup is blocked");
+        main.Disconnect();
+        until([&] { return main.sessions_[1]->disconnected; }, "Other card cleans up independently");
+        Require(main.sessions_[0]->disconnecting && IsWindowEnabled(main.reconnectButton_),
+                "Another card can reconnect before the held COM is released");
+        SetEvent(held->release);
+        until([&] { return main.sessions_[0]->disconnected; }, "Failed card becomes reconnectable after cleanup");
+        main.SwitchSession(0);
+        Require(IsWindowEnabled(main.reconnectButton_) && main.statusIsError_ &&
+                main.statusText_.find(L"数据缺口") != std::wstring::npos,
+                "Failed card preserves its diagnostic and offers reconnect in place");
+        main.RequestShutdown(); main.WaitForShutdown(); main.FinishShutdown();
+        std::cout << "[PASS] Parser overflow -> retained serial card: UI return=" << elapsed
+                  << " ms; another card sent and cleaned up independently\n";
+    }
+
+    static void RunSettingsShortcuts(HWND parent) {
+        MainWindow main;
+        main.window_ = parent;
+        main.instance_ = GetModuleHandleW(nullptr);
+        main.uiFont_ = main.smallFont_ = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+        main.mcpEnabled_ = true;
+        main.mcpBindIp_ = "127.0.0.1";
+        wchar_t tmp[MAX_PATH]{}, ini[MAX_PATH]{};
+        Require(GetTempPathW(MAX_PATH, tmp) && GetTempFileNameW(tmp, L"scs", 0, ini), "Create isolated settings INI");
+        struct Cleanup { const wchar_t* path; ~Cleanup() { DeleteFileW(path); } } cleanup{ini};
+        main.uiSettingsPath_ = ini;
+        Require(shortcuts::Read(ini) == shortcuts::Defaults, "Legacy missing keys use defaults");
+        WSADATA wsa{};
+        Require(WSAStartup(MAKEWORD(2, 2), &wsa) == 0, "Initialize loopback fixture");
+        struct SocketGuard {
+            SOCKET socket = INVALID_SOCKET;
+            ~SocketGuard() { if (socket != INVALID_SOCKET) closesocket(socket); WSACleanup(); }
+        } bound;
+        bound.socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET; addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        int len = sizeof(addr);
+        const BOOL exclusive = TRUE;
+        Require(bound.socket != INVALID_SOCKET &&
+            setsockopt(bound.socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                       reinterpret_cast<const char*>(&exclusive), sizeof(exclusive)) == 0 &&
+            bind(bound.socket, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0 &&
+            listen(bound.socket, 1) == 0 && getsockname(bound.socket, reinterpret_cast<sockaddr*>(&addr), &len) == 0,
+            "Occupy isolated loopback endpoint");
+        main.mcpPort_ = ntohs(addr.sin_port);
+        struct Driver {
+            HWND owner;
+            std::function<void(HWND)> run;
+            std::exception_ptr error;
+        } driver{parent};
+        static thread_local Driver* current = nullptr;
+        const auto timer = +[](HWND, UINT, UINT_PTR id, DWORD) {
+            HWND dialog = GetLastActivePopup(current->owner);
+            if (dialog == current->owner || !IsWindowVisible(dialog)) return;
+            KillTimer(nullptr, id);
+            try { current->run(dialog); }
+            catch (...) { current->error = std::current_exception(); EndDialog(dialog, IDCANCEL); }
+        };
+        auto modal = [&](std::function<void(HWND)> run) {
+            driver.run = std::move(run);
+            current = &driver;
+            const auto id = SetTimer(nullptr, 0, 5, timer);
+            Require(id != 0, "Schedule native modal driver");
+            main.ShowSettings();
+            KillTimer(nullptr, id);
+            current = nullptr;
+            if (driver.error) std::rethrow_exception(driver.error);
+        };
+        auto key = [](HWND h, unsigned vk, bool ctrl, bool shift = false, bool repeated = false) {
+            BYTE original[256]{}, keys[256]{};
+            GetKeyboardState(original);
+            keys[VK_CONTROL] = ctrl ? 0x80 : 0;
+            keys[VK_SHIFT] = shift ? 0x80 : 0;
+            SetKeyboardState(keys);
+            MSG msg{}; msg.hwnd = h; msg.message = WM_KEYDOWN; msg.wParam = vk;
+            msg.lParam = repeated ? (1LL << 30) : 1;
+            const auto result = IsDialogMessageW(GetParent(h), &msg);
+            SetKeyboardState(original);
+            return result;
+        };
+        ShowWindow(parent, SW_SHOW);
+        for (bool dark : {false, true}) {
+            main.darkMode_ = dark;
+            main.panelBrush_ = CreateSolidBrush(UiTheme(dark).surface);
+            main.dialogFieldStyle_ = {&main.darkMode_, main.uiFont_, Ui::Dpi};
+            modal([&](HWND h) {
+                const auto click = [&](int id) { SendMessageW(GetDlgItem(h, id), BM_CLICK, 0, 0); };
+                const auto capture = [&](const wchar_t* page) {
+                    const auto name = std::wstring(dark ? L"settings-dark-" : L"settings-light-") + page + L".png";
+                    ui_test::SaveUiEvidence(h, name);
+                };
+                Require(IsWindowVisible(GetDlgItem(h, 2501)) && !IsWindowEnabled(GetDlgItem(h, 2503)) &&
+                        !IsWindowVisible(GetDlgItem(h, 2540)), "General default, session controls disabled");
+                capture(L"general");
+                click(2501);
+                click(2531);
+                Require(!IsWindowVisible(GetDlgItem(h, 2501)) && IsWindowVisible(GetDlgItem(h, 2521)), "Keyboard page and F2 select visible");
+                click(2540);
+                capture(L"record");
+                Require(GetFocus() == GetDlgItem(h, 2540) && key(GetFocus(), 'C', true), "Record captures Ctrl+C via dialog navigation");
+                click(IDOK);
+                Require(IsWindowVisible(h) && MainWindow::ControlText(GetDlgItem(h, 2560)).find(L"Ctrl+C") != std::wstring::npos,
+                        "Reserved key explains conflict without applying draft");
+                click(2522);
+                click(2540);
+                Require(key(GetFocus(), 'T', true, true), "Record duplicate action");
+                click(IDOK);
+                Require(MainWindow::ControlText(GetDlgItem(h, 2560)).find(L"Ctrl+Shift+T") != std::wstring::npos,
+                        "Duplicate binding identifies conflict");
+                click(2522);
+                click(2540);
+                Require(key(GetFocus(), 'K', true), "Record valid custom save key");
+                click(2551);
+                click(2532);
+                Require(IsWindowVisible(GetDlgItem(h, IdSettingsMcpEnabled)) && !IsWindowVisible(GetDlgItem(h, 2540)), "MCP page selected");
+                capture(L"mcp");
+                if (!dark) {
+                    click(IdSettingsMcpStart);
+                    Require(!main.mcpEmbeddedServer_ && !main.mcpStartError_.empty() &&
+                            MainWindow::ControlText(GetDlgItem(h, IdSettingsMcpStatus)).find(main.mcpStartError_) != std::wstring::npos,
+                            "Occupied port reports real failure and retains Start");
+                    closesocket(bound.socket); bound.socket = INVALID_SOCKET;
+                    click(IdSettingsMcpStart);
+                    Require(main.mcpEmbeddedServer_ && main.mcpEmbeddedServer_->IsRunning() &&
+                            MainWindow::ControlText(GetDlgItem(h, IdSettingsMcpStart)) == L"停止服务", "Start shows actual listener");
+                    click(IdSettingsMcpStart);
+                    Require(!main.mcpEmbeddedServer_ && MainWindow::ControlText(GetDlgItem(h, IdSettingsMcpStart)) == L"启动服务",
+                            "Stop returns to Start");
+                }
+                click(2530);
+                Require(IsDlgButtonChecked(h, 2501) != (main.localEchoEnabled_ ? BST_CHECKED : BST_UNCHECKED), "General draft survived page switches");
+                click(2531);
+                Require(MainWindow::ControlText(GetDlgItem(h, 2540)) == L"Ctrl+K", "Shortcut draft survived page switches");
+                click(dark ? IDOK : IDCANCEL);
+            });
+            if (!dark) Require(main.shortcutBindings_ == shortcuts::Defaults, "Cancel discards bindings");
+            DeleteObject(main.panelBrush_); main.panelBrush_ = nullptr;
+        }
+        Require(main.shortcutBindings_[shortcuts::Save] == shortcuts::Chord('K', shortcuts::Ctrl) &&
+                main.shortcutBindings_[shortcuts::ClearScreen] == 0, "Save applies custom and disabled bindings");
+        const auto reloadEnd = GetTickCount64() + 2000;
+        while (shortcuts::Read(ini) != main.shortcutBindings_ && GetTickCount64() < reloadEnd) Sleep(5);
+        Require(shortcuts::Read(ini) == main.shortcutBindings_, "Fresh read preserves explicit zero and custom key");
+        Require(main.notebook_.Create(parent, 781), "Create native command editor");
+        main.notebook_.Style(false, 96, main.uiFont_, main.uiFont_);
+        ShowWindow(main.notebook_.Handle(), SW_SHOW);
+        unsigned saves = 0;
+        main.notebook_.action = [&](int action) { if (action == 2) ++saves; };
+        const auto hwnd = main.notebook_.Editor();
+        SetFocus(hwnd);
+        auto route = [&](unsigned vk, bool shift = false, bool repeat = false) {
+            BYTE original[256]{}, keys[256]{};
+            GetKeyboardState(original); keys[VK_CONTROL] = 0x80; keys[VK_SHIFT] = shift ? 0x80 : 0;
+            SetKeyboardState(keys);
+            MSG msg{}; msg.hwnd = GetFocus(); msg.message = WM_KEYDOWN; msg.wParam = vk;
+            msg.lParam = repeat ? (1LL << 30) : 1; msg.time = GetTickCount();
+            const bool claimed = main.PreTranslate(msg);
+            SetKeyboardState(original);
+            return claimed;
+        };
+        Require(route('K') && route('K', false, true) && !route('K', true) && !route('S') && saves == 1,
+                "Editor exact rebind, suppression before translation, no auto-repeat or old path");
+        main.terminal_ = CreateWindowExW(0, L"STATIC", L"Terminal key fixture", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            0, 0, 480, 320, parent, nullptr, main.instance_, nullptr);
+        Require(main.terminal_ && SetWindowSubclass(main.terminal_, MainWindow::TerminalSubclassProc, 1,
+            reinterpret_cast<DWORD_PTR>(&main)), "Create the native interactive terminal key target");
+        Require(!route('T', true) && !route('C', true), "Editor is not a target for terminal-only shortcuts");
+        auto session = std::make_unique<MainWindow::SessionState>();
+        session->id = 6789;
+        session->mode = 2;
+        auto transport = std::make_shared<Transport>();
+        session->connection = transport;
+        session->terminal.Resize(80, 3);
+        session->terminal.Feed(L"HISTORY\r\nLIVE 1\r\nLIVE 2\r\nLIVE 3", L"");
+        main.activeSession_ = session.get();
+        main.connection_ = transport.get();
+        main.selectedMode_ = 2;
+        main.sessions_.push_back(std::move(session));
+        SetFocus(main.terminal_);
+        Require(!route('C', true), "Cleared binding does not claim the terminal key");
+        Require(route('K', false, true) && !route('S'), "Rebind is shared with interactive terminal");
+        const auto folder = std::filesystem::path(tmp).lexically_normal().parent_path();
+        const auto savedLog = std::filesystem::path(ini).wstring() + L".log";
+        Cleanup cleanupLog{savedLog.c_str()};
+        main.lastManualLogPath_ = (folder / L"previous.log").wstring();
+        unsigned pickers = 0;
+        main.logSavePickerForTest_ = [&](HWND owner, const std::wstring& initial, const wchar_t*) {
+            ++pickers;
+            Require(owner == parent && std::filesystem::path(initial) == folder, "Terminal Save passes remembered folder and owner");
+            return savedLog;
+        };
+        Require(route('K') && route('K', false, true) && pickers == 1 && main.lastManualLogPath_ == savedLog,
+                "Rebound terminal Save opens one picker and remembers actual successful path");
+        std::ifstream saved{std::filesystem::path(savedLog), std::ios::binary};
+        const std::string savedText{std::istreambuf_iterator<char>(saved), std::istreambuf_iterator<char>()};
+        Require(savedText.find("LIVE 3") != std::string::npos, "Saved log contains real terminal output");
+        main.shortcutBindings_ = shortcuts::Defaults;
+        const auto lastFolder = std::filesystem::path(savedLog).parent_path();
+        main.logSavePickerForTest_ = [&](HWND, const std::wstring& initial, const wchar_t*) {
+            ++pickers;
+            Require(std::filesystem::path(initial) == lastFolder, "Default Ctrl+S reuses last successful folder");
+            return std::wstring();
+        };
+        Require(route('S') && pickers == 2 && main.lastManualLogPath_ == savedLog, "Cancel preserves remembered log path");
+        const bool timestamp = main.timestampEnabled_;
+        Require(route('T', true) && main.timestampEnabled_ != timestamp && route('T', true, true) &&
+                main.timestampEnabled_ != timestamp && transport->writes == 0, "Timestamp toggles once, sends no transport input");
+        const DWORD clipboard = GetClipboardSequenceNumber();
+        auto& active = *main.activeSession_;
+        main.receiveWindow_ = parent;
+        for (int i = 0; i < 500; ++i)
+            main.QueueReceived({active.id, {'b','u','r','s','t','\r','\n'}, CP_UTF8});
+        main.QueueReceived({active.id, {'P','R','E'}, CP_UTF8});
+        Require(route('C', true) && route('C', true, true) && active.pendingScreenClears == 1,
+                "One clear marker under keyboard repeat");
+        main.QueueReceived({active.id, {'P','O','S','T'}, CP_UTF8});
+        const auto end = GetTickCount64() + 5000;
+        while (main.receiveDispatcher_.HasPending() && GetTickCount64() < end)
+            main.HandleMessage(WM_APP + 1, 0, 0);
+        while (active.terminal.ScreenText(1000).find(L"POST") == std::wstring::npos && GetTickCount64() < end) {
+            MSG msg{};
+            while (PeekMessageW(&msg, parent, WM_APP + 27, WM_APP + 27, PM_REMOVE))
+                main.HandleMessage(msg.message, msg.wParam, msg.lParam);
+            Sleep(1);
+        }
+        Require(active.terminal.ScreenText(1000).find(L"POST") != std::wstring::npos &&
+                active.terminal.PlainText(false).find(L"PRE") == std::wstring::npos &&
+                active.terminal.PlainText(false).find(L"HISTORY") == 0 && clipboard == GetClipboardSequenceNumber() &&
+                transport->writes == 0, "Clear spans receive and parse FIFO, keeps history, never sends or copies");
+        main.receiveWindow_ = nullptr;
+        KillTimer(parent, 4013); // The plain fixture owner does not handle the main-window settings timer.
+        DestroyWindow(main.terminal_);
+        main.terminal_ = nullptr;
+        DestroyWindow(main.notebook_.Handle());
+        main.window_ = nullptr;
+        main.smallFont_ = main.uiFont_ = nullptr;
+        std::cout << "[PASS] Native settings in both palettes; no-session, capture, conflicts, reset, clear, cancel, saved reload, editor and terminal routes, remembered log save, receive/parse ordering and isolated MCP transitions\n";
+    }
+    // Runs without the application's normal startup, real input, or any
+    // writes to the user's SerialCtl profile.
+    static void RunLogCommandUi(HWND parent) {
+        wchar_t dir[MAX_PATH]{}, ini[MAX_PATH]{};
+        Require(GetTempPathW(MAX_PATH, dir) && GetTempFileNameW(dir, L"sct", 0, ini), "Create private INI fixture");
+        struct IniFile { const wchar_t* path; ~IniFile() { DeleteFileW(path); } } fixture{ini};
+        Require(WritePrivateProfileStringW(L"Unrelated", L"Keep", L"7", ini), "Seed legacy ANSI settings");
+        Require(MainWindow::ReadManualLogPath(ini).empty(), "Old settings must have no remembered log");
+        const auto original = (std::filesystem::path(dir) / L"\u65e5\u5fd7 \u76ee\u5f55" / L"\u2022 \u4f1a\u8bdd 1.log").wstring();
+        const auto finalPath = (std::filesystem::path(original).parent_path() / L"\u4f1a\u8bdd 2.log").wstring();
+        {
+            MainWindow main;
+            main.uiSettingsPath_ = ini;
+            using Origin = MainWindow::LogExportOrigin;
+            auto complete = [&](Origin origin, const std::wstring& path, bool success, bool cancelled) {
+                auto job = std::make_shared<MainWindow::LogExportJob>();
+                job->destination = path;
+                job->origin = origin;
+                job->success = success;
+                job->cancel = cancelled;
+                job->done = true;
+                main.logExportJob_ = job;
+                main.PollLogExport();
+            };
+            complete(Origin::ManualSessionSave, original, true, false);
+            Require(main.lastManualLogPath_ == original, "Successful manual export must be remembered");
+            complete(Origin::Other, finalPath, true, false);
+            complete(Origin::ManualSessionSave, finalPath, false, false);
+            complete(Origin::ManualSessionSave, finalPath, false, true);
+            Require(main.lastManualLogPath_ == original, "Other, failed and cancelled exports must not overwrite the record");
+        }
+        Require(MainWindow::ReadManualLogPath(ini) == original, "Unicode path must survive ANSI INI write and reload");
+        {
+            MainWindow main;
+            main.uiSettingsPath_ = ini;
+            main.RememberManualLogSave(original);
+            auto job = std::make_shared<MainWindow::LogExportJob>();
+            job->destination = finalPath;
+            job->origin = MainWindow::LogExportOrigin::ManualSessionSave;
+            job->success = true;
+            job->done = true;
+            main.logExportJob_ = job;
+            main.RequestShutdown();
+            main.WaitForShutdown();
+            main.shutdownComplete_ = true;
+        }
+        Require(MainWindow::ReadManualLogPath(ini) == finalPath &&
+            GetPrivateProfileIntW(L"Unrelated", L"Keep", 0, ini) == 7,
+            "Shutdown must retain the last committed manual export and unrelated settings");
+
+        CommandNotebook notebook;
+        Require(notebook.Create(parent, 780), "Create native command notebook");
+        const auto font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+        for (bool dark : {false, true}) {
+            notebook.Style(dark, 96, font, font);
+            for (int width : {228, 360}) {
+                MoveWindow(notebook.Handle(), 0, 0, width, 320, FALSE);
+                RECT editor{};
+                GetWindowRect(notebook.Editor(), &editor);
+                MapWindowPoints(nullptr, notebook.Handle(), reinterpret_cast<POINT*>(&editor), 2);
+                Require(editor.left > 0 && editor.right == width - 16 && editor.bottom == 320 - 16,
+                    "Editor must fill the former footer except the scrollbar lanes, with a line-number gutter");
+                const HWND run = GetDlgItem(notebook.Handle(), 412);
+                notebook.State(true, true);
+                Require(MainWindow::ControlText(run) == L"\u6682\u505c\u53d1\u9001" && IsWindowEnabled(run),
+                    "Running state retains an enabled accessible Stop action");
+                notebook.State(false, false);
+                Require(!IsWindowEnabled(run), "Run disables without a writable target");
+            }
+        }
+        DestroyWindow(notebook.Handle());
+        std::cout << "[PASS] Manual log completion gating, ANSI INI Unicode round-trip and shutdown; native narrow/wide notebook geometry in both palettes\n";
+    }
+
     static void RunTransferPaneLayout(HWND parent) {
         constexpr int dpi = 120;
         const auto font = CreateFontW(-MulDiv(13, dpi, 96), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
@@ -240,6 +681,175 @@ struct AiDeviceTestAccess {
         session.name = L"COM8 · Remote adapter";
         Require(MainWindow::ConnectionCardTitle(session) == session.name, "Remote card title must remain server-provided");
         std::cout << "[PASS] COM-first connection card captions\n";
+    }
+
+    static void RunTerminalAsyncPaint(HWND parent) {
+        HWND window = CreateWindowExW(0, L"STATIC", L"Terminal async fixture", WS_CHILD | WS_VISIBLE,
+            0, 0, 640, 360, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
+        Require(window != nullptr, "Create native async terminal fixture");
+        ShowWindow(parent, SW_SHOWNOACTIVATE);
+        TerminalViewport view;
+        TerminalViewport::State state;
+        TerminalViewport::Options options;
+        options.font = options.smallFont = reinterpret_cast<HFONT>(GetStockObject(ANSI_FIXED_FONT));
+        view.Measure(window, options.font, false);
+        const int cell = view.Metrics().cellWidth;
+        for (bool timestamps : {false, true}) {
+            constexpr int columns = 60;
+            const int gutter = timestamps ? Ui::TerminalTimestampWidth : 0;
+            const int width = Ui::TerminalPadding + gutter + columns * cell + Ui::OverlayScrollLaneWidth;
+            Require(SetWindowPos(window, nullptr, 0, 0, width, 360, SWP_NOMOVE | SWP_NOZORDER) != FALSE,
+                    "Size wrap fixture to exact cell boundary");
+            view.Measure(window, options.font, timestamps);
+            std::cout << "wrap: width=" << width << " cell=" << cell << " timestamps=" << timestamps
+                      << " visible=" << columns << " measured=" << view.Metrics().columns << std::endl;
+            for (const auto& command : {std::wstring(columns, L'x'), std::wstring(columns - 2, L'x') + L"\u4e2d"}) {
+                state.terminal.Reset();
+                state.terminal.Resize(view.Metrics().columns, view.Metrics().rows);
+                state.terminal.Feed(command, L"12:34:56.789");
+                Require(!state.terminal.DisplayLine(0).wrapped && state.terminal.CursorColumn() == columns - 1,
+                        "Exact-fit ASCII and wide commands stay on the first row");
+                state.terminal.Feed(L"z\r\nHARD", L"");
+                Require(state.terminal.DisplayLine(0).wrapped, "Next cell soft-wraps at actual right edge");
+                state.terminal.Resize(columns + 5, view.Metrics().rows);
+                Require(state.terminal.PlainText(false) == command + L"z\r\nHARD",
+                        "Widening rejoins soft wraps, not device CR/LF");
+            }
+        }
+        Require(SetWindowPos(window, nullptr, 0, 0, 640, 360, SWP_NOMOVE | SWP_NOZORDER) != FALSE,
+                "Restore async paint fixture width");
+        state.terminal.Reset();
+        view.Measure(window, options.font, false);
+        state.terminal.Resize(view.Metrics().columns, view.Metrics().rows);
+        PaintBuffer capture;
+        const HDC screen = GetDC(window);
+        Require(screen != nullptr, "Acquire native terminal DC");
+        const HDC dc = capture.Get(screen, 640, 360, Ui::Dpi);
+        ReleaseDC(window, screen);
+        Require(dc != nullptr, "Create terminal capture buffer");
+        using Clock = std::chrono::steady_clock;
+        const auto start = Clock::now();
+        const auto elapsed = [&] {
+            return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
+        };
+        const auto marker = [](int n) { return RGB(n, 80, 140); };
+        std::array<long long, 256> inputTimes{};
+        const auto feed = [&](int n) {
+            inputTimes[n] = elapsed();
+            state.terminal.Feed(L"\x1b[H\x1b[48;2;" + std::to_wstring(n) + L";80;140m " +
+                L"\x1b[0m frame " + std::to_wstring(n), L"");
+        };
+        const auto paint = [&] {
+            ValidateRect(window, nullptr);
+            view.Paint(dc, window, &state, options);
+            return GetPixel(dc, Ui::TerminalPadding + 2, Ui::TerminalPadding + 2);
+        };
+        const auto waitReady = [&] {
+            const auto end = Clock::now() + std::chrono::seconds(2);
+            while (!GetUpdateRect(window, nullptr, FALSE) && Clock::now() < end) Sleep(1);
+            Require(GetUpdateRect(window, nullptr, FALSE) != FALSE, "Raster worker must signal a completed frame");
+        };
+        feed(1);
+        Require(paint() == marker(1), "Initial native frame contains its sequence marker");
+        feed(2);
+        Require(paint() == marker(1), "First changed frame must use production async path");
+        int advances = 0, last = 1;
+        auto lastAdvance = elapsed();
+        std::cout << "async viewport 640x360 renderer_dpi=" << Ui::Dpi
+                  << " grid=" << view.Metrics().columns << 'x' << view.Metrics().rows << '\n';
+        for (int n = 3; n <= 40; ++n) {
+            waitReady();
+            feed(n); // The previous frame has completed, but the model is already newer.
+            const auto color = paint();
+            Require(color == marker(GetRValue(color)), "Painted sequence marker color is intact");
+            const int shown = GetRValue(color);
+            Require(shown >= last && shown < n, "Displayed sequence cannot regress or be rendered synchronously");
+            const auto now = elapsed();
+            std::cout << "current=" << n << " shown=" << shown << " elapsed_us=" << now;
+            if (shown > last) {
+                std::cout << " feed_to_gdi_us=" << now - inputTimes[shown]
+                          << " advance_gap_us=" << now - lastAdvance;
+                ++advances;
+                lastAdvance = now;
+            }
+            std::cout << '\n';
+            last = shown;
+        }
+        waitReady();
+        Require(paint() == marker(40), "Final raster must reach the exact final model without further input");
+        const auto final = elapsed();
+        std::cout << "final=40 advances_during_feed=" << advances << " final_gap_us=" << final - lastAdvance
+                  << " feed_to_gdi_us=" << final - inputTimes[40] << '\n';
+        Require(advances == 38, "Every completed compatible frame must advance under deterministic model lead");
+        const auto queueThen = [&](int pending, auto change, COLORREF expected, const char* message) {
+            feed(pending);
+            Require(paint() != marker(pending), "Transition fixture must have asynchronous pixels pending");
+            waitReady();
+            change();
+            Require(paint() == expected, message);
+        };
+        const auto blank = UiTheme(false).field;
+        queueThen(41, [&] { state.terminal.Clear(); }, blank, "Clear must not display pre-clear pixels");
+        queueThen(42, [&] { state.terminal.Feed(L"\x1b[?1049h", L""); }, blank,
+                  "Entering alternate screen must not display primary pixels");
+        queueThen(43, [&] { state.terminal.Feed(L"\x1b[?1049l", L""); }, marker(42),
+                  "Leaving alternate screen must not display alternate pixels");
+        queueThen(44, [&] { state.terminal.Feed(L"\x1b[?1049h\x1b[?1049l", L""); feed(45); }, marker(45),
+                  "Both screen transitions within one feed still invalidate old pixels");
+        queueThen(46, [&] { view.Select(0, 0, false); view.Select(0, 1, true); }, UiTheme(false).accentSoft,
+                  "Selection must be reflected on the first paint");
+        view.ClearSelection();
+        Require(paint() == marker(46), "Selection removal restores current pixels");
+        queueThen(47, [&] {
+            auto matches = std::make_shared<const std::vector<TerminalSearchMatch>>(
+                std::initializer_list<TerminalSearchMatch>{{0, 0, 0, 1}});
+            view.SetSearchHighlights(&state, std::move(matches), 0, 1);
+        }, RGB(255, 212, 59), "Search matches must be reflected on the first paint");
+        view.ClearSearchHighlights();
+        Require(paint() == marker(47), "Closing search restores current pixels");
+        queueThen(48, [&] { ++view.Metrics().cellWidth; }, marker(48),
+                  "Grid geometry change must not reuse stale pixels");
+        TerminalViewport::State other;
+        other.terminal.Resize(view.Metrics().columns, view.Metrics().rows);
+        feed(49);
+        Require(paint() == marker(48), "Session switch fixture has a pending frame");
+        waitReady();
+        ValidateRect(window, nullptr);
+        view.Paint(dc, window, &other, options);
+        Require(GetPixel(dc, Ui::TerminalPadding + 2, Ui::TerminalPadding + 2) == blank,
+                "Session switch must not present another session's pending pixels");
+        feed(50);
+        Require(paint() == marker(50), "Switching back must not present old work");
+        queueThen(51, [&] { view.InvalidateRenderFrames(); feed(52); }, marker(52),
+                  "Explicit view lifecycle boundary discards completed pixels even for the same state");
+
+        // Leave search highlighting enabled while several pending revisions compete for a single raster slot.
+        view.SetSearchHighlights(&state, std::make_shared<const std::vector<TerminalSearchMatch>>(
+            std::initializer_list<TerminalSearchMatch>{{0, 1, 0, 2}}), 0, 2);
+        Require(paint() == marker(52), "Search-enabled warm frame has its sequence marker");
+        last = 52;
+        for (int n = 53; n <= 252; ++n) {
+            feed(n);
+            const auto color = paint();
+            const int shown = GetRValue(color);
+            Require(color == marker(shown) && shown >= last && shown <= n,
+                    "Coalesced frames under search must remain monotonic and belong to the current view");
+            last = shown;
+        }
+        const auto drainEnd = Clock::now() + std::chrono::seconds(2);
+        while (last < 252 && Clock::now() < drainEnd) {
+            waitReady();
+            const auto color = paint();
+            const int shown = GetRValue(color);
+            Require(color == marker(shown) && shown >= last && shown <= 252,
+                    "Draining coalesced frames must not roll back pixels");
+            last = shown;
+        }
+        Require(last == 252 && GetPixel(dc, Ui::TerminalPadding + view.Metrics().cellWidth + 2,
+                                        Ui::TerminalPadding + 2) == RGB(255, 212, 59),
+                "Final coalesced frame must contain both the exact sequence and the search highlight");
+        std::cout << "search_burst_updates=200 final=252 feed_to_gdi_us=" << elapsed() - inputTimes[252] << '\n';
+        std::cout << "[PASS] Production asynchronous terminal paint progresses and converges\n";
     }
 
     static void RunTerminalRegisterUi(HWND parent) {
@@ -1903,6 +2513,7 @@ struct AiDeviceTestAccess {
         struct ReleaseCancel {std::shared_ptr<HeldTransport> p;~ReleaseCancel(){SetEvent(p->release);}} releaseCancel{cancelStart};
         auto pending=std::make_unique<MainWindow::SessionState>();
         pending->id=799;pending->mode=3;pending->connection=cancelStart;pending->logger=std::make_shared<SessionLogger>();
+        main.sessionService_.Register({{"id","session-799"},{"kind","serial"}},cancelStart);
         main.pendingSession_=std::move(pending);main.pendingReconnectId_=oldId;
         main.connectionThread_=std::thread([cancelStart]{SetEvent(cancelStart->entered);WaitForSingleObject(cancelStart->release,INFINITE);});
         Require(WaitForSingleObject(cancelStart->entered,3000)==WAIT_OBJECT_0,"Controlled reconnect worker is waiting");
@@ -1910,6 +2521,8 @@ struct AiDeviceTestAccess {
         Require(cancelStart->cancelled&&main.cancelledConnectionPending_,"Header disconnect requests cancellation of pending reconnect");
         SetEvent(cancelStart->release);
         until([&]{return !main.pendingSession_&&!main.connectionCleanup_.Busy();},"Canceled reconnect owns cleanup until worker exits");
+        Require(main.sessionService_.State("session-799").contains("error"),
+                "Canceled startup must revoke its pre-registered shared resource");
         Require(main.sessions_.size()==1&&main.sessions_[0]->id==oldId&&main.sessions_[0]->disconnected,"Cancel preserves original card and history");
         until([&]{return IsWindowEnabled(main.reconnectButton_)!=FALSE;},"Canceled reconnect enables its action without another user event");
         main.Reconnect();Require(main.pendingSession_&&main.pendingReconnectId_==oldId,"Reconnect begins in the retained card");
@@ -2068,10 +2681,14 @@ int main(int argc, char **argv) {
     int result = 0;
     try {
         const std::string_view mode = argc < 2 ? "" : argv[1];
-        if (mode == "--transfer-layout") serialctl::AiDeviceTestAccess::RunTransferPaneLayout(parent);
+        if (mode == "--log-command-ui") serialctl::AiDeviceTestAccess::RunLogCommandUi(parent);
+        else if (mode == "--settings-shortcuts") serialctl::AiDeviceTestAccess::RunSettingsShortcuts(parent);
+        else if (mode == "--transfer-layout") serialctl::AiDeviceTestAccess::RunTransferPaneLayout(parent);
         else if (mode == "--ssh-save-layout") serialctl::AiDeviceTestAccess::RunSshSaveLayout(parent);
         else if (mode == "--serial-card-title") serialctl::AiDeviceTestAccess::RunSerialCardTitle();
         else if (mode == "--terminal-register") serialctl::AiDeviceTestAccess::RunTerminalRegisterUi(parent);
+        else if (mode == "--terminal-async-paint") serialctl::AiDeviceTestAccess::RunTerminalAsyncPaint(parent);
+        else if (mode == "--serial-recovery") serialctl::AiDeviceTestAccess::RunSerialRecovery();
         else if (mode == "--power-keywords") serialctl::AiDeviceTestAccess::RunPowerKeywordUi(parent);
         else serialctl::AiDeviceTestAccess::RunPowerDisconnect();
         if (mode.empty()) {

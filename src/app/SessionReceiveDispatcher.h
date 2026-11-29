@@ -17,6 +17,7 @@ struct ReceivedItem {
     unsigned codePage = 0;
     std::string source; // empty for output, nonempty for accepted input
     std::int64_t arrival = 0;
+    bool clearScreen = false;
 };
 
 class SessionReceiveDispatcher {
@@ -38,17 +39,18 @@ public:
     // needsPost is true only for the thread that changed the notification
     // state from Idle to Scheduled.  The caller must either deliver that
     // notification or call NotificationFailed().
-    void Enqueue(ReceivedItem item, bool &needsPost) {
+    bool Enqueue(ReceivedItem item, bool &needsPost) {
         needsPost = false;
         if (item.source.empty() && item.data.size() > MaxChunkSize) {
+            bool accepted = true;
             for (size_t offset = 0; offset < item.data.size(); offset += MaxChunkSize) {
                 const auto end = std::min(offset + MaxChunkSize, item.data.size());
-                EnqueueInternal({item.sessionId, Bytes(item.data.begin() + offset, item.data.begin() + end),
-                                 item.codePage, {}, item.arrival}, needsPost);
+                accepted = EnqueueInternal({item.sessionId, Bytes(item.data.begin() + offset, item.data.begin() + end),
+                                 item.codePage, {}, item.arrival}, needsPost) && accepted;
             }
-            return;
+            return accepted;
         }
-        EnqueueInternal(std::move(item), needsPost);
+        return EnqueueInternal(std::move(item), needsPost);
     }
 
     void PrependBatch(std::vector<ReceivedItem> items, bool &needsPost) {
@@ -224,23 +226,25 @@ private:
 #ifdef SERIALCTL_AI_TESTING
     friend struct AiDeviceTestAccess;
 #endif
-    void EnqueueInternal(ReceivedItem item, bool &needsPost) {
+    bool EnqueueInternal(ReceivedItem item, bool &needsPost) {
         const auto id = item.sessionId;
         std::lock_guard<std::mutex> lock(mutex_);
         if (closed_)
-            return;
+            return false;
         const auto byteEntry = receivedBytes_.find(id);
         const size_t bytes = byteEntry == receivedBytes_.end() ? 0 : byteEntry->second;
         const bool newSession = byteEntry == receivedBytes_.end();
-        if (bytes + item.data.size() > MaxSessionBytes ||
-            (newSession && receivedBytes_.size() >= MaxSessions) || pendingItems_ >= MaxTotalItems) {
+        const bool accepted = !(bytes + item.data.size() > MaxSessionBytes ||
+            (newSession && receivedBytes_.size() >= MaxSessions) || pendingItems_ >= MaxTotalItems);
+        if (!accepted && !item.clearScreen) {
             overflow_.insert(id);
             ++overflowEvents_;
-        } else {
+        } else if (accepted) {
             receivedBytes_[id] = bytes + item.data.size();
             pendingBytes_ += item.data.size();
             auto& queue = received_[id];
-            if (!queue.empty() && item.source.empty() && queue.back().source.empty() &&
+            if (!queue.empty() && !item.clearScreen && !queue.back().clearScreen &&
+                item.source.empty() && queue.back().source.empty() &&
                 queue.back().codePage == item.codePage &&
                 queue.back().data.size() + item.data.size() <= MaxChunkSize) {
                 queue.back().data.insert(queue.back().data.end(), item.data.begin(), item.data.end());
@@ -252,6 +256,7 @@ private:
         }
         UpdateHighWaterLocked();
         needsPost = ArmNotificationLocked() || needsPost;
+        return accepted;
     }
 
     enum class NotificationState { Idle, Scheduled, Draining };

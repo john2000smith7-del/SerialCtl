@@ -21,6 +21,7 @@ class QueuedConnection final : public IConnection {
     void CancelStart() override {
         inner_->CancelStart();
     }
+    void RequestStop() override { inner_->RequestStop(); }
     void Stop() override;
     bool Send(const Bytes &data, std::wstring &error) override;
     bool Interrupt(std::wstring &error) override;

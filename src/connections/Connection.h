@@ -19,6 +19,8 @@ class IConnection {
     virtual bool Start(DataCallback onData, StatusCallback onStatus, std::wstring &error) = 0;
     // Only requests cancellation; Stop and resource cleanup stay with the owner.
     virtual void CancelStart() {}
+    // Signal only; the owning worker still drains I/O and releases resources.
+    virtual void RequestStop() {}
     virtual void Stop() = 0;
     virtual bool Send(const Bytes &data, std::wstring &error) = 0;
     // Out-of-band interrupt for interactive transports (e.g. local CMD).

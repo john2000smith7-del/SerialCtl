@@ -84,9 +84,12 @@ public:
     void BeginConnection(); // Preserve scrollback, reset parser/modes and start a fresh live screen.
     void Reset();
     void Clear();
+    void ClearCurrentScreen();
     void ClearScrollback();
 
     std::uint64_t Revision() const { return revision_; }
+    // Unlike Revision, this changes only when queued pixels must not cross a screen boundary.
+    std::uint64_t ScreenGeneration() const { return screenGeneration_; }
     int Columns() const { return columns_; }
     int Rows() const { return rows_; }
     size_t HistorySize() const;
@@ -196,6 +199,7 @@ private:
     mutable std::vector<size_t> projectionMaximum_;
     mutable size_t projectionFirst_ = 0;
     std::uint64_t revision_ = 0;
+    std::uint64_t screenGeneration_ = 0;
     std::uint64_t historyRevision_ = 0;
     mutable std::uint64_t projectedHistoryRevision_ = ~std::uint64_t(0);
     mutable size_t projectedHistoryEnd_ = 0;

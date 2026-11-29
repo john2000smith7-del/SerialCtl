@@ -3,6 +3,10 @@
 #include "UiMetrics.h"
 #include <algorithm>
 namespace serialctl {
+inline int TerminalTextRight(const RECT& client, int scrollbarLaneWidth) {
+    return static_cast<int>(client.right) - scrollbarLaneWidth;
+}
+
 struct TerminalScrollMetrics {
     bool visible = false;
     RECT track{};

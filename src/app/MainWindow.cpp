@@ -186,7 +186,8 @@ enum TerminalMenuId {
     IdMenuEncodingCmdAuto,
     IdMenuNetworkDiagnostics,
     IdMenuCancelLogExport,
-    IdMenuContinuousLog
+    IdMenuContinuousLog,
+    IdMenuOpenLastManualLog
 };
 
 enum LineEndingMenuId {
@@ -205,12 +206,13 @@ enum SettingsControlId {
     IdSettingsExportNote,
     IdSettingsTest,
     IdSettingsTestNote,
-    IdSettingsShortcuts = 2520,
     IdShortcutMode = 2521,
     IdShortcutReset = 2522,
     IdSettingsAuditAutoDelete = 2523,
     IdSettingsAuditExport = 2524,
-    IdSettingsAuditClear = 2525
+    IdSettingsAuditClear = 2525,
+    IdSettingsTabGeneral = 2530, IdSettingsTabKeys, IdSettingsTabMcp,
+    IdShortcutRecord = 2540, IdShortcutClear = 2550, IdShortcutNote = 2560
 };
 
 enum SftpMenuId {
@@ -761,6 +763,59 @@ std::wstring JoinLocalPath(const std::wstring& directory, const std::wstring& na
     return directory + L"\\" + name;
 }
 
+bool IsExistingDirectory(const std::wstring& path) {
+    if (path.empty()) return false;
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+UiSettingsWriter::Entry ManualLogPathEntry(const std::wstring& path) {
+    // Legacy settings.ini may be ANSI. An ASCII JSON array preserves Unicode
+    // on any system code page and prevents INI from stripping JSON quotes.
+    auto entry = Json::array({WideToMultiByte(path, CP_UTF8)}).dump(-1, ' ', true);
+    return {L"Logs", L"LastManualSavePath", std::wstring(entry.begin(), entry.end())};
+}
+
+struct ShellApartment {
+    HRESULT result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    ~ShellApartment() { if (SUCCEEDED(result)) CoUninitialize(); }
+};
+
+template<class T> struct ShellPtr {
+    T* value = nullptr;
+    ~ShellPtr() { if (value) value->Release(); }
+};
+
+// SetFolder explicitly selects the directory on Win7 even if another common
+// dialog has since used a different location. Once shown, do not reopen on cancel.
+bool ShowLogSaveInFolder(HWND owner, const std::wstring& folder, const wchar_t* name, std::wstring& destination) {
+    ShellApartment apartment;
+    if (FAILED(apartment.result)) return false;
+    ShellPtr<IFileSaveDialog> dialog;
+    ShellPtr<IShellItem> item;
+    if (FAILED(CoCreateInstance(__uuidof(FileSaveDialog), nullptr, CLSCTX_INPROC_SERVER,
+            IID_PPV_ARGS(&dialog.value))) ||
+        FAILED(SHCreateItemFromParsingName(folder.c_str(), nullptr, IID_PPV_ARGS(&item.value)))) return false;
+    const COMDLG_FILTERSPEC filters[] = {{L"日志文件 (*.log)", L"*.log"},
+        {L"文本文件 (*.txt)", L"*.txt"}, {L"所有文件 (*.*)", L"*.*"}};
+    DWORD options = 0;
+    if (FAILED(dialog.value->GetOptions(&options)) || FAILED(dialog.value->SetOptions(
+            options | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM)) ||
+        FAILED(dialog.value->SetFileTypes(static_cast<UINT>(std::size(filters)), filters)) ||
+        FAILED(dialog.value->SetDefaultExtension(L"log")) || FAILED(dialog.value->SetFileName(name)) ||
+        FAILED(dialog.value->SetFolder(item.value))) return false;
+    if (SUCCEEDED(dialog.value->Show(owner))) {
+        ShellPtr<IShellItem> selected;
+        PWSTR path = nullptr;
+        if (SUCCEEDED(dialog.value->GetResult(&selected.value)) &&
+            SUCCEEDED(selected.value->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
+            const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> ownedPath(path, &CoTaskMemFree);
+            destination = path;
+        }
+    }
+    return true;
+}
+
 bool ExistingLocalPathsReferToSameFile(
     const std::wstring& left, const std::wstring& right) {
     if (CompareStringOrdinal(left.c_str(), -1, right.c_str(), -1, TRUE) == CSTR_EQUAL)
@@ -945,6 +1000,8 @@ void MainWindow::RequestShutdown() {
     updateCancel_ = true;
     connectionCancel_ = true;
     if (pendingSession_ && pendingSession_->connection) pendingSession_->connection->CancelStart();
+    for (const auto& session : sessions_)
+        if (session->mode == 1 && session->connection) session->connection->RequestStop();
     if (pendingSession_ && pendingSession_->boot) pendingSession_->boot->Cancel();
     for (const auto &session : sessions_) if (session->boot) session->boot->Cancel();
     StopCommandSequence(CommandSequenceEnd::Silent);
@@ -987,6 +1044,7 @@ void MainWindow::WaitForShutdown() {
     if (tftpServer_) tftpServer_->Stop();
     connectionCleanup_.Drain();
     for (const auto &session : sessions_) {
+        if (session->serialCleanup) session->serialCleanup->Drain();
         if (session->connection) session->connection->Stop();
     }
     apiServer_.Stop(); // Serial Stop cancels any in-flight remote transfer write first.
@@ -1020,7 +1078,14 @@ void MainWindow::WaitForShutdown() {
     if (serialPortScanThread_.joinable()) serialPortScanThread_.join();
     JoinLogExport();
     connectionCleanup_.Drain();
-    uiSettingsWriter_.Stop();
+    // The closing window does not consume export completion messages. A
+    // worker that already replaced the destination still counts as a save.
+    if (logExportJob_ && logExportJob_->SavedManualSessionLog() && !uiSettingsPath_.empty()) {
+        uiSettingsWriter_.Stop(UiSettingsWriter::Snapshot{
+            uiSettingsPath_, {ManualLogPathEntry(logExportJob_->destination)}});
+    } else {
+        uiSettingsWriter_.Stop();
+    }
 }
 
 void MainWindow::FinishShutdown() {
@@ -1406,15 +1471,11 @@ LRESULT CALLBACK MainWindow::TerminalSubclassProc(HWND window, UINT message, WPA
             if (!(lParam & (1LL << 30))) self->ShowSettings();
             return 0;
         }
-        if (control && shift && wParam == L'C') {
-            self->CopyTerminalSelection(false);
-            return 0;
-        }
         if ((control && shift && wParam == L'V') || (shift && wParam == VK_INSERT)) {
             self->PasteToTerminal();
             return 0;
         }
-        if (control && wParam == L'C' && self->HasTerminalSelection()) {
+        if (control && !shift && wParam == L'C' && self->HasTerminalSelection()) {
             self->CopyTerminalSelection(false);
             return 0;
         }
@@ -2121,6 +2182,31 @@ bool MainWindow::PreTranslate(MSG& message) {
         message.message == WM_LBUTTONDOWN || message.message == WM_RBUTTONDOWN ||
         message.message == WM_MBUTTONDOWN || message.message == WM_MOUSEWHEEL)
         startupUpdateDeferred_ = true;
+    // Claim the queued key before TranslateMessage can create WM_CHAR/WM_SYSCHAR.
+    if (shortcuts::KeyDown(message.message) && GetFocus() == message.hwnd) {
+        const auto chord = shortcuts::Current(static_cast<unsigned>(message.wParam));
+        const bool editor = message.hwnd == notebook_.Editor();
+        const bool interactive = message.hwnd == terminal_ && !ShowingAiExecTerminal();
+        auto matches = [&](shortcuts::Action action) { return shortcutBindings_[action] == chord; };
+        if ((editor || interactive) && matches(shortcuts::Save)) {
+            if (shortcuts::FirstPress(message.lParam)) {
+                if (editor && notebook_.action) notebook_.action(2);
+                else if (interactive) ExecuteTerminalAction(IdMenuSaveLog);
+            }
+            return true;
+        }
+        if (interactive && matches(shortcuts::ClearScreen)) {
+            if (shortcuts::FirstPress(message.lParam)) QueueTerminalScreenClear();
+            return true;
+        }
+        if (interactive && matches(shortcuts::Timestamp)) {
+            if (shortcuts::FirstPress(message.lParam)) {
+                ExecuteTerminalAction(IdMenuTimestamp);
+                SaveUiState();
+            }
+            return true;
+        }
+    }
     if (terminalSearchBar_.Visible() &&
         (message.hwnd == terminalSearchBar_.Handle() || IsChild(terminalSearchBar_.Handle(), message.hwnd))) {
         if (message.message == WM_KEYDOWN) {
@@ -2152,8 +2238,8 @@ bool MainWindow::PreTranslate(MSG& message) {
         OpenTerminalSearch();
         return true;
     }
-    const bool claimed = (ctrl && shift && (key == 'C' || key == 'V')) ||
-        (ctrl && key == 'C' && HasTerminalSelection()) || (shift && key == VK_INSERT) ||
+    const bool claimed = (ctrl && shift && key == 'V') ||
+        (ctrl && key == 'C' && HasTerminalSelection() && (!shift || ShowingAiExecTerminal())) || (shift && key == VK_INSERT) ||
         key == VK_ESCAPE || (key == VK_TAB && shift) ||
         key == VK_UP || key == VK_DOWN || key == VK_LEFT || key == VK_RIGHT ||
         key == VK_HOME || key == VK_END || key == VK_INSERT || key == VK_DELETE ||
@@ -3008,6 +3094,15 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                     connectionCancel_ = true;
                     pendingSession_->connection->CancelStart();
                 }
+            } else if (item.clearScreen) {
+                if (auto* session = FindSession(item.sessionId)) {
+                    if (!session->terminalParser)
+                        session->terminalParser = CreateTerminalParser(*session);
+                    const auto seq = terminalParser_.Clear(session->terminalParser,
+                        TerminalParseScheduler::ClearMode::Screen);
+                    session->terminalMinimumSequence = (std::max)(session->terminalMinimumSequence, seq);
+                    if (session->pendingScreenClears) --session->pendingScreenClears;
+                }
             } else if (item.source.empty()) {
                 AppendData(item.sessionId, std::move(item.data), item.codePage, item.arrival);
             } else {
@@ -3043,11 +3138,14 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         }
         for (auto id : overflow) {
             SessionState* session = FindSession(id);
-            if (session && session->connection) {
-                auto transport = session->connection;
-                connectionCleanup_.Retire([transport] { transport->Stop(); });
+            const std::wstring failure = L"接收数据超过缓冲上限；存在数据缺口，正在断开连接。";
+            if (session && !session->disconnecting && !session->disconnected) {
+                PostStatus(id, failure, true);
+                BeginDisconnect(*session, failure);
+            } else if (pendingSession_ && pendingSession_->id == id && !cancelledConnectionPending_) {
+                CancelPendingConnection();
+                AppendStatus(failure, true);
             }
-            PostStatus(id, L"接收数据超过缓冲上限，已停止连接以避免丢失后继续显示。", true);
         }
         return 0;
     }
@@ -3088,8 +3186,11 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         if (closing_) return 0;
         if (status) {
             SessionState* session = FindSession(status->sessionId);
+            if (!session && (!pendingSession_ || pendingSession_->id != status->sessionId ||
+                             cancelledConnectionPending_)) return 0;
             if (session && (session->disconnected || session->disconnecting)) return 0;
-            if (session && session->connection && !session->connection->IsConnected()) BeginDisconnect(*session);
+            if (session && session->connection && !session->connection->IsConnected())
+                BeginDisconnect(*session, status->isError ? status->text : std::wstring{});
             const auto displayText = session && !session->disconnectCommandOutcome.empty()
                 ? session->disconnectCommandOutcome + L"\n" + status->text : status->text;
             const bool messageIsError = status->isError || (session && !session->disconnectCommandOutcome.empty());
@@ -4348,10 +4449,12 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
         const auto visual = (terminalBg || flatIcon)
             ? UiFlatIconVisual(UiTheme(darkMode_), outside, enabled, pressed, hovered)
             : UiButtonVisual(UiTheme(darkMode_), enabled, pressed, hovered, id == IDOK);
+        const bool settingsTab = GetPropW(item.hwndItem, L"SerialCtl.Settings.Selected") != nullptr;
+        const auto fill = settingsTab && !pressed ? colors.accentSoft : visual.fill;
         const COLORREF baseFill = (terminalBg ? outside : colors.panel);
         const bool capsuleButton = true;
         if ((!flatIcon && !terminalBg) || visual.fill != baseFill)
-            DrawRoundedBox(dc, rect, UiButtonRadius(rect, capsuleButton, Ui::Dpi), visual.fill,
+            DrawRoundedBox(dc, rect, UiButtonRadius(rect, capsuleButton, Ui::Dpi), fill,
                            (flatIcon || terminalBg) ? visual.fill : visual.border);
         UiButtonKeyboardFocus(dc, rect, item.itemState, GetDeviceCaps(dc, LOGPIXELSX),
                 UiFocusInk(darkMode_, enabled && (pressed || id == IDOK || id == IdSend)));
@@ -4363,7 +4466,7 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
         }
         const bool utility = id == IdMenuSaveLog || id == IdMenuClear || id == IdMenuCopy || id == IdMenuPaste ||
                              id == IdMenuSelectAll || id == IdSendSelectionToAi || id == IdMenuNetworkDiagnostics ||
-                             id == IdMenuCancelLogExport;
+                             id == IdMenuCancelLogExport || id == IdMenuOpenLastManualLog;
         if (utility) {
             RECT text = rect;
             text.left += Ui::Scale(38);
@@ -4380,6 +4483,7 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
                             : id == IdMenuPaste           ? UiGlyph::Paste
                             : id == IdMenuSelectAll       ? UiGlyph::SelectAll
                             : id == IdMenuCancelLogExport ? UiGlyph::Stop
+                            : id == IdMenuOpenLastManualLog ? UiGlyph::Folder
                                                           : UiGlyph::Document);
             DrawTextSimple(dc, ControlText(item.hwndItem), text, color, uiFont_,
                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -5540,7 +5644,8 @@ void MainWindow::ConnectFromDialog() {
 void MainWindow::CompleteConnection(bool success, const std::wstring& error) {
     if (!pendingSession_) return;
     const auto reconnectId = pendingReconnectId_; pendingReconnectId_ = 0;
-    if (success && !pendingSession_->connection->IsConnected()) { success=false; }
+    const bool lostDuringStart = success && !pendingSession_->connection->IsConnected();
+    if (lostDuringStart) success = false;
     if (!success || closing_ || connectionCancel_.load()) {
         aiRemoteConnect_ = false;
         if (pendingSession_->mode == 0 && ai::IsAuthenticationFailure(error)) {
@@ -5559,7 +5664,7 @@ void MainWindow::CompleteConnection(bool success, const std::wstring& error) {
         pendingConnectionData_.clear();
         pendingConnectionBytes_ = 0;
         if (!closing_) {
-            auto reason=error.empty()?L"连接已取消。":error;
+            auto reason = !error.empty() ? error : lostDuringStart ? L"连接在初始化完成前已断开。" : L"连接已取消。";
             if(!pendingEmployeeNumber_.empty())reason=PlatformConnectionFailure(reason);
             if(ai::IsAuthenticationFailure(reason))reason+=L" 请重新输入用户名和密码后重试；如主机身份有变化，可在 SSH 窗口选择重新核验主机。";
             AppendStatus(reason,true);
@@ -5584,7 +5689,10 @@ void MainWindow::CompleteConnection(bool success, const std::wstring& error) {
         const auto previous=std::find_if(sessions_.begin(),sessions_.end(),[reconnectId](const auto& item){return item->id==reconnectId;});
         if(previous!=sessions_.end()) {
             connectedIndex=static_cast<size_t>(previous-sessions_.begin());
-            if(previous->get()==activeSession_) {activeSession_=nullptr;connection_=nullptr;logger_=nullptr;}
+            if(previous->get()==activeSession_) {
+                terminalViewport_.InvalidateRenderFrames();
+                activeSession_=nullptr;connection_=nullptr;logger_=nullptr;
+            }
             if(!(*previous)->password.empty()) SecureZeroMemory((*previous)->password.data(),(*previous)->password.size()*sizeof(wchar_t));
             terminalParser_.Cancel((*previous)->terminalParser);
             *previous=std::move(pendingSession_);
@@ -5635,9 +5743,11 @@ void MainWindow::CompleteConnection(bool success, const std::wstring& error) {
     } else SetFocus(terminal_);
 }
 
-void MainWindow::BeginDisconnect(SessionState& session) {
+void MainWindow::BeginDisconnect(SessionState& session, const std::wstring& failure) {
     if (session.disconnecting || session.disconnected) return;
     session.disconnecting = true;
+    session.disconnectFailure = failure;
+    if (session.mode == 1 && session.connection) session.connection->RequestStop();
     powerPane_.KeywordTargetDisconnected(session.id);
     if (session.boot) session.boot->Cancel();
     if (macro_.Running() && macro_.Session() == session.id)
@@ -5650,15 +5760,28 @@ void MainWindow::BeginDisconnect(SessionState& session) {
     const auto done = session.cleanupDone;
     const auto transport = session.connection; const auto log = session.logger;
     const HWND notify=window_;
-    connectionCleanup_.Retire([transport, log, done, notify] {
+    // An unresponsive COM driver must not serialize cleanup of other cards.
+    if (session.mode == 1) session.serialCleanup = std::make_unique<BackgroundCleanup>();
+    auto& cleanup = session.serialCleanup ? *session.serialCleanup : connectionCleanup_;
+    cleanup.Retire([transport, log, done, notify, failure] {
         if (transport) transport->Stop();
+        if (log && !failure.empty()) log->WriteStatus(failure);
         if (log) log->Stop();
         done->store(true);
         PostMessageW(notify,MessageSessionCleanup,0,0);
     });
     SetTimer(window_, SessionCleanupTimerId, 40, nullptr);
     RefreshConnectionActions(); RefreshConnectionList();
-    if (&session == activeSession_) SetConnectedUi(false);
+    if (!failure.empty()) {
+        session.lastStatus = failure;
+        session.lastStatusIsError = true;
+        session.unreadStatus = &session != activeSession_;
+        GetLocalTime(&session.statusTime);
+    }
+    if (&session == activeSession_) {
+        SetConnectedUi(false);
+        if (!failure.empty()) AppendStatus(failure, true);
+    }
 }
 
 bool MainWindow::ConfirmActiveTransfers(const wchar_t* actionLabel, bool activeSessionOnly) const {
@@ -5692,8 +5815,7 @@ void MainWindow::Disconnect() {
     if (!activeSession_ || activeSession_->disconnecting) return;
     if (pendingReconnectId_ == activeSession_->id && pendingSession_) {
         if (!cancelledConnectionPending_) {
-            connectionCancel_=true; cancelledConnectionPending_=true;
-            pendingSession_->connection->CancelStart(); FinishPendingConnection();
+            CancelPendingConnection();
         }
         RefreshConnectionActions(); return;
     }
@@ -5739,10 +5861,15 @@ void MainWindow::PollSessionCleanup() {
     for (const auto& session : sessions_) {
         if (!session->disconnecting) continue;
         if (!session->cleanupDone || !session->cleanupDone->load()) { pending = true; continue; }
+        session->serialCleanup.reset();
         session->disconnecting=false; session->disconnected=true; session->cleanupDone.reset();
         if (session->closeAfterStop) close.push_back(session->id);
         if (session.get()==activeSession_) {
-            const auto& outcome = session->disconnectCommandOutcome;
+            auto outcome = session->disconnectCommandOutcome;
+            if (!session->disconnectFailure.empty()) {
+                if (!outcome.empty()) outcome += L"\n";
+                outcome += session->disconnectFailure;
+            }
             AppendStatus(outcome.empty() ? L"已断开，连接资源已释放；可重连或关闭卡片" :
                          outcome + L"\n已断开，连接资源已释放；可重连或关闭卡片", !outcome.empty());
         }
@@ -5822,7 +5949,7 @@ void MainWindow::DisconnectAll() {
     const std::wstring commandOutcome = macroSession ? statusText_ : L"";
     if (auto* owner = FindSession(macroSession)) owner->disconnectCommandOutcome = commandOutcome;
     connectionCancel_=true;
-    if(pendingSession_) {cancelledConnectionPending_=true;pendingSession_->connection->CancelStart();FinishPendingConnection();}
+    if (pendingSession_) CancelPendingConnection();
     for(const auto& session:sessions_) BeginDisconnect(*session);
     OperationAuditLogger::Instance().Record("MANUAL", "session.disconnect_all", "all",
                                             "count=" + std::to_string(sessions_.size()));
@@ -5838,10 +5965,21 @@ void MainWindow::DisconnectAll() {
                  commandOutcome + L"\n正在断开全部连接，卡片将保留；完成后可点击全部关闭", !commandOutcome.empty());
 }
 
+void MainWindow::CancelPendingConnection() {
+    if (!pendingSession_ || cancelledConnectionPending_) return;
+    connectionCancel_ = true;
+    cancelledConnectionPending_ = true;
+    pendingSession_->connection->CancelStart();
+    sessionService_.Unregister("session-" + std::to_string(pendingSession_->id));
+    apiServer_.EnqueueSessions(sessionService_.Ids());
+    AppendStatus(L"已请求取消连接，等待驱动或连接线程释放资源。", false);
+    FinishPendingConnection();
+}
+
 void MainWindow::FinishPendingConnection() {
     if (!cancelledConnectionPending_ && !connectionResultReady_) return;
     if (connectionThread_.joinable() &&
-        WaitForSingleObject(reinterpret_cast<HANDLE>(connectionThread_.native_handle()), 0) == WAIT_TIMEOUT) {
+        WaitForSingleObject(reinterpret_cast<HANDLE>(connectionThread_.native_handle()), 0) != WAIT_OBJECT_0) {
         SetTimer(window_, PendingConnectionTimerId, 10, nullptr);
         return;
     }
@@ -5871,6 +6009,7 @@ void MainWindow::FinishPendingConnection() {
     pendingSession_.reset(); pendingReconnectId_=0;
     pendingConnectionData_.clear(); pendingConnectionBytes_=0;
     cancelledConnectionPending_ = false;
+    AppendStatus(L"连接已取消。", false);
     RefreshConnectionActions(); RefreshConnectionList();
 }
 
@@ -6826,6 +6965,8 @@ void MainWindow::ShowPowerPage() {
 
 void MainWindow::SwitchSession(size_t index, SessionFocus focus) {
     if (index >= sessions_.size()) return;
+    if (activeSession_ != sessions_[index].get())
+        terminalViewport_.InvalidateRenderFrames();
     const bool sameVisibleSession = activeSession_ == sessions_[index].get() && !aiVisible_ && !powerVisible_;
     if (focus != SessionFocus::AiPreview && focus != SessionFocus::PowerPreview) {
         KillTimer(window_, SideAnimationTimerId);
@@ -6858,10 +6999,7 @@ void MainWindow::SwitchSession(size_t index, SessionFocus focus) {
     pendingPort_ = activeSession_->port;
     sftp_.Select(*activeSession_);
     ClearTerminalSelection();
-    if (terminalSearchBar_.Visible()) RefreshTerminalSearch(false);
-    else terminalViewport_.ClearSearchHighlights();
     SyncTerminalVisibility();
-    UpdateTerminalDimensions();
     InvalidateRect(terminal_, nullptr, TRUE);
     const auto listTop = SendMessageW(connectionList_, LB_GETTOPINDEX, 0, 0);
     SendMessageW(connectionList_, LB_SETCURSEL, index, 0);
@@ -6877,6 +7015,8 @@ void MainWindow::SwitchSession(size_t index, SessionFocus focus) {
     }
     RefreshConnectionList();
     RECT client{}; GetClientRect(window_, &client); LayoutControls(client.right, client.bottom);
+    if (terminalSearchBar_.Visible()) RefreshTerminalSearch(false);
+    else terminalViewport_.ClearSearchHighlights();
     InvalidateRect(window_, nullptr, FALSE);
     for (HWND button : toolbarButtons_) InvalidateRect(button, nullptr, FALSE);
     if (focus == SessionFocus::Terminal) SetFocus(terminal_);
@@ -7346,11 +7486,9 @@ void MainWindow::AppendData(std::uint64_t sessionId, Bytes data, UINT codePage, 
     const std::wstring timestamp = timestampEnabled_ ? CurrentTerminalTimestamp() : std::wstring();
     if (!terminalParser_.Enqueue(session->terminalParser, std::move(data),
                                  codePage ? codePage : session->codePage, timestamp, arrival)) {
-        if (session->connection) {
-            auto transport = session->connection;
-            connectionCleanup_.Retire([transport] { transport->Stop(); });
-        }
-        PostStatus(sessionId, L"终端解析队列超过有界容量，已停止连接；存在明确数据缺口。", true);
+        const std::wstring failure = L"终端解析队列超过有界容量；存在数据缺口，正在断开连接。";
+        PostStatus(sessionId, failure, true);
+        BeginDisconnect(*session, failure);
     }
 }
 
@@ -7360,10 +7498,10 @@ void MainWindow::CompleteTerminalParse(std::unique_ptr<TerminalParseScheduler::U
     performanceMetrics_.Record(PerformanceMetrics::Timing::Parse, update->parseUsec);
     if (update->sessionId == kAiExecSessionId) {
         if (!aiExecParser_ || update->context != aiExecParser_ || !update->snapshot) return;
-        if (update->sequence >= aiExecMinimumSequence_ &&
-            update->sequence > aiExecSnapshotSequence_) {
+        if (update->snapshotSequence >= aiExecMinimumSequence_ &&
+            update->snapshotSequence > aiExecSnapshotSequence_) {
             aiExecTerminalState_.terminal = std::move(*update->snapshot);
-            aiExecSnapshotSequence_ = update->sequence;
+            aiExecSnapshotSequence_ = update->snapshotSequence;
         }
         if (ShowingAiExecTerminal() && terminal_) {
             const ULONGLONG now = GetTickCount64();
@@ -7379,10 +7517,10 @@ void MainWindow::CompleteTerminalParse(std::unique_ptr<TerminalParseScheduler::U
     }
     SessionState* session = FindSession(update->sessionId);
     if (!session || session->terminalParser != update->context) return;
-    if (update->snapshot && update->sequence >= session->terminalMinimumSequence &&
-        update->sequence > session->terminalSnapshotSequence) {
+    if (!session->pendingScreenClears && update->snapshot && update->snapshotSequence >= session->terminalMinimumSequence &&
+        update->snapshotSequence > session->terminalSnapshotSequence) {
         session->terminal = std::move(*update->snapshot);
-        session->terminalSnapshotSequence = update->sequence;
+        session->terminalSnapshotSequence = update->snapshotSequence;
     }
     if (measurePaint_ && update->arrival) {
         session->paintProbeText += update->decoded;
@@ -7540,7 +7678,7 @@ void MainWindow::AppendStatus(const std::wstring& text, bool isError) {
 }
 
 void MainWindow::StartLogExport(const std::wstring &source, const std::wstring &destination,
-                                std::uint64_t total, LogExportTask task) {
+                                std::uint64_t total, LogExportTask task, LogExportOrigin origin) {
     PollLogExport();
     if (logExportJob_) {
         if (!statusIsError_ && macro_.RunningIndex() < 0)
@@ -7550,6 +7688,7 @@ void MainWindow::StartLogExport(const std::wstring &source, const std::wstring &
     auto job = std::make_shared<LogExportJob>();
     job->source = source;
     job->destination = destination;
+    job->origin = origin;
     job->total.store(total);
     logExportJob_ = job;
     if (measurePaint_) {
@@ -7591,6 +7730,7 @@ void MainWindow::StartLogExport(const std::wstring &source, const std::wstring &
 }
 
 void MainWindow::PollLogExport() {
+    if (closing_) return;
     auto job = logExportJob_;
     if (!job) return;
     std::wstring notice;
@@ -7598,6 +7738,7 @@ void MainWindow::PollLogExport() {
     if (job->done.load(std::memory_order_acquire)) {
         if (logExportThread_.joinable()) logExportThread_.join();
         failed = !job->success && !job->cancel.load();
+        if (job->SavedManualSessionLog()) RememberManualLogSave(job->destination);
         notice = job->success ? L"日志已保存：" + job->destination + L" · " + job->source :
             job->error + L" · " + job->source;
         logExportJob_.reset();
@@ -7701,25 +7842,35 @@ void MainWindow::SaveCurrentLog(HWND owner) {
     const auto sessionId = activeSession_ ? activeSession_->id : 0;
     const auto originalPath = hasLogger ? logger_->Path() : std::wstring();
     wchar_t path[MAX_PATH] = L"SerialCtl-会话日志.log";
-    if (hasLogger) {
-        const size_t slash = logger_->Path().find_last_of(L"\\/");
-        const std::wstring fileName = slash == std::wstring::npos ? logger_->Path() : logger_->Path().substr(slash + 1);
-        if (!fileName.empty() && fileName.size() < std::size(path)) wcscpy_s(path, fileName.c_str());
+    const auto name = LocalFileNameOf(originalPath);
+    if (!name.empty() && name.size() < std::size(path)) wcscpy_s(path, name.c_str());
+    const auto folder = std::filesystem::path(lastManualLogPath_).parent_path().wstring();
+    std::wstring destination;
+    const bool rememberedFolderAvailable = IsExistingDirectory(folder);
+#ifdef SERIALCTL_AI_TESTING
+    if (logSavePickerForTest_) {
+        destination = logSavePickerForTest_(owner ? owner : window_,
+            rememberedFolderAvailable ? folder : std::wstring(), path);
+    } else
+#endif
+    if (!rememberedFolderAvailable || !ShowLogSaveInFolder(owner ? owner : window_, folder, path, destination)) {
+        OPENFILENAMEW dialog{};
+        dialog.lStructSize = sizeof(dialog);
+        dialog.hwndOwner = owner ? owner : window_;
+        dialog.lpstrFilter = L"日志文件 (*.log)\0*.log\0文本文件 (*.txt)\0*.txt\0所有文件 (*.*)\0*.*\0";
+        dialog.lpstrFile = path;
+        dialog.nMaxFile = static_cast<DWORD>(std::size(path));
+        dialog.lpstrInitialDir = rememberedFolderAvailable ? folder.c_str() : nullptr;
+        dialog.lpstrDefExt = L"log";
+        dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        if (!GetSaveFileNameW(&dialog)) return;
+        destination = path;
     }
-    OPENFILENAMEW dialog{};
-    dialog.lStructSize = sizeof(dialog);
-    dialog.hwndOwner = owner ? owner : window_;
-    dialog.lpstrFilter = L"日志文件 (*.log)\0*.log\0文本文件 (*.txt)\0*.txt\0所有文件 (*.*)\0*.*\0";
-    dialog.lpstrFile = path;
-    dialog.nMaxFile = static_cast<DWORD>(std::size(path));
-    dialog.lpstrDefExt = L"log";
-    dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
-    if (!GetSaveFileNameW(&dialog)) return;
+    if (destination.empty()) return;
     if (!activeSession_ || activeSession_->id != sessionId || (hasLogger && (!logger_ || logger_->Path() != originalPath))) {
         AppendStatus(L"原会话已切换或关闭，日志未保存；请重新选择会话", true);
         return;
     }
-    const std::wstring destination = path;
     if (!hasLogger) {
         const std::string utf8 = WideToMultiByte(activeSession_->terminal.ScreenText(100000), CP_UTF8);
         HANDLE file = CreateFileW(destination.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -7734,6 +7885,7 @@ void MainWindow::SaveCurrentLog(HWND owner) {
         if (!ok) {
             AppendStatus(L"保存终端日志失败：" + error, true);
         } else {
+            RememberManualLogSave(destination);
             logExportNotice_ = L"已保存当前终端屏幕日志";
             if (!statusIsError_ && macro_.RunningIndex() < 0)
                 AppendStatus(logExportNotice_, false);
@@ -7746,7 +7898,47 @@ void MainWindow::SaveCurrentLog(HWND owner) {
         [logger, point, destination](std::wstring& error, const std::atomic<bool>* cancel,
                                      const SessionLogger::ExportProgress& progress) {
             return logger->SaveCopy(destination, point, error, cancel, progress);
-        });
+        }, LogExportOrigin::ManualSessionSave);
+}
+
+void MainWindow::RememberManualLogSave(const std::wstring& path) {
+    lastManualLogPath_ = path;
+    SaveUiState();
+}
+
+void MainWindow::OpenLastManualLog(HWND owner) {
+    const auto path = lastManualLogPath_;
+    if (path.empty()) return;
+    const auto folder = std::filesystem::path(path).parent_path().wstring();
+    auto notify = [&](const wchar_t* text) { MessageBoxW(owner ? owner : window_, text,
+        L"打开上次保存位置", MB_OK | MB_ICONINFORMATION); };
+    if (!IsExistingDirectory(folder)) {
+        notify(L"上次保存的目录不可用。请使用“保存日志…”重新选择位置。");
+        return;
+    }
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    const bool fileExists = attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+    ShellApartment apartment;
+    if (fileExists) {
+        PIDLIST_ABSOLUTE raw = nullptr;
+        if (SUCCEEDED(apartment.result) &&
+            SUCCEEDED(SHParseDisplayName(path.c_str(), nullptr, &raw, 0, nullptr))) {
+            const auto opened = SHOpenFolderAndSelectItems(raw, 0, nullptr, 0);
+            CoTaskMemFree(raw);
+            if (SUCCEEDED(opened)) return;
+        }
+    }
+    // Open the directory itself, not its parent with the directory selected.
+    // Also cover a file disappearing between the attributes check and selection.
+    const DWORD current = GetFileAttributesW(path.c_str());
+    if (current == INVALID_FILE_ATTRIBUTES || (current & FILE_ATTRIBUTE_DIRECTORY)) {
+        if (reinterpret_cast<INT_PTR>(ShellExecuteW(owner ? owner : window_, L"explore",
+                folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32) {
+            notify(L"上次保存的日志文件已不存在，已打开原目录。");
+            return;
+        }
+    }
+    notify(L"无法打开上次保存位置。请检查该路径，或使用“保存日志…”重新选择位置。");
 }
 
 void MainWindow::SaveNetworkDiagnostics(HWND owner) {
@@ -7782,94 +7974,63 @@ void MainWindow::SaveNetworkDiagnostics(HWND owner) {
     AppendStatus(ok ? L"网络连接诊断已保存" : L"网络连接诊断写入失败：" + error, !ok);
 }
 
-void MainWindow::ShowShortcutSettings(HWND owner) {
-    struct Template { DLGTEMPLATE dialog; WORD menu = 0, cls = 0, title = 0; } data{};
-    data.dialog.style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME;
-    data.dialog.cx = 240;
-    data.dialog.cy = 180;
-    UiDialogBoxIndirectOwned(instance_, &data.dialog, owner ? owner : window_, ShortcutSettingsDialogProc,
-                             reinterpret_cast<LPARAM>(this));
+static std::wstring ShortcutLabel(unsigned chord) {
+    if (!chord) return L"未设置";
+    std::wstring text;
+    if ((chord >> 8) & shortcuts::Ctrl) text += L"Ctrl+";
+    if ((chord >> 8) & shortcuts::Shift) text += L"Shift+";
+    if ((chord >> 8) & shortcuts::Alt) text += L"Alt+";
+    const auto key = chord & 0xff;
+    if (key >= VK_F1 && key <= VK_F24) return text + L"F" + std::to_wstring(key - VK_F1 + 1);
+    if ((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9')) return text + static_cast<wchar_t>(key);
+    switch (key) {
+    case VK_RETURN: return text + L"Enter";
+    case VK_BACK: return text + L"Backspace";
+    case VK_DELETE: return text + L"Delete";
+    case VK_INSERT: return text + L"Insert";
+    default: return text + L"VK " + std::to_wstring(key);
+    }
 }
 
-INT_PTR CALLBACK MainWindow::ShortcutSettingsDialogProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam) {
-    if (message == WM_INITDIALOG)
-        SetWindowLongPtrW(dialog, DWLP_USER, lParam);
-    auto* self = reinterpret_cast<MainWindow*>(GetWindowLongPtrW(dialog, DWLP_USER));
-    if (!self) return FALSE;
-    if (message == WM_INITDIALOG) {
-        SetWindowTextW(dialog, L"快捷键设置");
-        ApplyDarkTitleBar(dialog, self->darkMode_);
-        UiResizeDialog(dialog, Ui::Dpi, 420, 238);
-        auto add = [&](const wchar_t* type, const wchar_t* text, int id, int x, int y,
-                       int width, int height, DWORD style = 0) {
-            HWND control = CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | style,
-                Ui::Scale(x), Ui::Scale(y), Ui::Scale(width), Ui::Scale(height), dialog,
-                reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), self->instance_, nullptr);
-            SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(self->uiFont_), FALSE);
-            if (_wcsicmp(type, L"BUTTON") == 0 && (style & BS_TYPEMASK) == BS_OWNERDRAW)
-                SetWindowSubclass(control, ButtonSubclassProc, 1, reinterpret_cast<DWORD_PTR>(self));
-            if (_wcsicmp(type, WC_COMBOBOXW) == 0)
-                UiStyleField(control, &self->dialogFieldStyle_);
-            return control;
-        };
-        add(L"STATIC", L"F2 · 本地串口与远程共享串口", -1, 16, 18, 388, 24);
-        HWND combo = add(WC_COMBOBOXW, L"", IdShortcutMode, 16, 48, 388, 150,
-            CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_TABSTOP);
-        for (const wchar_t* item : {L"自定义模式（发送 232start）", L"正常模式（原生 F2）"})
-            SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item));
-        SendMessageW(combo, CB_SETCURSEL, self->serialF2CustomEnabled_ ? 0 : 1, 0);
-        add(L"STATIC", L"不自动追加回车；自动 UEFI 启动打断不受影响。", -1, 16, 92, 388, 36);
-        const DWORD button = BS_OWNERDRAW | WS_TABSTOP;
-        add(L"BUTTON", L"恢复默认", IdShortcutReset, 16, 154, 120, 36, button);
-        add(L"BUTTON", L"取消", IDCANCEL, 204, 154, 96, 36, button);
-        add(L"BUTTON", L"保存", IDOK, 308, 154, 96, 36, button);
-        UiLayoutBatch layout; layout.ComboVisibleHeight(combo, Ui::Scale(28)); layout.Commit();
-        CenterOnOwner(dialog, GetWindow(dialog, GW_OWNER));
-        UiDialogViewport::Fit(dialog, Ui::Dpi);
-        UiRunAfterFirstPaint(dialog);
-        return TRUE;
-    }
-    if (message == WM_ERASEBKGND) {
-        RECT rect{}; GetClientRect(dialog, &rect);
-        FillRect(reinterpret_cast<HDC>(wParam), &rect, self->panelBrush_);
-        return TRUE;
-    }
-    if (message == WM_CTLCOLORDLG || message == WM_CTLCOLORSTATIC || message == WM_CTLCOLORBTN) {
-        const auto colors = Colors(self->darkMode_);
-        HDC dc = reinterpret_cast<HDC>(wParam);
-        SetBkMode(dc, TRANSPARENT); SetTextColor(dc, colors.text); SetBkColor(dc, colors.panel);
-        return reinterpret_cast<INT_PTR>(self->panelBrush_);
-    }
-    if (message == WM_MEASUREITEM) {
-        auto& item = *reinterpret_cast<MEASUREITEMSTRUCT*>(lParam);
-        if (item.CtlType == ODT_COMBOBOX) { item.itemHeight = Ui::Scale(28); return TRUE; }
-    }
-    if (message == WM_DRAWITEM) {
-        self->DrawOwnerItem(*reinterpret_cast<DRAWITEMSTRUCT*>(lParam)); return TRUE;
-    }
-    if (message == UiFirstPaintReady) return TRUE;
-    if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wParam) == IDCANCEL)) {
-        UiEndOwnedDialog(dialog, IDCANCEL); return TRUE;
-    }
-    if (message == WM_COMMAND) {
-        const auto id = LOWORD(wParam);
-        if (id == IdShortcutReset) {
-            SendDlgItemMessageW(dialog, IdShortcutMode, CB_SETCURSEL, 0, 0); return TRUE;
+LRESULT CALLBACK MainWindow::ShortcutRecordProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
+    auto& state = *reinterpret_cast<SettingsDialogState*>(data);
+    const auto index = GetDlgCtrlID(h) - IdShortcutRecord;
+    auto finish = [&] {
+        state.recording = -1;
+        SetWindowTextW(h, ShortcutLabel(state.bindings[index]).c_str());
+        InvalidateRect(h, nullptr, FALSE);
+    };
+    if (m == WM_NCDESTROY) RemoveWindowSubclass(h, ShortcutRecordProc, id);
+    if (state.recording == index) {
+        if (m == WM_GETDLGCODE && l) {
+            const auto& key = *reinterpret_cast<const MSG*>(l);
+            if (shortcuts::KeyDown(key.message) && key.wParam != VK_TAB) return DLGC_WANTMESSAGE;
         }
-        if (id == IDOK) {
-            const auto selected = SendDlgItemMessageW(dialog, IdShortcutMode, CB_GETCURSEL, 0, 0);
-            if (selected == 0 || selected == 1) {
-                self->serialF2CustomEnabled_ = selected == 0;
-                self->SaveUiState();
+        if (m == WM_KILLFOCUS) finish();
+        if (shortcuts::KeyDown(m)) {
+            if (!shortcuts::FirstPress(l)) return 0;
+            if (w == VK_ESCAPE) { finish(); return 0; }
+            if (w == VK_CONTROL || w == VK_SHIFT || w == VK_MENU) return 0;
+            const auto chord = shortcuts::Current(static_cast<unsigned>(w));
+            if (shortcuts::Recordable(chord) || shortcuts::Reserved(chord)) {
+                state.bindings[index] = chord;
+                SetDlgItemTextW(GetParent(h), IdShortcutNote, L"");
+                finish();
+            } else {
+                SetDlgItemTextW(GetParent(h), IdShortcutNote, L"请使用功能键或 Ctrl 组合键。");
             }
-            UiEndOwnedDialog(dialog, IDOK); return TRUE;
+            return 0;
         }
     }
-    return FALSE;
+    // Capture may have just ended on keydown; discard its translated character
+    // and the corresponding Space release instead of activating the button.
+    if (m == WM_CHAR || m == WM_SYSCHAR) return 0;
+    return DefSubclassProc(h, m, w, l);
 }
 
 void MainWindow::ShowSettings() {
     SettingsDialogState state{this, activeSession_ ? activeSession_->id : 0};
+    state.bindings = shortcutBindings_;
     struct Template {
         DLGTEMPLATE dialog;
         WORD menu = 0, cls = 0, title = 0;
@@ -7891,6 +8052,42 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
     auto* self = state->owner;
     const bool hasSession = state->sessionId && self->activeSession_ &&
         self->activeSession_->id == state->sessionId;
+    auto changePage = [&](int page) {
+        UiRedrawScope redraw(dialog);
+        UiDialogViewport::Reset(dialog);
+        state->page = page;
+        for (int i = 0; i < static_cast<int>(state->pages.size()); ++i) {
+            HWND tab = GetDlgItem(dialog, IdSettingsTabGeneral + i);
+            if (page == i) SetPropW(tab, L"SerialCtl.Settings.Selected", reinterpret_cast<HANDLE>(1));
+            else RemovePropW(tab, L"SerialCtl.Settings.Selected");
+            InvalidateRect(tab, nullptr, FALSE);
+            for (HWND control : state->pages[i]) ShowWindow(control, page == i ? SW_SHOWNA : SW_HIDE);
+        }
+        const int footer = page == 0 ? 624 : page == 1 ? 364 : 312;
+        UiResizeDialog(dialog, Ui::Dpi, 436, footer + 76);
+        UiLayoutBatch layout;
+        layout.Move(GetDlgItem(dialog, IDCANCEL), Ui::Scale(220), Ui::Scale(footer), Ui::Scale(96), Ui::Scale(36));
+        layout.Move(GetDlgItem(dialog, IDOK), Ui::Scale(324), Ui::Scale(footer), Ui::Scale(96), Ui::Scale(36));
+        layout.Move(GetDlgItem(dialog, 2561), Ui::Scale(16), Ui::Scale(footer + 40), Ui::Scale(136), Ui::Scale(20));
+        layout.Move(GetDlgItem(dialog, 2562), Ui::Scale(152), Ui::Scale(footer + 40), Ui::Scale(268), Ui::Scale(20));
+        layout.Commit();
+        CenterOnOwner(dialog, self->window_);
+        UiDialogViewport::Fit(dialog, Ui::Dpi);
+    };
+    auto refreshMcp = [&] {
+        const bool running = self->mcpEmbeddedServer_ && self->mcpEmbeddedServer_->IsRunning();
+        const auto& ip = self->mcpBindIp_;
+        const auto host = MultiByteToWide(reinterpret_cast<const uint8_t*>(ip.data()), ip.size(), CP_UTF8);
+        const auto url = L"监听地址：http://" + host + L":" + std::to_wstring(self->mcpPort_) + L"/mcp";
+        SetDlgItemTextW(dialog, IdSettingsMcpUrl, url.c_str());
+        const auto status = running ? std::wstring(L"运行中") : self->mcpStartError_.empty() ?
+            std::wstring(L"已停止") : L"启动失败：" + self->mcpStartError_;
+        SetDlgItemTextW(dialog, IdSettingsMcpStatus, status.c_str());
+        HWND action = GetDlgItem(dialog, IdSettingsMcpStart);
+        SetWindowTextW(action, running ? L"停止服务" : L"启动服务");
+        EnableWindow(action, running || IsDlgButtonChecked(dialog, IdSettingsMcpEnabled) == BST_CHECKED);
+        InvalidateRect(action, nullptr, FALSE);
+    };
     auto refresh = [&](bool pollExport = true) {
         if (pollExport) self->PollLogExport();
         const bool connected = hasSession && self->connection_ && self->connection_->IsConnected();
@@ -7905,6 +8102,7 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         const bool canSaveLog = hasSession && !self->logExportJob_ &&
             ((self->logger_ && !self->logger_->Path().empty()) || self->activeSession_->terminal.DisplayLineCount() > 0);
         enable(IdMenuSaveLog, canSaveLog);
+        enable(IdMenuOpenLastManualLog, !self->lastManualLogPath_.empty());
         enable(IdMenuCancelLogExport, self->logExportJob_ && !self->logExportJob_->cancel.load());
         const auto note = self->logExportNotice_.empty() ?
             std::wstring(L"保存/取消仅影响选项；操作立即执行。") : self->logExportNotice_;
@@ -7928,9 +8126,11 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
     if (message == WM_INITDIALOG) {
         SetWindowTextW(dialog, L"设置");
         ApplyDarkTitleBar(dialog, self->darkMode_);
-        UiResizeDialog(dialog, Ui::Dpi, 436, 868);
+        UiResizeDialog(dialog, Ui::Dpi, 436, 668);
+        int page = -1;
         auto add = [&](const wchar_t* type, const wchar_t* text, int id, int x, int y,
                        int width, int height, DWORD style = 0) {
+            if (page >= 0) y += 52;
             HWND control = CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | style,
                 Ui::Scale(x), Ui::Scale(y), Ui::Scale(width), Ui::Scale(height), dialog,
                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), self->instance_, nullptr);
@@ -7941,10 +8141,15 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
                 UiStyleCheckBox(control, &self->dialogFieldStyle_, true);
             if (_wcsicmp(type, WC_COMBOBOXW) == 0)
                 UiStyleField(control, &self->dialogFieldStyle_);
+            if (page >= 0) state->pages[page].push_back(control);
             return control;
         };
         const DWORD check = BS_AUTOCHECKBOX | WS_TABSTOP;
         const DWORD button = BS_OWNERDRAW | WS_TABSTOP;
+        add(L"BUTTON", L"普通设置", IdSettingsTabGeneral, 16, 12, 128, 28, button);
+        add(L"BUTTON", L"快捷键设置", IdSettingsTabKeys, 152, 12, 128, 28, button);
+        add(L"BUTTON", L"MCP 服务设置", IdSettingsTabMcp, 288, 12, 132, 28, button);
+        page = 0;
         add(L"STATIC", L"全局 · 本窗口的所有终端", -1, 16, 12, 404, 24);
         add(L"BUTTON", L"本地回显", IdSettingsEcho, 16, 36, 196, 28, check);
         add(L"BUTTON", L"毫秒时间戳", IdSettingsTimestamp, 224, 36, 196, 28, check);
@@ -7981,11 +8186,12 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
             hasSession && self->activeSession_->rawTrace ? BST_CHECKED : BST_UNCHECKED);
         add(L"STATIC", L"会话操作 · 点击立即执行", -1, 16, 208, 404, 24);
         add(L"BUTTON", L"保存日志…", IdMenuSaveLog, 16, 240, 196, 32, button);
-        add(L"BUTTON", L"清空终端", IdMenuClear, 224, 240, 196, 32, button);
+        add(L"BUTTON", L"打开上次保存位置", IdMenuOpenLastManualLog, 224, 240, 196, 32, button);
         add(L"BUTTON", L"复制", IdMenuCopy, 16, 280, 128, 32, button);
         add(L"BUTTON", L"粘贴", IdMenuPaste, 156, 280, 128, 32, button);
         add(L"BUTTON", L"全选", IdMenuSelectAll, 296, 280, 124, 32, button);
-        add(L"BUTTON", L"发送选中内容到 AI", IdSendSelectionToAi, 16, 320, 404, 32, button);
+        add(L"BUTTON", L"发送选中内容到 AI", IdSendSelectionToAi, 16, 320, 196, 32, button);
+        add(L"BUTTON", L"清空终端", IdMenuClear, 224, 320, 196, 32, button);
         add(L"STATIC", L"本程序实例 · 诊断与日志导出", -1, 16, 364, 404, 24);
         add(L"BUTTON", L"保存网络连接诊断…", IdMenuNetworkDiagnostics, 16, 392, 196, 32, button);
         add(L"BUTTON", L"取消日志导出", IdMenuCancelLogExport, 224, 392, 196, 32, button);
@@ -8001,33 +8207,45 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         CheckDlgButton(dialog,IdSettingsTest,PowerService::ConnectionAvailable()?BST_CHECKED:BST_UNCHECKED);
         auto testNote=add(L"STATIC",L"仅本次运行 · 验证后立即生效",IdSettingsTestNote,128,468,292,28,SS_CENTERIMAGE);
         SendMessageW(testNote,WM_SETFONT,reinterpret_cast<WPARAM>(self->smallFont_),FALSE);
-        add(L"STATIC", L"MCP 服务 · 远程 IP 直连免认证", -1, 16, 502, 404, 22);
-        add(L"BUTTON", L"启用 MCP 网络访问（退出即停止）", IdSettingsMcpEnabled, 16, 526, 404, 28, check);
-        CheckDlgButton(dialog, IdSettingsMcpEnabled, self->mcpEnabled_ ? BST_CHECKED : BST_UNCHECKED);
-
-        const std::wstring mcpUrlText = L"服务地址：http://0.0.0.0:" + std::to_wstring(self->mcpPort_) + L"/mcp" +
-            (self->mcpEmbeddedServer_ && self->mcpEmbeddedServer_->IsRunning() ? L"（运行中）" : L"（已停止）");
-        HWND urlStatic = add(L"STATIC", mcpUrlText.c_str(), IdSettingsMcpUrl, 16, 554, 404, 20);
-        SendMessageW(urlStatic, WM_SETFONT, reinterpret_cast<WPARAM>(self->smallFont_), FALSE);
-
-        HWND riskStatic = add(L"STATIC", L"开启后同一可达网络内的设备可直接通过 IP 调用 MCP 工具，电源参数修改仍被服务端硬禁止。", IdSettingsMcpRiskNote, 16, 576, 404, 34);
-        SendMessageW(riskStatic, WM_SETFONT, reinterpret_cast<WPARAM>(self->smallFont_), FALSE);
-
-        add(L"BUTTON", L"停止服务", IdSettingsMcpStop, 16, 614, 96, 30, button);
-        add(L"BUTTON", L"启动服务", IdSettingsMcpStart, 120, 614, 96, 30, button);
-
-        add(L"STATIC", L"操作审计日志（程序目录 logs\\operations）", -1, 16, 652, 404, 20);
-        add(L"BUTTON", L"退出时自动清理", IdSettingsAuditAutoDelete, 16, 676, 156, 28, check);
+        add(L"STATIC", L"操作审计日志（程序目录 logs\\operations）", -1, 16, 504, 404, 24);
+        add(L"BUTTON", L"退出时自动清理", IdSettingsAuditAutoDelete, 16, 532, 148, 28, check);
         CheckDlgButton(dialog, IdSettingsAuditAutoDelete,
                        OperationAuditLogger::Instance().AutoDeleteOnExit() ? BST_CHECKED : BST_UNCHECKED);
-        add(L"BUTTON", L"导出操作日志…", IdSettingsAuditExport, 180, 676, 116, 28, button);
-        add(L"BUTTON", L"清理记录", IdSettingsAuditClear, 304, 676, 116, 28, button);
+        add(L"BUTTON", L"导出操作日志…", IdSettingsAuditExport, 172, 532, 132, 28, button);
+        add(L"BUTTON", L"清理记录", IdSettingsAuditClear, 312, 532, 108, 28, button);
 
-        add(L"BUTTON", L"快捷键设置…", IdSettingsShortcuts, 16, 716, 404, 32, button);
-        add(L"BUTTON", L"取消", IDCANCEL, 216, 772, 96, 36, button);
-        add(L"BUTTON", L"保存", IDOK, 324, 772, 96, 36, button);
-        HWND version = add(L"STATIC", L"SerialCtl " SERIALCTL_VERSION, -1, 16, 824, 136, 20, SS_LEFT);
-        HWND credit = add(L"STATIC", L"Application design by jiojio", -1, 152, 824, 268, 20, SS_RIGHT);
+        page = 1;
+        const wchar_t* labels[] = {L"保存（终端 / 命令本）", L"清屏（终端）", L"毫秒时间戳（终端）"};
+        for (int i = 0; i < shortcuts::Count; ++i) {
+            const int y = 12 + 40 * i;
+            add(L"STATIC", labels[i], -1, 16, y, 180, 28, SS_CENTERIMAGE);
+            const auto text = ShortcutLabel(state->bindings[i]);
+            HWND record = add(L"BUTTON", text.c_str(), IdShortcutRecord + i, 200, y, 132, 28, button);
+            SetWindowSubclass(record, ShortcutRecordProc, 1, reinterpret_cast<DWORD_PTR>(state));
+            add(L"BUTTON", L"清除", IdShortcutClear + i, 340, y, 80, 28, button);
+        }
+        add(L"STATIC", L"", IdShortcutNote, 16, 132, 404, 48);
+        add(L"STATIC", L"F2 · 本地串口与远程共享串口", -1, 16, 184, 404, 24);
+        HWND f2 = add(WC_COMBOBOXW, L"", IdShortcutMode, 16, 212, 404, 112,
+            CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_TABSTOP);
+        for (const wchar_t* item : {L"自定义模式（发送 232start）", L"正常模式（原生 F2）"})
+            SendMessageW(f2, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item));
+        SendMessageW(f2, CB_SETCURSEL, self->serialF2CustomEnabled_ ? 0 : 1, 0);
+        add(L"BUTTON", L"恢复默认", IdShortcutReset, 16, 256, 120, 32, button);
+
+        page = 2;
+        add(L"BUTTON", L"启用 MCP 网络访问（退出即停止）", IdSettingsMcpEnabled, 16, 12, 404, 28, check);
+        CheckDlgButton(dialog, IdSettingsMcpEnabled, self->mcpEnabled_ ? BST_CHECKED : BST_UNCHECKED);
+        add(L"STATIC", L"", IdSettingsMcpUrl, 16, 52, 404, 24, SS_ENDELLIPSIS);
+        add(L"STATIC", L"非回环访问需要授权；远程工作区与电源操作仍受服务端限制。",
+            IdSettingsMcpRiskNote, 16, 84, 404, 48);
+        add(L"STATIC", L"", IdSettingsMcpStatus, 16, 140, 404, 56);
+        add(L"BUTTON", L"启动服务", IdSettingsMcpStart, 16, 204, 120, 32, button);
+        page = -1;
+        add(L"BUTTON", L"取消", IDCANCEL, 220, 624, 96, 36, button);
+        add(L"BUTTON", L"保存", IDOK, 324, 624, 96, 36, button);
+        HWND version = add(L"STATIC", L"SerialCtl " SERIALCTL_VERSION, 2561, 16, 664, 136, 20, SS_LEFT);
+        HWND credit = add(L"STATIC", L"Application design by jiojio", 2562, 152, 664, 268, 20, SS_RIGHT);
         SetPropW(version, L"SerialCtl.Secondary", reinterpret_cast<HANDLE>(1));
         SetPropW(credit, L"SerialCtl.Secondary", reinterpret_cast<HANDLE>(1));
         SendMessageW(version, WM_SETFONT, reinterpret_cast<WPARAM>(self->smallFont_), FALSE);
@@ -8035,10 +8253,11 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         UiLayoutBatch layout;
         layout.ComboVisibleHeight(encoding, Ui::Scale(28));
         layout.ComboVisibleHeight(ending, Ui::Scale(28));
+        layout.ComboVisibleHeight(f2, Ui::Scale(28));
         layout.Commit();
         refresh(false);
-        CenterOnOwner(dialog, self->window_);
-        UiDialogViewport::Fit(dialog, Ui::Dpi);
+        changePage(0);
+        refreshMcp();
         UiRunAfterFirstPaint(dialog);
         return TRUE;
     }
@@ -8055,7 +8274,7 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         RECT client{};
         GetClientRect(dialog, &client);
         FillRect(reinterpret_cast<HDC>(wParam), &client, self->panelBrush_);
-        UiSeparator(reinterpret_cast<HDC>(wParam), Ui::Scale(16), client.right - Ui::Scale(16), client.bottom - Ui::Scale(44),
+        UiSeparator(reinterpret_cast<HDC>(wParam), Ui::Scale(16), client.right - Ui::Scale(16), client.bottom - Ui::Scale(40),
                     Colors(self->darkMode_).border);
         return TRUE;
     }
@@ -8096,8 +8315,28 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
     }
     if (message == WM_COMMAND) {
         const UINT id = LOWORD(wParam);
-        if (id == IdSettingsShortcuts) {
-            self->ShowShortcutSettings(dialog);
+        if (id >= IdSettingsTabGeneral && id <= IdSettingsTabMcp) {
+            changePage(id - IdSettingsTabGeneral);
+            if (id == IdSettingsTabMcp) refreshMcp();
+            return TRUE;
+        }
+        if (id >= IdShortcutRecord && id < IdShortcutRecord + shortcuts::Count) {
+            state->recording = id - IdShortcutRecord;
+            SetFocus(GetDlgItem(dialog, id));
+            SetDlgItemTextW(dialog, id, L"请按键…");
+            InvalidateRect(GetDlgItem(dialog, id), nullptr, FALSE);
+            return TRUE;
+        }
+        if (id == IdShortcutReset || (id >= IdShortcutClear && id < IdShortcutClear + shortcuts::Count)) {
+            if (id == IdShortcutReset) {
+                state->bindings = shortcuts::Defaults;
+                SendDlgItemMessageW(dialog, IdShortcutMode, CB_SETCURSEL, 0, 0);
+            } else state->bindings[id - IdShortcutClear] = 0;
+            for (int i = 0; i < shortcuts::Count; ++i) {
+                SetDlgItemTextW(dialog, IdShortcutRecord + i, ShortcutLabel(state->bindings[i]).c_str());
+                InvalidateRect(GetDlgItem(dialog, IdShortcutRecord + i), nullptr, FALSE);
+            }
+            SetDlgItemTextW(dialog, IdShortcutNote, L"");
             return TRUE;
         }
         if(id==IdSettingsTest) {
@@ -8119,14 +8358,19 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
             self->powerPane_.RefreshAvailability();
             return TRUE;
         }
-        if (id == IdSettingsMcpStop) {
-            self->StopEmbeddedMcpServer();
-            SetDlgItemTextW(dialog, IdSettingsMcpUrl, (L"服务地址：http://0.0.0.0:" + std::to_wstring(self->mcpPort_) + L"/mcp（已停止）").c_str());
+        if (id == IdSettingsMcpEnabled) {
+            refreshMcp();
             return TRUE;
         }
         if (id == IdSettingsMcpStart) {
-            self->StartEmbeddedMcpServer();
-            SetDlgItemTextW(dialog, IdSettingsMcpUrl, (L"服务地址：http://0.0.0.0:" + std::to_wstring(self->mcpPort_) + L"/mcp（运行中）").c_str());
+            state->mcpActionUsed = true;
+            if (self->mcpEmbeddedServer_ && self->mcpEmbeddedServer_->IsRunning()) {
+                self->StopEmbeddedMcpServer();
+                self->mcpStartError_.clear();
+            } else if (IsDlgButtonChecked(dialog, IdSettingsMcpEnabled) == BST_CHECKED) {
+                self->StartEmbeddedMcpServer();
+            }
+            refreshMcp();
             return TRUE;
         }
         if (id == IdSettingsAuditExport) {
@@ -8157,6 +8401,22 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
             return TRUE;
         }
         if (id == IDOK) {
+            for (size_t i = 0; i < shortcuts::Count; ++i) {
+                const auto chord = state->bindings[i];
+                if (!chord) continue;
+                const wchar_t* occupied = shortcuts::Reserved(chord);
+                for (size_t j = 0; !occupied && j < i; ++j)
+                    if (state->bindings[j] == chord) occupied = shortcuts::Names[j];
+                if (!occupied) continue;
+                changePage(1);
+                const auto error = std::wstring(shortcuts::Names[i]) + L"：" + ShortcutLabel(chord) +
+                    L" 已被“" + occupied + L"”占用。";
+                SetDlgItemTextW(dialog, IdShortcutNote, error.c_str());
+                SetFocus(GetDlgItem(dialog, IdShortcutRecord + static_cast<int>(i)));
+                return TRUE;
+            }
+            self->shortcutBindings_ = state->bindings;
+            self->serialF2CustomEnabled_ = SendDlgItemMessageW(dialog, IdShortcutMode, CB_GETCURSEL, 0, 0) == 0;
             const bool echo = IsDlgButtonChecked(dialog, IdSettingsEcho) == BST_CHECKED;
             const bool timestamps = IsDlgButtonChecked(dialog, IdSettingsTimestamp) == BST_CHECKED;
             const bool autoDeleteAudit = IsDlgButtonChecked(dialog, IdSettingsAuditAutoDelete) == BST_CHECKED;
@@ -8164,7 +8424,13 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
             if (self->localEchoEnabled_ != echo) self->ExecuteTerminalAction(IdMenuLocalEcho);
             if (self->timestampEnabled_ != timestamps) self->ExecuteTerminalAction(IdMenuTimestamp);
             const bool mcpEn = IsDlgButtonChecked(dialog, IdSettingsMcpEnabled) == BST_CHECKED;
-            self->ApplyMcpSettings(mcpEn, self->mcpPort_);
+            if (self->mcpEnabled_ != mcpEn) {
+                self->mcpEnabled_ = mcpEn;
+                if (!mcpEn) {
+                    self->StopEmbeddedMcpServer();
+                    self->mcpStartError_.clear();
+                } else if (!state->mcpActionUsed) self->StartEmbeddedMcpServer();
+            }
             if (hasSession) {
                 self->activeSession_->rawTrace = IsDlgButtonChecked(dialog, IdSettingsRawTrace) == BST_CHECKED;
                 const auto encoding = SendDlgItemMessageW(dialog, IdSettingsEncoding, CB_GETCURSEL, 0, 0);
@@ -8178,6 +8444,7 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
                         self->ExecuteTerminalAction(IdMenuEndingCr + static_cast<UINT>(ending));
                 }
             }
+            self->SaveUiState();
             self->AppendStatus(state->sessionId && !hasSession ?
                 L"全局设置已保存；原会话已切换，请重新打开设置修改会话选项" : L"终端设置已保存", false);
             UiEndOwnedDialog(dialog, IDOK);
@@ -8194,7 +8461,7 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
             return TRUE;
         }
         if (id == IdMenuNetworkDiagnostics || id == IdMenuCancelLogExport ||
-            id == IdMenuSaveLog || id == IdMenuClear ||
+            id == IdMenuSaveLog || id == IdMenuOpenLastManualLog || id == IdMenuClear ||
             id == IdMenuCopy || id == IdMenuPaste || id == IdMenuSelectAll) {
             refresh();
             if (IsWindowEnabled(GetDlgItem(dialog, id))) self->ExecuteTerminalAction(id, dialog);
@@ -8259,6 +8526,9 @@ void MainWindow::ExecuteTerminalAction(UINT command, HWND owner) {
     case IdMenuSaveLog:
         SaveCurrentLog(owner);
         break;
+    case IdMenuOpenLastManualLog:
+        OpenLastManualLog(owner);
+        break;
     case IdMenuContinuousLog:
         ToggleContinuousLogSave(owner);
         break;
@@ -8297,6 +8567,32 @@ void MainWindow::ExecuteTerminalAction(UINT command, HWND owner) {
     }
 }
 
+void MainWindow::QueueTerminalScreenClear() {
+    if (!activeSession_) return;
+    auto& session = *activeSession_;
+    ReceivedItem marker;
+    marker.sessionId = session.id;
+    marker.clearScreen = true;
+    bool notify = false;
+    if (!receiveDispatcher_.Enqueue(std::move(marker), notify)) {
+        AppendStatus(L"接收队列已满，未清屏；请重试。", true);
+        if (notify) PostReceiveNotification();
+        return;
+    }
+    ++session.pendingScreenClears;
+    // A missing parser must start with the real pre-clear history, not the
+    // optimistic cleared UI copy. The receive marker will clear it in order.
+    if (!session.terminalParser) session.terminalParser = CreateTerminalParser(session);
+    session.terminal.ClearCurrentScreen();
+    session.terminalScrollOffset = 0;
+    session.terminalHasNewOutput = false;
+    ClearTerminalSelection();
+    if (terminalSearchBar_.Visible()) RefreshTerminalSearch(false);
+    else terminalViewport_.ClearSearchHighlights();
+    InvalidateRect(terminal_, nullptr, FALSE);
+    if (notify) PostReceiveNotification();
+}
+
 void MainWindow::PasteToTerminal() {
     if (macro_.RunningIndex() >= 0 || !activeSession_ || !connection_ || !connection_->IsConnected()) return;
     if (!OpenClipboard(terminal_)) {
@@ -8330,8 +8626,11 @@ void MainWindow::PasteToTerminal() {
             L"内存不足，无法粘贴；未发送，原草稿保留", true);
         return;
     }
-    if (pasted.empty()) return;
+    PasteTerminalText(pasted);
+}
 
+void MainWindow::PasteTerminalText(const std::wstring& pasted) {
+    if (pasted.empty()) return;
     if (selectedMode_ == 4) {
         auto &editor = activeSession_->cmdEditor;
         CmdLineEditor::PastePlan plan;
@@ -8504,7 +8803,7 @@ void MainWindow::ScrollTerminalToMatch(const TerminalSearchMatch& match) {
     geom.padding = Ui::TerminalPadding;
     geom.textLeft = Ui::TerminalPadding + (showTimestamps ? Ui::TerminalTimestampWidth : 0);
     geom.textRight = std::max(geom.textLeft + std::max(1, metrics.cellWidth),
-        static_cast<int>(client.right) - Ui::OverlayScrollLaneWidth);
+        TerminalTextRight(client, Ui::OverlayScrollLaneWidth));
     geom.cellWidth = std::max(1, metrics.cellWidth);
     geom.lineHeight = std::max(1, metrics.lineHeight);
     geom.rows = std::max(1, metrics.rows);
@@ -9056,7 +9355,7 @@ void MainWindow::SyncTerminalVisibility() {
         if (!wasVis && isVis) {
             TerminalModel latest(80, 24);
             std::uint64_t seq = 0;
-            if (TerminalParseScheduler::CopySnapshot(s->terminalParser, latest, seq) &&
+            if (!s->pendingScreenClears && TerminalParseScheduler::CopySnapshot(s->terminalParser, latest, seq) &&
                 seq >= s->terminalMinimumSequence && seq > s->terminalSnapshotSequence) {
                 s->terminal = std::move(latest);
                 s->terminalSnapshotSequence = seq;
@@ -9139,6 +9438,19 @@ std::wstring MainWindow::BootProfileKey(const SessionState& session) const {
     return key;
 }
 
+std::wstring MainWindow::ReadManualLogPath(const std::wstring& settings) {
+    wchar_t buffer[32768]{};
+    const DWORD size = GetPrivateProfileStringW(L"Logs", L"LastManualSavePath", L"", buffer,
+        static_cast<DWORD>(std::size(buffer)), settings.c_str());
+    if (!size || size >= std::size(buffer) - 1) return {};
+    const auto entry = Json::parse(WideToMultiByte(buffer, CP_UTF8), nullptr, false);
+    if (!entry.is_array() || entry.size() != 1 || !entry[0].is_string()) return {};
+    const auto& value = entry[0].get_ref<const std::string&>();
+    if (value.find('\0') != std::string::npos) return {};
+    const auto path = MultiByteToWide(reinterpret_cast<const std::uint8_t*>(value.data()), value.size(), CP_UTF8);
+    return std::filesystem::path(path).is_absolute() && !LocalFileNameOf(path).empty() ? path : std::wstring{};
+}
+
 void MainWindow::LoadUiState() {
     std::wstring directory = DirectoryOf(DefaultCommandsPath());
     if (directory.empty()) {
@@ -9148,7 +9460,11 @@ void MainWindow::LoadUiState() {
     }
     uiSettingsPath_ = JoinLocalPath(directory, L"settings.ini");
     const std::wstring &path = uiSettingsPath_;
+    lastManualLogPath_ = ReadManualLogPath(path);
     serialF2CustomEnabled_ = GetPrivateProfileIntW(L"Shortcuts", L"SerialF2Custom", 1, path.c_str()) != 0;
+    shortcutBindings_ = shortcuts::Read(path.c_str());
+    localEchoEnabled_ = GetPrivateProfileIntW(L"Terminal", L"LocalEcho", localEchoEnabled_, path.c_str()) != 0;
+    timestampEnabled_ = GetPrivateProfileIntW(L"Terminal", L"Timestamp", timestampEnabled_, path.c_str()) != 0;
     petSettings_.character = static_cast<pet::Character>(GetPrivateProfileIntW(L"Pet", L"Character", 0, path.c_str()));
     petSettings_.enabled = GetPrivateProfileIntW(L"Pet", L"Enabled", 1, path.c_str()) != 0;
     petSettings_.follow = GetPrivateProfileIntW(L"Pet", L"Follow", 1, path.c_str()) != 0;
@@ -9228,6 +9544,7 @@ void MainWindow::SaveUiState() {
     }
     UiSettingsWriter::Snapshot snapshot;
     snapshot.path = uiSettingsPath_;
+    if (!lastManualLogPath_.empty()) snapshot.entries.push_back(ManualLogPathEntry(lastManualLogPath_));
     auto add = [&](const wchar_t *section, const wchar_t *key, int value) {
         snapshot.entries.push_back({section, key, std::to_wstring(value)});
     };
@@ -9256,6 +9573,10 @@ void MainWindow::SaveUiState() {
     add(L"Commands", L"DoubleClickRun", notebook_.DoubleClick());
     add(L"Commands", L"IntervalMs", notebook_.Interval());
     add(L"Shortcuts", L"SerialF2Custom", serialF2CustomEnabled_ ? 1 : 0);
+    for (size_t i = 0; i < shortcuts::Count; ++i)
+        add(L"Shortcuts", shortcuts::IniKeys[i], shortcutBindings_[i]);
+    add(L"Terminal", L"LocalEcho", localEchoEnabled_);
+    add(L"Terminal", L"Timestamp", timestampEnabled_);
     add(L"Mcp", L"Enabled", mcpEnabled_ ? 1 : 0);
     add(L"Mcp", L"Port", mcpPort_);
     add(L"Audit", L"AutoDeleteOnExit", OperationAuditLogger::Instance().AutoDeleteOnExit() ? 1 : 0);
@@ -10550,8 +10871,9 @@ void MainWindow::RefreshCommandList() { UpdateCommandActions(); }
 void MainWindow::UpdateCommandActions() {
     if (!commandList_) return;
     const auto transfer=xfer_.State();
-    notebook_.State(activeSession_ && !activeSession_->disconnecting && !activeSession_->disconnected && connection_ && connection_->IsConnected()&&!(transfer.busy&&activeSession_&&transfer.session==activeSession_->id),macro_.Running(),macro_.Accepted(),macro_.Total(),
-        activeSession_ ? L"发送至 " + activeSession_->name : L"");
+    notebook_.State(activeSession_ && !activeSession_->disconnecting && !activeSession_->disconnected &&
+        connection_ && connection_->IsConnected() && !(transfer.busy && transfer.session == activeSession_->id),
+        macro_.Running());
 }
 
 void MainWindow::UpdateCommandDrag(POINT point, bool edgeScroll) {
@@ -11217,6 +11539,7 @@ std::unique_ptr<mcp::McpDispatcher> MainWindow::CreateMcpDispatcher(
 }
 
 void MainWindow::StartEmbeddedMcpServer() {
+    mcpStartError_.clear();
     if (mcpEmbeddedServer_ && mcpEmbeddedServer_->IsRunning()) return;
     if (!mcpDispatcher_) mcpDispatcher_ = CreateMcpDispatcher(true);
 
@@ -11260,6 +11583,7 @@ void MainWindow::StartEmbeddedMcpServer() {
         },
         err)) {
         mcpEmbeddedServer_.reset();
+        mcpStartError_ = err;
         AppendStatus(L"MCP HTTP 监听失败：" + err, true);
     }
 }
@@ -11744,14 +12068,6 @@ void MainWindow::RunAiRemoteFsForCard(std::uint64_t cardId, const std::string& o
 
         finish({{"error", "Unsupported remote_fs operation: " + op}});
     });
-}
-
-void MainWindow::ApplyMcpSettings(bool enabled, uint16_t port) {
-    mcpEnabled_ = enabled;
-    mcpPort_ = port ? port : 7080;
-    SaveUiState();
-    if (mcpEnabled_) StartEmbeddedMcpServer();
-    else StopEmbeddedMcpServer();
 }
 
 MainWindow::SessionState* MainWindow::ResolveTargetSession(const Json& params, std::string& err) {
@@ -12736,6 +13052,7 @@ void MainWindow::SelectAiSidebarTab(AiSidebarTab tab, bool userInitiated) {
     aiSidebarTab_ = tab;
     if (card) card->sidebarTab = tab;
     if (changed) {
+        terminalViewport_.InvalidateRenderFrames();
         terminalViewport_.ClearSelection();
         if (terminalSearchBar_.Visible()) RefreshTerminalSearch(false);
         else terminalViewport_.ClearSearchHighlights();

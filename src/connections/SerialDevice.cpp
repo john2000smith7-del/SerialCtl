@@ -17,6 +17,16 @@ bool SerialDevice::Open(const SerialSettings &settings, DataCallback onData, Sta
         error = L"串口已经打开";
         return false;
     }
+    if (!stopEvent_) { error = L"创建串口取消事件失败"; return false; }
+    auto canceled = [&](HANDLE handle = INVALID_HANDLE_VALUE) {
+        if (!stopping_) return false;
+        if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+        error = L"串口连接已取消";
+        return true;
+    };
+    // One SerialDevice per connection generation. Do not reset a stop
+    // requested before startup or while a synchronous driver call was running.
+    if (canceled()) return false;
 
     std::wstring path = settings.portName;
     if (path.rfind(L"\\\\.\\", 0) != 0) {
@@ -25,6 +35,10 @@ bool SerialDevice::Open(const SerialSettings &settings, DataCallback onData, Sta
 
     HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
                                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);
+#ifdef SERIALCTL_AI_TESTING
+    if (handle != INVALID_HANDLE_VALUE && afterOpenForTest_) afterOpenForTest_(handle);
+#endif
+    if (canceled(handle)) return false;
     if (handle == INVALID_HANDLE_VALUE) {
         const DWORD code = GetLastError();
         const auto detail = Win32ErrorMessage(code);
@@ -42,6 +56,7 @@ bool SerialDevice::Open(const SerialSettings &settings, DataCallback onData, Sta
         CloseHandle(handle);
         return false;
     }
+    if (canceled(handle)) return false;
 
     dcb.BaudRate = settings.baudRate;
     dcb.ByteSize = settings.dataBits;
@@ -63,6 +78,7 @@ bool SerialDevice::Open(const SerialSettings &settings, DataCallback onData, Sta
         CloseHandle(handle);
         return false;
     }
+    if (canceled(handle)) return false;
 
     COMMTIMEOUTS timeouts{};
     // Win7's documented first-byte mode: available bytes return immediately;
@@ -78,25 +94,28 @@ bool SerialDevice::Open(const SerialSettings &settings, DataCallback onData, Sta
         CloseHandle(handle);
         return false;
     }
+    if (canceled(handle)) return false;
 
     SetupComm(handle, 64 * 1024, 64 * 1024);
     // Do not discard bytes received during device setup/startup.
 
-    if (!stopEvent_) { CloseHandle(handle); error = L"创建串口取消事件失败"; return false; }
-    ResetEvent(stopEvent_);
+    if (canceled(handle)) return false;
     handle_ = handle;
     onData_ = std::move(onData);
     onStatus_ = std::move(onStatus);
-    stopping_ = false;
     connected_ = true;
     readThread_ = std::thread(&SerialDevice::ReadLoop, this);
     return true;
 }
 
-void SerialDevice::Close() {
+void SerialDevice::RequestStop() {
     stopping_ = true;
     connected_ = false;
     if (stopEvent_) SetEvent(stopEvent_);
+}
+
+void SerialDevice::Close() {
+    RequestStop();
     if (readThread_.joinable()) {
         readThread_.join();
     }
@@ -143,7 +162,7 @@ bool SerialDevice::Write(const Bytes &data, std::wstring &error,HANDLE operation
 }
 
 bool SerialDevice::IsOpen() const {
-    return connected_ && handle_ != INVALID_HANDLE_VALUE;
+    return !stopping_ && connected_ && handle_ != INVALID_HANDLE_VALUE;
 }
 
 void SerialDevice::ReadLoop() {
@@ -160,7 +179,7 @@ void SerialDevice::ReadLoop() {
             break;
         }
         DWORD total = read;
-        while (total < buffer.size()) {
+        while (!stopping_ && total < buffer.size()) {
             DWORD errors = 0;
             COMSTAT status{};
             if (!ClearCommError(handle_, &errors, &status)) {
@@ -201,7 +220,7 @@ void SerialDevice::ReadLoop() {
                 break;
             total += extra;
         }
-        if (total > 0 && onData_) {
+        if (!stopping_ && total > 0 && onData_) {
             onData_(Bytes(buffer.begin(), buffer.begin() + total));
         }
     }
