@@ -2,13 +2,13 @@
 
 SerialCtl 是面向 Windows 的原生 C++17 / Win32 串口与远程终端工具。
 
-当前源码版本：`V2.0.25`。生产程序不依赖 .NET Framework，使用 `/MT` 静态运行库，并以 Windows 7 SP1 为最低系统版本。正式便携包须通过 MSVC 与 Windows 兼容性检查后生成。
+当前源码版本：`V2.0.26`。生产程序不依赖 .NET Framework，使用 `/MT` 静态运行库，并以 Windows 7 SP1 为最低系统版本。正式便携包须通过 MSVC 与 Windows 兼容性检查后生成。
 
 开发者与 AI 接手先读 [AGENTS.md](AGENTS.md)，再读 [架构](docs/architecture/README.md)、[UI 规则](docs/architecture/UI-DESIGN-GUIDE.md)、[构建发布操作](docs/architecture/build-release.md)和[发布包文件范围](docs/architecture/RELEASE-CONTENTS.md)。Windows 7 SP1 与原签名身份下的自动更新兼容均为发布红线；原私钥不随 clone 获取。
 
 PR、main／标签保护配置、Actions权限、发布证据门槛及当前GitHub套餐／管理权限限制见 [仓库保护与开发发布流程](docs/maintenance/REPOSITORY-PROTECTION.md)。安全问题按 [SECURITY.md](SECURITY.md) 处理；配置文件存在不代表服务端保护已启用。
 
-V2.0.25 包含日志保存位置记忆、命令笔记备注/IP 保留、三页设置与可配置快捷键、终端持续输出绘制和快照顺序修复，以及串口折行和连接取消恢复调整。详见 [V2.0.25 发布说明](docs/package/RELEASE-NOTES-V2.0.25.md)。正式下载以 [GitHub Releases](https://github.com/john2000smith7-del/SerialCtl/releases) 为准；构建和旧版升级验证以对应发布工作流记录为准。
+V2.0.26 包含命令笔记真实行内/整行注释着色，以及后台检查、下载、校验后显示 `Update Restart` 的显式安装流程；忙碌时保留暂存，需用户再次点击。详见 [V2.0.26 发布说明](docs/package/RELEASE-NOTES-V2.0.26.md)。正式下载以 [GitHub Releases](https://github.com/john2000smith7-del/SerialCtl/releases) 为准；构建和旧版升级验证以对应发布工作流记录为准。
 
 ## 主要功能
 
@@ -165,7 +165,7 @@ CMake 会从 `third_party/yy-thunks/yy-thunks.1.2.1.nupkg` 临时解出所需兼
 构建流程会重新构建并测试 x64，检查 PE 架构、文件版本、子系统版本 6.01 和禁止依赖，生成固定白名单内容，压缩后重新解压并核对 SHA-256。V2.0.25 的正式交付使用以下两个配套文件：
 
 ```text
-SerialCtl-V2.0.25-Win7-x64.zip
+SerialCtl-V2.0.26-Win7-x64.zip
 update.json
 ```
 
