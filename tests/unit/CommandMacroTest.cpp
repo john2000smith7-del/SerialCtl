@@ -70,6 +70,15 @@ void CheckIpCommandFiltering() {
     const std::wstring doc = L"[[macro interval=500]]\r\n//192.0.2.10\n// note 192.0.2.10\r"
                              L"mount -t cifs //[2001:db8::10]/share /mnt // note\r\n[[/macro]]";
     const auto rows = CommandLines(doc);
+    Check(FindCommandRemark(L"  \t# title") == 3, "indented whole-line marker offset");
+    const std::wstring unicode = L"echo \U0001F680\u4e2d\t/# note";
+    Check(FindCommandRemark(unicode) == 9 && StripCommandRemark(unicode) == L"echo \U0001F680\u4e2d",
+          "remark offsets count UTF-16 code units and exclude preceding whitespace");
+    Check(FindCommandRemark(L"[[macro interval=500]]") == std::wstring_view::npos &&
+          FindCommandRemark(L"[[/macro]]") == std::wstring_view::npos,
+          "filtered macro markers are not comments");
+    const std::wstring mount = L"mount -t cifs //192.0.2.10/share /mnt // \u5907\u6ce8";
+    Check(FindCommandRemark(mount) == mount.rfind(L"//"), "only the trailing marker starts the remark");
     const std::vector<std::wstring> expected{L"//192.0.2.10", L"mount -t cifs //[2001:db8::10]/share /mnt"};
     Check(CommandLineText(doc, rows[3]) == expected[1], "double-click row filter retains IP operand");
     Check(CommandSelection(doc, rows[1].start + 2, rows[1].start + 2) ==

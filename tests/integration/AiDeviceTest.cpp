@@ -485,8 +485,21 @@ struct AiDeviceTestAccess {
             GetPrivateProfileIntW(L"Unrelated", L"Keep", 0, ini) == 7,
             "Shutdown must retain the last committed manual export and unrelated settings");
 
+        RunCommandNotebookUi(parent);
+        std::cout << "[PASS] Manual log completion gating, ANSI INI Unicode round-trip and shutdown\n";
+    }
+
+    static void RunCommandNotebookUi(HWND parent) {
+        struct ErrorMode { UINT previous; ~ErrorMode() { SetErrorMode(previous); } } mode{SetErrorMode(SEM_NOGPFAULTERRORBOX)};
+        Require(SUCCEEDED(OleInitialize(nullptr)), "Initialize OLE before creating the RichEdit fixture");
+        struct OleScope { ~OleScope() { OleUninitialize(); } } ole;
+        const auto mono = CreateFontW(-16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                      0, 0, NONANTIALIASED_QUALITY, FIXED_PITCH, L"Consolas");
+        struct FontOwner { HFONT font; ~FontOwner() { DeleteObject(font); } } fontOwner{mono};
+        Require(mono != nullptr, "Create deterministic notebook pixel-test font");
         CommandNotebook notebook;
         Require(notebook.Create(parent, 780), "Create native command notebook");
+        struct WindowOwner { HWND window; ~WindowOwner() { DestroyWindow(window); } } windowOwner{notebook.Handle()};
         const auto font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
         for (bool dark : {false, true}) {
             notebook.Style(dark, 96, font, font);
@@ -505,8 +518,111 @@ struct AiDeviceTestAccess {
                 Require(!IsWindowEnabled(run), "Run disables without a writable target");
             }
         }
-        DestroyWindow(notebook.Handle());
-        std::cout << "[PASS] Manual log completion gating, ANSI INI Unicode round-trip and shutdown; native narrow/wide notebook geometry in both palettes\n";
+        const auto editor = notebook.Editor();
+        ShowWindow(parent, SW_SHOWNOACTIVATE);
+        ShowWindow(notebook.Handle(), SW_SHOWNOACTIVATE);
+        MoveWindow(notebook.Handle(), 0, 0, 960, 320, FALSE);
+        notebook.Style(false, 96, font, mono);
+        notebook.SetText(L"\t# \u6574\u884c\r\nmount -t cifs //192.0.2.10/share /mnt // \u5907\u6ce8\tTail\r\n"
+                         L"echo \"# // /#\" \\#literal https://host/path#tag /# note\r\n"
+                         L"//[::1]/share\r\n[[/macro]]\r\n// whole line");
+        const auto before = notebook.Text();
+        const auto rows = CommandLines(before);
+        Require(rows.size() == 6 && CommandSelection(before, 0, before.size()) == std::vector<std::wstring>{
+                    L"mount -t cifs //192.0.2.10/share /mnt",
+                    L"echo \"# // /#\" \\#literal https://host/path#tag", L"//[::1]/share"},
+                "Colored native document retains exact executable text and filters legacy macro markers");
+        const auto point = [&](size_t row, size_t column) {
+            POINTL pt{};
+            const auto start = SendMessageW(editor, EM_LINEINDEX, row, 0);
+            SendMessageW(editor, EM_POSFROMCHAR, reinterpret_cast<WPARAM>(&pt), start + column);
+            return pt;
+        };
+        const auto checkInk = [&](bool dark, size_t row, size_t first, size_t last, bool remark) {
+            RECT client{};
+            GetClientRect(editor, &client);
+            const auto dc = GetDC(editor);
+            const auto buffer = CreateCompatibleDC(dc);
+            const auto bitmap = CreateCompatibleBitmap(dc, client.right, client.bottom);
+            const auto old = SelectObject(buffer, bitmap);
+            RedrawWindow(editor, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+            const bool captured = BitBlt(buffer, 0, 0, client.right, client.bottom, dc, 0, 0, SRCCOPY) != FALSE;
+            const auto start = point(row, first), end = point(row, last);
+            const auto palette = UiTheme(dark);
+            const COLORREF expected = remark ? palette.muted : palette.text;
+            const COLORREF unexpected = remark ? palette.text : palette.muted;
+            std::set<COLORREF> observed;
+            bool found = false, wrong = false;
+            for (LONG y = start.y; y < start.y + notebook.rowHeight_; ++y) {
+                for (LONG x = start.x; x < end.x; ++x) {
+                    const auto pixel = GetPixel(buffer, x, y);
+                    observed.insert(pixel);
+                    found |= pixel == expected;
+                    wrong |= pixel == unexpected;
+                }
+            }
+            SelectObject(buffer, old);
+            DeleteObject(bitmap);
+            DeleteDC(buffer);
+            ReleaseDC(editor, dc);
+            if (!found || wrong) {
+                std::cerr << "Notebook pixel span: dark=" << dark << " row=" << row << " columns=" << first << ':'
+                          << last << " rect=" << start.x << ',' << start.y << '-' << end.x
+                          << " remark=" << remark << " expected=" << std::hex << expected << " observed:";
+                for (const auto pixel : observed) std::cerr << ' ' << pixel;
+                std::cerr << std::dec << '\n';
+            }
+            Require(captured && found && !wrong, "Native notebook rendered the wrong ink for a comment or executable span");
+        };
+        for (bool dark : {false, true}) {
+            notebook.Style(dark, 96, font, mono);
+            checkInk(dark, 0, 1, 5, true);
+            checkInk(dark, 1, 12, 27, false);
+            checkInk(dark, 1, 37, 42, true);
+            checkInk(dark, 1, 43, 46, true);
+            checkInk(dark, 2, 5, 44, false);
+            checkInk(dark, 2, 46, 51, true);
+            checkInk(dark, 3, 0, 9, false);
+            checkInk(dark, 4, 0, 8, false);
+            checkInk(dark, 5, 0, 10, true);
+            ui_test::SaveUiEvidence(editor, dark ? L"command-comments-dark.png" : L"command-comments-light.png");
+        }
+        Require(!notebook.Dirty() && !SendMessageW(editor, EM_GETMODIFY, 0, 0) &&
+                    !SendMessageW(editor, EM_CANUNDO, 0, 0), "Loading and repaint must leave no undo/dirty state");
+        notebook.Selection(0, 1);
+        SendMessageW(editor, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"x "));
+        notebook.Selection(2, 3);
+        SendMessageW(editor, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"!"));
+        const auto edited = notebook.Text();
+        Require(edited.substr(0, 3) == L"x !" && notebook.Dirty() && SendMessageW(editor, EM_GETMODIFY, 0, 0),
+                "Native edit changes plain text and dirty state");
+        checkInk(true, 0, 2, 3, false);
+        Require(SendMessageW(editor, EM_UNDO, 0, 0) && notebook.Text().substr(0, 3) == L"x #" &&
+                    SendMessageW(editor, EM_CANREDO, 0, 0), "Undo restores the actual marker, with redo still available");
+        notebook.Selection(0, 2);
+        notebook.Style(false, 96, font, mono);
+        CHARRANGE selection{};
+        SendMessageW(editor, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&selection));
+        Require(selection.cpMin == 0 && selection.cpMax == 2 && notebook.Dirty() &&
+                    SendMessageW(editor, EM_CANREDO, 0, 0), "Theme change preserves selection, dirty state and redo");
+        checkInk(false, 0, 2, 3, true);
+        Require(SendMessageW(editor, EM_REDO, 0, 0) && notebook.Text() == edited, "Redo restores plain text");
+        notebook.Selection(0, 0);
+        checkInk(false, 0, 2, 3, false);
+        std::wstring manyRows;
+        for (int i = 0; i < 80; ++i) manyRows += L"echo next // note\r\n";
+        notebook.SetText(manyRows);
+        notebook.SelectLine(50);
+        SendMessageW(editor, EM_SCROLLCARET, 0, 0);
+        POINT beforeTheme{}, afterTheme{};
+        SendMessageW(editor, EM_GETSCROLLPOS, 0, reinterpret_cast<LPARAM>(&beforeTheme));
+        notebook.Style(true, 96, font, mono);
+        SendMessageW(editor, EM_GETSCROLLPOS, 0, reinterpret_cast<LPARAM>(&afterTheme));
+        Require(beforeTheme.y > 0 && beforeTheme.x == afterTheme.x && beforeTheme.y == afterTheme.y &&
+                    notebook.SelectedCommands() == std::vector<std::wstring>{L"echo next"} && !notebook.Dirty(),
+                "Theme change preserves the scrolled viewport, caret command and clean state");
+        checkInk(true, 50, 10, 16, true);
+        std::cout << "[PASS] Native notebook geometry, comment pixels in both palettes, plain text, scroll and undo/redo state\n";
     }
 
     static void RunTransferPaneLayout(HWND parent) {
@@ -2682,6 +2798,7 @@ int main(int argc, char **argv) {
     try {
         const std::string_view mode = argc < 2 ? "" : argv[1];
         if (mode == "--log-command-ui") serialctl::AiDeviceTestAccess::RunLogCommandUi(parent);
+        else if (mode == "--command-notebook-ui") serialctl::AiDeviceTestAccess::RunCommandNotebookUi(parent);
         else if (mode == "--settings-shortcuts") serialctl::AiDeviceTestAccess::RunSettingsShortcuts(parent);
         else if (mode == "--transfer-layout") serialctl::AiDeviceTestAccess::RunTransferPaneLayout(parent);
         else if (mode == "--ssh-save-layout") serialctl::AiDeviceTestAccess::RunSshSaveLayout(parent);
