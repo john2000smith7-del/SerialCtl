@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 namespace serialctl {
@@ -36,6 +37,8 @@ inline std::pair<size_t, size_t> CommandSelectedLines(const std::vector<CommandL
     };
     return {index(a), index(a == b ? b : b - 1)};
 }
+// UTF-16 offset within one physical line; legacy macro markers are separate.
+size_t FindCommandRemark(std::wstring_view line);
 std::wstring StripCommandRemark(std::wstring command);
 inline std::wstring CommandLineText(const std::wstring &text, const CommandLine &row) {
     auto s = text.substr(row.start, row.end - row.start);
@@ -43,7 +46,7 @@ inline std::wstring CommandLineText(const std::wstring &text, const CommandLine 
     if (first == std::wstring::npos)
         return {};
     const auto content = s.substr(first);
-    if (content.front() == L'#' || content.rfind(L"[[macro", 0) == 0 || content == L"[[/macro]]")
+    if (content.rfind(L"[[macro", 0) == 0 || content == L"[[/macro]]")
         return {};
     s = StripCommandRemark(std::move(s));
     // Old command files escape literal comment/marker commands with a backslash.

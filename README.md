@@ -2,13 +2,13 @@
 
 SerialCtl 是面向 Windows 的原生 C++17 / Win32 串口与远程终端工具。
 
-当前源码版本：`V2.0.25`。生产程序不依赖 .NET Framework，使用 `/MT` 静态运行库，并以 Windows 7 SP1 为最低系统版本。正式便携包须通过 MSVC 与 Windows 兼容性检查后生成。
+当前源码版本：`V2.0.26`。生产程序不依赖 .NET Framework，使用 `/MT` 静态运行库，并以 Windows 7 SP1 为最低系统版本。正式便携包须通过 MSVC 与 Windows 兼容性检查后生成。
 
 开发者与 AI 接手先读 [AGENTS.md](AGENTS.md)，再读 [架构](docs/architecture/README.md)、[UI 规则](docs/architecture/UI-DESIGN-GUIDE.md)、[构建发布操作](docs/architecture/build-release.md)和[发布包文件范围](docs/architecture/RELEASE-CONTENTS.md)。Windows 7 SP1 与原签名身份下的自动更新兼容均为发布红线；原私钥不随 clone 获取。
 
 PR、main／标签保护配置、Actions权限、发布证据门槛及当前GitHub套餐／管理权限限制见 [仓库保护与开发发布流程](docs/maintenance/REPOSITORY-PROTECTION.md)。安全问题按 [SECURITY.md](SECURITY.md) 处理；配置文件存在不代表服务端保护已启用。
 
-V2.0.25 包含日志保存位置记忆、命令笔记备注/IP 保留、三页设置与可配置快捷键、终端持续输出绘制和快照顺序修复，以及串口折行和连接取消恢复调整。详见 [V2.0.25 发布说明](docs/package/RELEASE-NOTES-V2.0.25.md)。正式下载以 [GitHub Releases](https://github.com/john2000smith7-del/SerialCtl/releases) 为准；构建和旧版升级验证以对应发布工作流记录为准。
+V2.0.26 包含命令笔记真实行内/整行注释着色，以及后台检查、下载、校验后显示 `Update Restart` 的显式安装流程；忙碌时保留暂存，需用户再次点击。详见 [V2.0.26 发布说明](docs/package/RELEASE-NOTES-V2.0.26.md)。正式下载以 [GitHub Releases](https://github.com/john2000smith7-del/SerialCtl/releases) 为准；构建和旧版升级验证以对应发布工作流记录为准。
 
 ## 主要功能
 
@@ -26,7 +26,7 @@ V2.0.25 包含日志保存位置记忆、命令笔记备注/IP 保留、三页�
 - 保留 IT6332A 电源面板与实时终端布局；默认禁用电源连接及操作，本地 Test 验证后才可在本次运行使用已有电源功能。
 - 本地 CMD 与自动启动的固定范围 AI 接口；支持 Linux 客户端与二进制安全的 WebSocket v1。
 - 发布包包含 Win7 NI-VISA 18.0 Runtime 完整离线安装文件。
-- 可配置内网自动更新：每次启动后台检查，签名验证后在空闲时更新；保留配置、命令、日志与驱动。
+- 可配置内网自动更新：启动后后台下载和校验，空闲时可点击 **Update Restart** 安装；保留配置、命令、日志与驱动。
 
 ## 使用
 
@@ -50,7 +50,7 @@ SSH 密码认证失败时只清除当前 AI 服务器账号保存的旧密码，
 
 实现、凭据与兼容边界见 [AI 架构说明](docs/architecture/AI-ASSISTANT.md)，正式发布前需完成 [AI 验收](docs/testing/AI-ASSISTANT-ACCEPTANCE.md)。本段不代表已通过现场 SSH、模型网关或 Win7 硬件验收。
 
-V2.0.3 比 V2.0.2 高一个补丁版本。新版本客户端在可信新版提示中仅提供“确定”，确认后下载并验证更新，完成后安装重启；关闭提示退出。V2.0.2 客户端首次升级到本版本仍使用旧版已有的自动更新行为，安装后才采用新提示流程。
+历史版本 V2.0.3 改为在可信新版提示中点击“确定”后下载；从 V2.0.2 升级时仍按 V2.0.2 自身的规则执行。
 
 ### 本地串口与共享
 
@@ -103,7 +103,7 @@ SSH、SFTP 和主机验证统一通过仅限当前用户及 SYSTEM 的本机一�
 
 编辑 `serialctl.exe` 旁的 `update.ini`，在 `[update]` 下填写 `url=完整的 update.json 网址`。V2.0.2 默认填入用户确认的 `http://172.16.3.188/external/serial/update.json`；后续地址变化只改这个文件。程序每次启动读取配置，服务器不可达时继续使用当前版本。正在使用的设备和任务不会为更新而被强制断开。
 
-V2.0.0 起，每次交付两个文件：完整发布 ZIP 和内嵌数字签名的 `update.json`。管理员直接上传到同一静态目录，无需生成签名、拆分运行文件或维护额外 `.sig`。程序启动自动检查，验签并确认存在更高版本后提示用户，点击“确定”才下载整个 ZIP，只替换批准的运行文件，保留配置、日志和驱动；旧版首次切换需要手动部署一次 V2.0.0。使用步骤见 [AUTO-UPDATE.md](docs/package/AUTO-UPDATE.md)，签名封装及发布门槛见 [架构说明](docs/architecture/AUTO-UPDATE.md)。
+V2.0.0 起，每次交付两个文件：完整发布 ZIP 和内嵌数字签名的 `update.json`。管理员直接上传到同一静态目录，无需生成签名、拆分运行文件或维护额外 `.sig`。当前开发客户端自动在后台检查、下载及校验，不弹提示或进度窗口；暂存就绪后，主窗顶部“设置”旁显示 **Update Restart**。仅在用户点击且程序空闲时安装重启；正在工作时点击会保留下载，结束工作后需再次点击。只替换批准的运行文件，保留配置、日志和驱动。旧客户端沿用其自身交互。使用步骤见 [AUTO-UPDATE.md](docs/package/AUTO-UPDATE.md)，签名封装及发布门槛见 [架构说明](docs/architecture/AUTO-UPDATE.md)。
 
 V2.0.4-r1 恢复 V2.0.0–V2.0.3 使用的原签名身份。原 V2.0.2 客户端可直接自动升级到本修订，无需经过中间版本；服务器仍只替换配套 ZIP 和 update.json。曾手动安装新公钥版 V2.0.4 的客户端不属于这条原信任链，且同为 V2.0.4 不触发自动更新。
 
@@ -165,7 +165,7 @@ CMake 会从 `third_party/yy-thunks/yy-thunks.1.2.1.nupkg` 临时解出所需兼
 构建流程会重新构建并测试 x64，检查 PE 架构、文件版本、子系统版本 6.01 和禁止依赖，生成固定白名单内容，压缩后重新解压并核对 SHA-256。V2.0.25 的正式交付使用以下两个配套文件：
 
 ```text
-SerialCtl-V2.0.25-Win7-x64.zip
+SerialCtl-V2.0.26-Win7-x64.zip
 update.json
 ```
 

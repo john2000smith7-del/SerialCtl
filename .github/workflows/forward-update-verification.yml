@@ -126,7 +126,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'Cannot obtain genuine previous release' }
           $older = @(Get-ChildItem previous -Filter '*.zip')
           if ($older.Count -ne 1) { throw 'Expected one genuine previous ZIP' }
-          python tests/integration/verify_release_upgrade.py --candidate $fixture[0].FullName --metadata future/update.json --previous $archive[0].FullName --older $older[0].FullName --retained-card --output "$env:RUNNER_TEMP/serialctl-forward-result"
+          python tests/integration/verify_release_upgrade.py --candidate $fixture[0].FullName --metadata future/update.json --previous $archive[0].FullName --older $older[0].FullName --forward-fixture --previous-expects-capsule --output "$env:RUNNER_TEMP/serialctl-forward-result"
           if ($LASTEXITCODE) { throw 'Actual forward upgrade failed' }
       - uses: ./.github/actions/ci-evidence
         if: always()

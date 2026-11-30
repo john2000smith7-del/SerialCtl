@@ -66,6 +66,7 @@ class CommandNotebook {
     size_t NativeRow(LONG position) const;
     void Layout();
     void Paint(HDC);
+    void ApplyTextColor();
     void Refresh(bool edit = false);
     void SelectionInk(HDC);
     void Scroll(int x, int y);
@@ -89,6 +90,7 @@ class CommandNotebook {
     CHARRANGE selection_{0, 0};
     std::wstring text_, name_ = L"命令笔记.txt";
     std::vector<CommandLine> lines_{{0, 0, 0}};
+    std::vector<size_t> remarkColumns_{std::wstring_view::npos};
     RECT vertical_{}, horizontal_{};
 };
 } // namespace serialctl

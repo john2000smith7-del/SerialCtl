@@ -3,7 +3,6 @@
 #include "Win32Helpers.h"
 #include <cstdio>
 #include <io.h>
-#include <string_view>
 namespace serialctl {
 namespace {
 bool IsIpv4Literal(std::wstring_view address) {
@@ -68,7 +67,7 @@ bool StartsWithIpPath(std::wstring_view text) {
 }
 } // namespace
 
-std::wstring StripCommandRemark(std::wstring command) {
+size_t FindCommandRemark(std::wstring_view command) {
     wchar_t quote = 0;
     for (size_t i = 0; i < command.size(); ++i) {
         const wchar_t ch = command[i];
@@ -91,12 +90,19 @@ std::wstring StripCommandRemark(std::wstring command) {
             (command[i + 1] == L'/' || command[i + 1] == L'#');
         if (boundary && (ch == L'#' || slashComment)) {
             if (slashComment && command[i + 1] == L'/' &&
-                StartsWithIpPath(std::wstring_view(command).substr(i + 2)))
+                StartsWithIpPath(command.substr(i + 2)))
                 continue; // Keep the operand but still scan for later remarks.
-            const auto end = command.find_last_not_of(L" \t", i == 0 ? 0 : i - 1);
-            command.resize(i == 0 || end == std::wstring::npos ? 0 : end + 1);
-            break;
+            return i;
         }
+    }
+    return std::wstring_view::npos;
+}
+
+std::wstring StripCommandRemark(std::wstring command) {
+    const auto remark = FindCommandRemark(command);
+    if (remark != std::wstring::npos) {
+        const auto end = command.find_last_not_of(L" \t", remark == 0 ? 0 : remark - 1);
+        command.resize(remark == 0 || end == std::wstring::npos ? 0 : end + 1);
     }
     return command;
 }

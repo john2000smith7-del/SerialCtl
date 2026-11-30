@@ -58,6 +58,7 @@ LRESULT CALLBACK CommandNotebook::Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return self ? self->Message(m, w, l) : DefWindowProcW(h, m, w, l);
 }
 void CommandNotebook::Style(bool dark, int dpi, HFONT ui, HFONT mono) {
+    const bool fontChanged = mono_ != mono;
     dark_ = dark;
     dpi_ = dpi;
     ui_ = ui;
@@ -65,17 +66,14 @@ void CommandNotebook::Style(bool dark, int dpi, HFONT ui, HFONT mono) {
     gutter_ = D(48);
     for (auto b : buttons_)
         SendMessageW(b, WM_SETFONT, reinterpret_cast<WPARAM>(ui), FALSE);
-    SendMessageW(editor_, WM_SETFONT, reinterpret_cast<WPARAM>(mono), FALSE);
+    if (fontChanged)
+        SendMessageW(editor_, WM_SETFONT, reinterpret_cast<WPARAM>(mono), FALSE);
     const auto c = UiTheme(dark);
     if (surfaceBrush_)
         DeleteObject(surfaceBrush_);
     surfaceBrush_ = CreateSolidBrush(c.surface);
     SendMessageW(editor_, EM_SETBKGNDCOLOR, 0, c.surface);
-    CHARFORMAT2W cf{};
-    cf.cbSize = sizeof(cf);
-    cf.dwMask = CFM_COLOR;
-    cf.crTextColor = c.text;
-    SendMessageW(editor_, EM_SETCHARFORMAT, SCF_ALL, reinterpret_cast<LPARAM>(&cf));
+    ApplyTextColor();
     HDC dc = GetDC(editor_);
     auto old = SelectObject(dc, mono);
     TEXTMETRICW tm{};
@@ -86,6 +84,13 @@ void CommandNotebook::Style(bool dark, int dpi, HFONT ui, HFONT mono) {
     Layout();
     Refresh(true);
     RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+void CommandNotebook::ApplyTextColor() {
+    CHARFORMAT2W cf{};
+    cf.cbSize = sizeof(cf);
+    cf.dwMask = CFM_COLOR;
+    cf.crTextColor = UiTheme(dark_).text;
+    SendMessageW(editor_, EM_SETCHARFORMAT, 0, reinterpret_cast<LPARAM>(&cf));
 }
 void CommandNotebook::SetText(const std::wstring &text, bool dirty) {
     loading_ = true;
@@ -155,6 +160,12 @@ void CommandNotebook::Refresh(bool edit) {
         if (value != text_) {
             text_ = std::move(value);
             lines_ = CommandLines(text_);
+            remarkColumns_.clear();
+            remarkColumns_.reserve(lines_.size());
+            const std::wstring_view document(text_);
+            for (const auto &line : lines_)
+                remarkColumns_.push_back(FindCommandRemark(document.substr(line.start, line.end - line.start)));
+            InvalidateRect(editor_, nullptr, FALSE);
             if (!loading_)
                 dirty_ = true;
         }
@@ -297,6 +308,7 @@ void CommandNotebook::Paint(HDC dc) {
 void CommandNotebook::Scroll(int x, int y) {
     POINT p{std::max(0, x), std::max(0, y)};
     SendMessageW(editor_, EM_SETSCROLLPOS, 0, reinterpret_cast<LPARAM>(&p));
+    InvalidateRect(editor_, nullptr, FALSE);
     Refresh();
 }
 void CommandNotebook::Wheel(WPARAM wParam) {
@@ -362,34 +374,53 @@ void CommandNotebook::SelectionInk(HDC dc) {
     const int saved = SaveDC(dc);
     IntersectClipRect(dc, 0, 0, client.right, client.bottom);
     auto font = SelectObject(dc, mono_);
-    SetBkColor(dc, c.accent);
-    SetTextColor(dc, RGB(255, 255, 255));
+    // Keep RichEdit in plain-text mode. Color is paint-only: no format or
+    // selection mutations enter the editor's undo history or clipboard.
+    SetTextColor(dc, c.muted);
+    SetBkMode(dc, TRANSPARENT);
     const auto first = static_cast<size_t>(std::max<LRESULT>(0, SendMessageW(editor_, EM_GETFIRSTVISIBLELINE, 0, 0)));
     for (size_t i = first; i < lines_.size(); ++i) {
         const auto nativeStart = SendMessageW(editor_, EM_LINEINDEX, i, 0);
         if (nativeStart < 0)
             break;
-        POINTL p{}, end{};
+        POINTL p{};
         SendMessageW(editor_, EM_POSFROMCHAR, reinterpret_cast<WPARAM>(&p), nativeStart);
         if (p.y >= client.bottom)
             break;
-        const auto firstText = text_.find_first_not_of(L" \t", lines_[i].start);
-        if (text_.find(L'\t', lines_[i].start) < lines_[i].end || firstText >= lines_[i].end ||
-            (text_[firstText] != L'#' && text_.compare(firstText, 2, L"[[") != 0) ||
-            lines_[i].end - lines_[i].start > 8192)
+        const auto column = remarkColumns_[i];
+        if (column == std::wstring_view::npos || p.y + rowHeight_ <= 0)
             continue;
-        SendMessageW(editor_, EM_POSFROMCHAR, reinterpret_cast<WPARAM>(&end),
-                     nativeStart + lines_[i].end - lines_[i].start);
-        // RichEdit's terminal position and GDI's fallback CJK glyph metrics
-        // differ on Win7. Paint the complete glyph run, never clip at the
-        // native caret position (which can cut off the last Chinese glyph).
-        // The editor client is already clipped, so this also clears the tail
-        // without drawing into the scrollbar or outside the text surface.
-        RECT box{p.x, p.y, client.right, p.y + rowHeight_};
-        SetBkColor(dc, c.surface);
-        SetTextColor(dc, c.muted);
-        ExtTextOutW(dc, p.x, p.y, ETO_OPAQUE | ETO_CLIPPED, &box, text_.data() + lines_[i].start,
-                    static_cast<UINT>(lines_[i].end - lines_[i].start), nullptr);
+        const auto &line = lines_[i];
+        const auto position = [&](size_t offset) {
+            POINTL point{};
+            SendMessageW(editor_, EM_POSFROMCHAR, reinterpret_cast<WPARAM>(&point), nativeStart + offset - line.start);
+            return point;
+        };
+        const auto start = position(line.start + column);
+        if (start.x >= client.right)
+            continue;
+        // Clip at the delimiter, not the native end caret: fallback CJK
+        // glyphs can extend beyond the latter. Use RichEdit's tab positions.
+        const RECT box{start.x, p.y, client.right, p.y + rowHeight_};
+        Fill(dc, box, c.surface);
+        for (size_t begin = line.start + column; begin < line.end;) {
+            if (text_[begin] == L'\t') {
+                ++begin;
+                continue;
+            }
+            const auto run = position(begin);
+            if (run.x >= client.right)
+                break;
+            const auto limit = std::min(line.end, begin + 8191);
+            auto end = begin;
+            while (end < limit && text_[end] != L'\t')
+                ++end;
+            if (end == limit && end < line.end && IS_LOW_SURROGATE(text_[end]))
+                --end;
+            ExtTextOutW(dc, run.x, run.y, ETO_CLIPPED, &box, text_.data() + begin,
+                        static_cast<UINT>(end - begin), nullptr);
+            begin = end;
+        }
     }
     SetBkColor(dc, c.accent);
     SetTextColor(dc, RGB(255, 255, 255));
@@ -529,6 +560,12 @@ LRESULT CALLBACK CommandNotebook::EditProc(HWND h, UINT m, WPARAM w, LPARAM l, U
         return 0;
     }
     const auto result = DefSubclassProc(h, m, w, l);
+    // RichEdit can restore the old default ink along with an edit from before
+    // a theme change. Reapply the uniform plain-text color after native undo.
+    if (((m == EM_UNDO || m == WM_UNDO || m == EM_REDO) && result) ||
+        (m == WM_KEYDOWN && (w == 'Z' || w == 'Y') && (GetKeyState(VK_CONTROL) & 0x8000)) ||
+        (m == WM_CHAR && (w == 0x1A || w == 0x19)))
+        self->ApplyTextColor();
     if (m == WM_PAINT) {
         HDC dc = GetDC(h);
         self->SelectionInk(dc);

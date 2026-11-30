@@ -54,6 +54,7 @@
 #include <vector>
 
 namespace serialctl {
+namespace update { struct UpdateResult; }
 
 class UiLayoutBatch;
 
@@ -184,14 +185,11 @@ private:
     static LRESULT CALLBACK ShortcutRecordProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     static void PrepareDialogEditField(HWND dialog, HWND edit, MainWindow* self);
     LRESULT HandleMessage(UINT message, WPARAM wParam, LPARAM lParam);
-    static INT_PTR CALLBACK UpdateDialogProc(HWND, UINT, WPARAM, LPARAM);
     void StopStartupUpdate();
-    HWND updateDialog_ = nullptr;
-    bool updateRequired_ = false, updateConfirming_ = true;
-    std::string updateApprovedVersion_, updatePromptVersion_;
-    std::atomic<std::uint64_t> updateReceived_{0}, updateTotal_{0};
-    std::atomic<int> updatePhase_{0};
-    bool CanInstallStartupUpdate(bool confirmed = false) const;
+    void InstallStartupUpdate();
+    void RefreshStartupUpdateAction();
+    void HideStartupUpdateTip();
+    bool CanInstallStartupUpdate() const;
 
     Json ApiResources();
     Json ApiRequest(const std::string&,const std::string&,const Json&);
@@ -430,6 +428,7 @@ private:
     HBRUSH terminalBrush_ = nullptr;
     bool darkMode_ = false;
     bool compactNavigation_ = false;
+    int compactNavigationWidth_ = 0;
     HWND navigationTooltip_ = nullptr;
     std::wstring navigationTipText_;
     int selectedMode_ = -1;
@@ -543,6 +542,7 @@ private:
     ToolbarIcons toolbarIcons_;
     HWND themeButton_ = nullptr;
     HWND settingsButton_ = nullptr;
+    HWND updateRestartButton_ = nullptr;
     HWND disconnectButton_ = nullptr;
     HWND reconnectButton_ = nullptr;
     HWND connectionHeader_ = nullptr;
@@ -695,7 +695,7 @@ private:
     bool shutdownComplete_ = false;
     std::thread updateThread_;
     std::atomic<bool> updateCancel_{false};
-    bool startupUpdateDeferred_ = false;
+    std::unique_ptr<update::UpdateResult> readyUpdate_;
     SessionReceiveDispatcher receiveDispatcher_;
     bool measurePaint_ = false;
     bool terminalPaintPending_ = false;
