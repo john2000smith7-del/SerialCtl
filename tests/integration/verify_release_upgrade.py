@@ -8,6 +8,7 @@ import ctypes as c
 from ctypes import wintypes as w
 import hashlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -69,6 +70,11 @@ def main():
     require(os.name=='nt' and os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted','Requires isolated hosted Windows')
     args.output.mkdir(parents=True,exist_ok=False)
     user=c.WinDLL('user32',use_last_error=True);shell=c.WinDLL('shell32')
+    kernel=c.WinDLL('kernel32',use_last_error=True)
+    kernel.CreateFileW.argtypes=(w.LPCWSTR,w.DWORD,w.DWORD,c.c_void_p,w.DWORD,w.DWORD,w.HANDLE)
+    kernel.CreateFileW.restype=w.HANDLE
+    kernel.ReadFile.argtypes=(w.HANDLE,c.c_void_p,w.DWORD,c.POINTER(w.DWORD),c.c_void_p)
+    kernel.CloseHandle.argtypes=(w.HANDLE,)
     callback=c.WINFUNCTYPE(w.BOOL,w.HWND,w.LPARAM)
     user.EnumWindows.argtypes=(callback,w.LPARAM)
     user.GetWindowThreadProcessId.argtypes=(w.HWND,c.POINTER(w.DWORD))
@@ -97,13 +103,13 @@ def main():
             return True
         user.EnumWindows(visit,0);return result
     require(not windows(MAIN_WINDOW_CLASS),'An existing GUI instance is running')
-    def wait(fn,seconds=60):
+    def wait(fn,seconds=60,*,message='Upgrade stage timed out'):
         deadline=time.monotonic()+seconds
         while time.monotonic()<deadline:
             value=fn()
             if value:return value
             time.sleep(.05)
-        raise RuntimeError('Upgrade stage timed out')
+        raise RuntimeError(message)
     def click(h, *, strict=False):
         require(h and user.IsWindowVisible(h) and user.IsWindowEnabled(h),'Missing or disabled click target')
         rect=(c.c_long*4)();require(user.GetWindowRect(h,c.byref(rect)),'Cannot find click target bounds')
@@ -117,19 +123,76 @@ def main():
         user.mouse_event(2,0,0,0,0);time.sleep(.025);user.mouse_event(4,0,0,0,0)
     def window_pid(h):
         pid=w.DWORD();user.GetWindowThreadProcessId(h,c.byref(pid));return pid.value
-    def text(h):
+    def text(h, timeout=1500):
         # GetWindowTextW cannot retrieve another process's child-control text.
         buffer=c.create_unicode_buffer(512);result=c.c_size_t()
-        require(user.SendMessageTimeoutW(h,0x0d,len(buffer),c.addressof(buffer),2,1500,c.byref(result)),
+        require(user.SendMessageTimeoutW(h,0x0d,len(buffer),c.addressof(buffer),3,timeout,c.byref(result)),
                 'Cannot read child text from a responsive window')
         return buffer.value
+    def status_text(window):
+        status=user.GetDlgItem(window,STATUS_ID)
+        if status:
+            try:return text(status,50)
+            except RuntimeError:pass
+        return None
+    def log_bytes(path, limit=65537):
+        # Observe only fixture installer logs, allowing append and stage cleanup.
+        handle=kernel.CreateFileW(str(path),0x80000000,7,None,3,0x80,None)
+        if handle==c.c_void_p(-1).value:raise c.WinError(c.get_last_error())
+        try:
+            buffer=c.create_string_buffer(limit);size=w.DWORD()
+            if not kernel.ReadFile(handle,buffer,limit,c.byref(size),None):raise c.WinError(c.get_last_error())
+            return buffer[:size.value]
+        finally:
+            kernel.CloseHandle(handle)
+    def failure_snapshot(case_process, root, stage):
+        snapshot={}
+        def sample(key, fn):
+            try:snapshot[key]=fn()
+            except Exception as exc:snapshot[key+'Error']=type(exc).__name__
+        if case_process is not None:
+            pid=case_process.pid
+            snapshot['oldPid']=pid
+            sample('oldExitCode',case_process.poll)
+            if 'oldExitCode' in snapshot:snapshot['oldAlive']=snapshot['oldExitCode'] is None
+            def main_state():
+                mains=[h for h in windows(MAIN_WINDOW_CLASS) if window_pid(h)==pid]
+                snapshot['mainWindowVisible']=bool(mains)
+                snapshot['capsuleVisible']=any(user.IsWindowVisible(user.GetDlgItem(h,UPDATE_RESTART_ID)) for h in mains)
+                sample('statusText',lambda:status_text(mains[0]) if mains else None)
+            def modal_titles():
+                titles=[]
+                for h in islice((h for h in windows('#32770') if window_pid(h)==pid),8):
+                    title=c.create_unicode_buffer(256);user.GetWindowTextW(h,title,len(title))
+                    titles.append(title.value)
+                return titles
+            try:main_state()
+            except Exception as exc:snapshot['mainWindowError']=type(exc).__name__
+            sample('modalTitles',modal_titles)
+        def log_excerpt(path):
+            try:
+                contents=log_bytes(path,4097)
+                return {'text':contents[:4096].decode('utf-8',errors='replace'),'truncated':len(contents)>4096}
+            except OSError as exc:
+                code=getattr(exc,'winerror',None)
+                return None if code in (2,3) else {'readError':code or type(exc).__name__}
+        def stages():
+            candidates=[] if stage is None else [stage]
+            if root.is_dir():
+                candidates.extend(islice((p for p in root.iterdir() if p!=stage and p.is_dir()),3))
+            return [{'name':p.name,'exists':p.is_dir(),'workerExists':(p/'update-worker.exe').is_file(),
+                     'installerLog':log_excerpt(p/'update.log')} for p in candidates]
+        sample('transactionExists',lambda:(root/'transaction.txt').exists())
+        sample('stages',stages)
+        sample('lastInstallErrorLog',lambda:log_excerpt(root/'last-install-error.log'))
+        return snapshot
     def shutdown_apps():
         for h in windows(MAIN_WINDOW_CLASS):user.PostMessageW(h,0x10,0,0)
         wait(lambda:not windows(MAIN_WINDOW_CLASS),20)
     shell.SHGetFolderPathW.argtypes=(w.HWND,c.c_int,w.HANDLE,w.DWORD,w.LPWSTR)
     buf=c.create_unicode_buffer(260);require(shell.SHGetFolderPathW(None,0x1A,None,0,buf)==0,'No actual profile directory')
     config=Path(buf.value)/'SerialCtl';backup=config.with_name('SerialCtl.upgrade-backup-'+uuid.uuid4().hex)
-    moved=False;created=False;server=None;worker=None;process=None
+    moved=False;created=False;server=None;worker=None;process=None;case_process=None
     previous_version, older_version = archive_version(args.previous), archive_version(args.older)
     candidate_version = archive_version(args.candidate)
     validate_client_versions(previous_version, older_version, candidate_version, forward_fixture=args.forward_fixture)
@@ -193,7 +256,10 @@ def main():
             for mode in ('invalid-signature','corrupt-archive','valid'):
                 invalid=mode=='invalid-signature'
                 corrupt_archive[0]=mode=='corrupt-archive'
-                install=args.output/((slot+'-' if args.forward_fixture else '')+label+'-'+mode);install.mkdir()
+                install=args.output/((slot+'-' if args.forward_fixture else '')+label+'-'+mode)
+                root=install/'.serialctl-update';stage=None;case_process=None
+                case=report['activeCase']={'from':label,'clientSlot':slot,'scenario':mode,'phase':'prepare-installation'}
+                install.mkdir()
                 with zipfile.ZipFile(archive) as z:
                     for name in ('serialctl.exe','plink.exe','psftp.exe','VERSION'):(install/name).write_bytes(z.read(name))
                 (install/'drivers').mkdir();(install/'drivers'/'keep.txt').write_text('DRIVER_PRESERVED',encoding='ascii')
@@ -207,8 +273,8 @@ def main():
                 archive_started.clear()
                 if pause_archive[0]:archive_ready.clear()
                 else:archive_ready.set()
-                start=len(requests);process=subprocess.Popen([str(install/'serialctl.exe')],cwd=install)
-                report['activeCase']={'from':label,'clientSlot':slot,'scenario':mode,'clientExeSha256':original}
+                case.update(clientExeSha256=original,phase='start-old-client')
+                start=len(requests);process=case_process=subprocess.Popen([str(install/'serialctl.exe')],cwd=install)
                 window=wait(lambda:next((h for h in windows(MAIN_WINDOW_CLASS)
                                          if window_pid(h)==process.pid),None),20)
                 action=update_action(window,user.GetDlgItem,class_name,text,
@@ -217,10 +283,8 @@ def main():
                 interaction='capsule' if capsule else 'confirmation'
                 require(expected_interaction in (None,interaction),'Client interaction changed across cases')
                 expected_interaction=interaction
-                report['activeCase']['interaction']=interaction
-                case=dict(report['activeCase'])
+                case.update(interaction=interaction,phase='check-update-metadata')
                 wait(lambda:('/invalid.json' if invalid else '/update.json') in requests[start:],20)
-                root=install/'.serialctl-update'
                 if capsule:
                     def no_modal():
                         require(process.poll() is None and user.IsWindowVisible(window) and user.IsWindowEnabled(window)
@@ -243,6 +307,7 @@ def main():
                             time.sleep(.05)
                         no_install()
                     if not invalid:
+                        case['phase']='observe-paused-download'
                         wait(archive_started.is_set,30)
                         stable(False,0.35)
                         if not corrupt_archive[0]:
@@ -255,6 +320,7 @@ def main():
                             stable(False,0.35)
                         archive_ready.set()
                         if corrupt_archive[0]:
+                            case['phase']='reject-corrupt-archive'
                             status=user.GetDlgItem(window,STATUS_ID)
                             wait(lambda:'ZIP size or SHA-256 differs' in text(status),60)
                             stable(False)
@@ -264,6 +330,7 @@ def main():
                             continue
                         def capsule_ready():
                             no_modal();return user.IsWindowVisible(action)
+                        case['phase']='check-ready-capsule'
                         wait(capsule_ready,60)
                         stable(True)
                         action_rect,settings_rect,theme_rect=((c.c_long*4)() for _ in range(3))
@@ -282,23 +349,29 @@ def main():
                                     requests[start:].count('/'+args.candidate.name)==1,
                                     'Capsule did not retain the original exact signed stage and single download')
                         same_stage()
+                        case['phase']='check-busy-click'
                         click(action,strict=True)
                         wait(lambda:'再次点击 Update Restart' in text(user.GetDlgItem(window,STATUS_ID)),5)
                         stable(True)
                         require(user.IsWindowEnabled(disconnect) and text(disconnect)=='断开连接','Busy click disconnected CMD')
                         same_stage()
+                        case['busyClickKeepsCmd']='PASS'
+                        case['phase']='disconnect-and-retain-card'
                         click(disconnect,strict=True)
                         wait(lambda:user.IsWindowEnabled(disconnect) and text(disconnect)=='关闭卡片',20)
                         require(user.SendMessageW(listing,0x18b,0,0)>0,'Disconnected card disappeared')
                         stable(True)
                         same_stage()
-                        case.update(busyClickKeepsCmd='PASS',retainedDisconnectedCard='PASS',
-                                    noAutomaticRestart='PASS',sameStage='PASS')
+                        case.update(retainedDisconnectedCard='PASS',noAutomaticRestart='PASS',sameStage='PASS',
+                                    phase='final-idle-capsule-click')
+                        status_before_click=status_text(window)
                         click(action,strict=True)
                     else:
+                        case['phase']='reject-invalid-signature'
                         wait(lambda:'signature' in text(user.GetDlgItem(window,STATUS_ID)).lower(),20)
                         stable(False,2.0)
                 if invalid:
+                    case['phase']='reject-invalid-signature'
                     if not capsule:
                         until=time.monotonic()+2
                         while time.monotonic()<until:
@@ -320,11 +393,13 @@ def main():
                             if button:return button
                     return None
                 if not capsule:
+                    case['phase']='confirm-legacy-download'
                     button=wait(confirmation,30)
                     require('/'+args.candidate.name not in requests[start:],'Archive downloaded before user confirmation')
                     archive_ready.set()
                     click(button)
                 if corrupt_archive[0]:
+                    case['phase']='reject-corrupt-archive'
                     def failed_dialog():
                         for h in windows('#32770'):
                             if window_pid(h)!=process.pid:continue
@@ -337,24 +412,58 @@ def main():
                     click(user.GetDlgItem(failed,2));process.wait(timeout=20);process=None
                     report['cases'].append(dict(case,corruptArchive='PASS',oldExecutablePreserved='PASS'))
                     continue
-                def installed():
-                    try:return hashlib.sha256((install/'serialctl.exe').read_bytes()).hexdigest()==expected_exe and (install/'VERSION').read_bytes()==expected_version
-                    except OSError:return False
-                wait(installed,180)
                 old_pid=process.pid
-                process.wait(timeout=30);process=None
-                wait(lambda:any(window_pid(h)!=old_pid for h in windows(MAIN_WINDOW_CLASS)),30)
-                def committed():
-                    logs=list((install/'.serialctl-update').glob('*/update.log'))
-                    return any('COMMITTED '+payload['version'] in f.read_text(errors='replace') for f in logs)
-                wait(committed,30)
+                install_deadline=time.monotonic()+180
+                def wait_install(fn,message):
+                    return wait(fn,max(0,install_deadline-time.monotonic()),message=message)
+                def observed_log(marker):
+                    paths=[stage/'update.log'] if capsule else root.glob('*/update.log')
+                    for path in paths:
+                        try:contents=log_bytes(path)
+                        except OSError:continue  # May be absent or briefly unavailable while appended.
+                        if any(line.rstrip(b'\r\n').endswith(b'Z '+marker)
+                               for line in contents.splitlines(keepends=True) if line.endswith(b'\n')):
+                            return path
+                    return None
                 if capsule:
+                    case['phase']='await-installer-handoff'
+                    def handed_off():
+                        if process.poll() is None and 'firstPostClickStatus' not in case and window_pid(window)==old_pid:
+                            status=status_text(window)
+                            if status and status!=status_before_click and (
+                                    '再次点击 Update Restart' in status or '更新安装未启动' in status):
+                                case['firstPostClickStatus']=status
+                        return observed_log(b'VERIFIED waiting for parent exit')
+                    wait_install(handed_off,'No installer handoff logged in the original signed stage after the idle click')
+                # Do not probe running files while the worker may acquire delete
+                # access or replace them. Wait on process/UI/log evidence instead.
+                case['phase']='await-old-process-exit'
+                wait_install(lambda:process.poll() is not None,'Old client did not exit after the update click')
+                require(process.returncode==0,f'Old client exited abnormally: {process.returncode}')
+                process=None
+                case['phase']='await-install-commit'
+                commit_marker=b'COMMITTED '+payload['version'].encode('ascii')
+                wait_install(lambda:observed_log(commit_marker),'Installer did not log COMMITTED for the signed version in this case')
+                case['phase']='await-new-main-window'
+                def restarted_pid():
+                    return next((pid for h in windows(MAIN_WINDOW_CLASS)
+                                 if (pid:=window_pid(h)) and pid!=old_pid),None)
+                case['restartedPid']=wait(restarted_pid,30,message='No visible SerialCtl main window with a new PID after commit')
+                case['phase']='verify-installed-files'
+                require(hashlib.sha256((install/'serialctl.exe').read_bytes()).hexdigest()==expected_exe,
+                        'Installed executable SHA-256 differs from the candidate ZIP after commit')
+                require((install/'VERSION').read_bytes()==expected_version,
+                        'Installed VERSION bytes differ from the candidate ZIP after commit')
+                if capsule:
+                    case['phase']='verify-single-installer'
                     logs=list(root.glob('*/update.log'))
-                    require(logs==[stage/'update.log'] and
-                            logs[0].read_text(errors='replace').count('VERIFIED waiting for parent exit')==1 and
-                            logs[0].read_text(errors='replace').count('COMMITTED '+payload['version'])==1,
+                    contents=log_bytes(logs[0]) if logs==[stage/'update.log'] else b''
+                    require(len(contents)<=65536 and
+                            contents.count(b'VERIFIED waiting for parent exit')==1 and
+                            contents.count(commit_marker)==1,
                             'Expected exactly one installer handoff and commit in the original stage')
                     case['singleInstaller']='PASS'
+                case['phase']='verify-preserved-data'
                 require((install/'update.ini').read_bytes()==ini,'Update URL changed')
                 settings_bytes=settings.read_bytes()
                 require(any(settings_marker.encode(encoding) in settings_bytes for encoding in ('ascii','utf-16-le')),
@@ -362,23 +471,45 @@ def main():
                 require((config/'command-notebook.txt').read_bytes()==note,'Notebook changed')
                 require((install/'drivers'/'keep.txt').read_text()=='DRIVER_PRESERVED','Driver data changed')
                 require((install/'keep-user.txt').read_text()=='USER_PRESERVED','Unapproved user file changed')
+                case['phase']='close-upgraded-client'
                 shutdown_apps()
                 report['cases'].append(dict(case,signature='PASS',installation='PASS',healthyRestart='PASS',configurationAndNotebook='PASS',driverAndUserFiles='PASS'))
         del report['activeCase']
         report['status']='PASS'
     except Exception as exc:
-        report['status']='FAIL';report['error']=str(exc);raise
+        report['status']='FAIL';report['error']=str(exc)
+        if 'activeCase' in report:
+            try:report['activeCase']['failureSnapshot']=failure_snapshot(case_process,root,stage)
+            except Exception as diagnostic_error:
+                report['activeCase']['snapshotError']=type(diagnostic_error).__name__
+        raise
     finally:
         archive_ready.set()
         try:shutdown_apps()
         except Exception:pass
-        if process and process.poll() is None:process.terminate();process.wait(timeout=10)
-        if server:server.shutdown();server.server_close()
-        if worker:worker.join(timeout=5)
-        if created and config.exists():shutil.rmtree(config)
-        if moved:os.replace(backup,config)
-        report['requests']=requests
-        (args.output/'upgrade-result.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
-        print(json.dumps(report))
+        try:
+            if process and process.poll() is None:process.terminate();process.wait(timeout=10)
+            if server:server.shutdown();server.server_close()
+            if worker:worker.join(timeout=5)
+            if created and config.exists():shutil.rmtree(config)
+            if moved:os.replace(backup,config)
+        except Exception as exc:
+            report['cleanupError']=str(exc)
+            if report['status']!='FAIL':
+                report['status']='FAIL';report['error']=str(exc)
+                raise
+        finally:
+            report['requests']=requests
+            # Emit the receipt even if writing it to disk fails. Do not mask the
+            # original test failure with a secondary receipt write error.
+            try:
+                (args.output/'upgrade-result.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
+            except OSError as exc:
+                report['receiptWriteError']=str(exc)
+                if report['status']!='FAIL':
+                    report['status']='FAIL';report['error']=str(exc)
+                    raise
+            finally:
+                print(json.dumps(report))
 
 if __name__=='__main__':main()
