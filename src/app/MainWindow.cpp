@@ -64,11 +64,8 @@ constexpr UINT MessageDiscovery = WM_APP + 7;
 constexpr UINT MessagePowerTarget = WM_APP + 199;
 constexpr UINT MessageApi = WM_APP + 8;
 constexpr UINT MessageUpdate = WM_APP + 20;
-constexpr UINT MessageUpdatePrompt = WM_APP + 24;
-struct UpdatePrompt {
-    std::string version;
-    std::promise<bool> answer;
-};
+constexpr int UpdateRestartWidth96 = 144;
+constexpr wchar_t UpdateBusyMessage[] = L"更新已就绪；请结束当前连接或任务并保存更改，然后再次点击 Update Restart。";
 constexpr UINT MessageLogExport = WM_APP + 21;
 constexpr UINT MessageSessionCleanup = WM_APP + 25;
 constexpr UINT MessageMcpDispatch = WM_APP + 26;
@@ -163,7 +160,8 @@ enum ControlId {
     IdAiTerminalTab = 321,
     IdAiChangesTab = 322,
     IdAiExecCombo = 323,
-    IdAiExecCopy = 324
+    IdAiExecCopy = 324,
+    IdUpdateRestart = 325
 };
 
 bool IsToolbarButton(int id) {
@@ -289,10 +287,10 @@ struct MainLayoutMetrics {
     int contentBottom;
 };
 
-bool CompactNavigation(int width) {
+bool CompactNavigation(int width, int extraRightWidth) {
     int full = Ui::Gap + Ui::Scale(Ui::NavigationOpticalInset96) * 2;
     for (int item : Ui::ToolbarButtonWidths) full += Ui::Scale(item) + Ui::Space;
-    return full - Ui::Space + Ui::IconButtonSize * 2 + Ui::Gap * 3 > width;
+    return full - Ui::Space + Ui::IconButtonSize * 2 + Ui::Gap * 3 + extraRightWidth > width;
 }
 
 // Parent-window band whose card frames can differ between two animation
@@ -317,12 +315,11 @@ RECT SidebarAnimationDirtyRect(const MainLayoutMetrics& before, const MainLayout
     return dirty;
 }
 
-RECT NavigationFrame(int width) {
+RECT NavigationFrame(bool compact, int compactWidth) {
     const int inset = Ui::Scale(Ui::NavigationOpticalInset96);
     const int buttonTop = (Ui::ToolbarHeight - Ui::StandardHeight) / 2;
     int right = Ui::Gap + inset;
-    const bool compact = CompactNavigation(width);
-    for (int item : Ui::ToolbarButtonWidths) right += Ui::Scale(compact ? 48 : item) + Ui::Space;
+    for (int item : Ui::ToolbarButtonWidths) right += (compact ? compactWidth : Ui::Scale(item)) + Ui::Space;
     return {Ui::Gap, buttonTop - inset, right - Ui::Space + inset, buttonTop + Ui::StandardHeight + inset};
 }
 
@@ -1126,36 +1123,14 @@ void MainWindow::DrainShutdownMessages() {
 }
 
 void MainWindow::StartStartupUpdate() {
-    if (updateThread_.joinable() || closing_.load()) return;
+    if (updateThread_.joinable() || readyUpdate_ || closing_.load()) return;
     std::vector<wchar_t> path(32768);
     const DWORD size = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
     if (!size || size >= path.size()) return;
     const std::filesystem::path executable(std::wstring(path.data(), size));
     updateCancel_.store(false);
     try {
-        const auto approved = updateApprovedVersion_;
-        updateThread_ = std::thread([this, executable, approved] {
-            update::UpdateCallbacks callbacks;
-            callbacks.confirm = [this, approved](const std::string &version) {
-                if (version == approved && !approved.empty())
-                    return true;
-                auto prompt = std::make_unique<UpdatePrompt>();
-                prompt->version = version;
-                auto future = prompt->answer.get_future();
-                if (!PostMessageW(window_, MessageUpdatePrompt, 0, reinterpret_cast<LPARAM>(prompt.get())))
-                    return false;
-                prompt.release();
-                while (!updateCancel_.load()) {
-                    if (future.wait_for(std::chrono::milliseconds(50)) == std::future_status::ready)
-                        return future.get();
-                }
-                return false;
-            };
-            callbacks.progress = [this](std::uint64_t received, std::uint64_t total, update::UpdatePhase phase) {
-                updateReceived_ = received;
-                updateTotal_ = total;
-                updatePhase_ = phase == update::UpdatePhase::Download ? 1 : 2;
-            };
+        updateThread_ = std::thread([this, executable] {
             auto result = std::make_unique<update::UpdateResult>([&] {
 #ifndef SERIALCTL_UPDATE_TESTING
                 auto hasEnv = [](const wchar_t* name) {
@@ -1177,7 +1152,7 @@ void MainWindow::StartStartupUpdate() {
                     return cancelled;
                 }
 #endif
-                return update::CheckAndStage(executable, SERIALCTL_APP_VERSION, updateCancel_, callbacks);
+                return update::CheckAndStage(executable, SERIALCTL_APP_VERSION, updateCancel_);
             }());
             if (!updateCancel_.load() &&
                 PostMessageW(window_, MessageUpdate, 0, reinterpret_cast<LPARAM>(result.get())))
@@ -1190,136 +1165,76 @@ void MainWindow::StartStartupUpdate() {
     }
 }
 
-INT_PTR CALLBACK MainWindow::UpdateDialogProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    auto self = reinterpret_cast<MainWindow *>(GetWindowLongPtrW(h, DWLP_USER));
-    if (m == WM_INITDIALOG) {
-        self = reinterpret_cast<MainWindow *>(l);
-        SetWindowLongPtrW(h, DWLP_USER, l);
-        self->updateDialog_ = h;
-        SetWindowTextW(h, L"软件更新");
-        ApplyDarkTitleBar(h, self->darkMode_);
-        UiResizeDialog(h, Ui::Dpi, 460, self->updateConfirming_ ? 244 : 188);
-        auto add = [&](const wchar_t *cls, const std::wstring &text, int id, int x, int y, int width, int height,
-                       DWORD style = 0) {
-            HWND child = CreateWindowExW(0, cls, text.c_str(), WS_CHILD | WS_VISIBLE | style, Ui::Scale(x),
-                                         Ui::Scale(y), Ui::Scale(width), Ui::Scale(height), h,
-                                         reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), self->instance_, nullptr);
-            SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(self->uiFont_), FALSE);
-            if (style & BS_OWNERDRAW)
-                SetWindowSubclass(child, ButtonSubclassProc, 1, reinterpret_cast<DWORD_PTR>(self));
-            return child;
-        };
-        if (self->updateConfirming_) {
-            const auto version = std::wstring(self->updatePromptVersion_.begin(), self->updatePromptVersion_.end());
-            add(L"STATIC", L"发现新版本 " + version, -1, 16, 16, 428, 28);
-            add(L"STATIC", L"更新后才能继续使用。点击确定开始下载，完成后自动重启。", -1, 16, 56, 428, 56);
-            add(L"STATIC", L"连接配置、命令、日志和驱动将保留。", -1, 16, 124, 428, 24);
-            add(L"STATIC", L"关闭此窗口将退出 SerialCtl。", -1, 16, 184, 304, 36);
-            auto ok = add(L"BUTTON", L"确定", IDOK, 348, 184, 96, 36, BS_OWNERDRAW | WS_TABSTOP);
-            SendMessageW(h, DM_SETDEFID, IDOK, 0);
-            SetFocus(ok);
-        } else {
-            add(L"STATIC", L"准备下载更新…", 100, 16, 16, 428, 28);
-            add(L"STATIC", L"", 101, 16, 56, 428, 24);
-            add(L"STATIC", L"下载 → 校验 → 安装并重启", -1, 16, 128, 428, 28);
-            SetTimer(h, 1, 100, nullptr);
-        }
-        CenterOnOwner(h, self->window_);
-        return FALSE;
-    }
-    if (!self)
-        return FALSE;
-    if (m == WM_TIMER) {
-        const auto received = self->updateReceived_.load(), total = self->updateTotal_.load();
-        const int phase = self->updatePhase_.load();
-        SetDlgItemTextW(h, 100, phase == 2 ? L"正在校验更新包…" : phase == 1 ? L"正在下载更新…" : L"准备更新…");
-        const auto detail = phase == 1 && total
-                                ? std::to_wstring(received / 1024) + L" / " + std::to_wstring(total / 1024) +
-                                      L" KiB · " +
-                                      std::to_wstring(std::min<std::uint64_t>(100, received * 100 / total)) + L"%"
-                                : L"请等待，完成后将自动重启。";
-        SetDlgItemTextW(h, 101, detail.c_str());
-        InvalidateRect(h, nullptr, FALSE);
-        return TRUE;
-    }
-    if (m == WM_PAINT || m == WM_ERASEBKGND) {
-        PAINTSTRUCT paint{};
-        HDC dc = m == WM_PAINT ? BeginPaint(h, &paint) : reinterpret_cast<HDC>(w);
-        RECT rect{};
-        GetClientRect(h, &rect);
-        FillRect(dc, &rect, self->panelBrush_);
-        const auto c = UiTheme(self->darkMode_);
-        if (!self->updateConfirming_) {
-            RECT bar{Ui::Scale(16), Ui::Scale(96), Ui::Scale(444), Ui::Scale(104)};
-            UiBox(dc, bar, c.raised, c.raised, Ui::Scale(4));
-            const auto total = self->updateTotal_.load(), received = self->updateReceived_.load();
-            if (total && received) {
-                bar.right = bar.left + static_cast<LONG>((bar.right - bar.left) * std::min(received, total) / total);
-                UiBox(dc, bar, c.accent, c.accent, Ui::Scale(4));
-            }
-        }
-        if (m == WM_PAINT)
-            EndPaint(h, &paint);
-        return TRUE;
-    }
-    if (m == WM_CTLCOLORSTATIC || m == WM_CTLCOLORDLG || m == WM_CTLCOLORBTN) {
-        const auto c = UiTheme(self->darkMode_);
-        HDC dc = reinterpret_cast<HDC>(w);
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, c.text);
-        SetBkColor(dc, c.surface);
-        return reinterpret_cast<INT_PTR>(self->panelBrush_);
-    }
-    if (m == WM_DRAWITEM) {
-        self->DrawOwnerItem(*reinterpret_cast<DRAWITEMSTRUCT *>(l));
-        return TRUE;
-    }
-    if (m == WM_COMMAND && LOWORD(w) == IDOK && self->updateConfirming_) {
-        UiEndOwnedDialog(h, IDOK);
-        return TRUE;
-    }
-    if (m == WM_CLOSE || (m == WM_COMMAND && LOWORD(w) == IDCANCEL)) {
-        UiEndOwnedDialog(h, IDCANCEL);
-        if (!self->updateConfirming_) {
-            self->updateCancel_ = true;
-            PostMessageW(self->window_, WM_CLOSE, 0, 0);
-        }
-        return TRUE;
-    }
-    if (m == WM_DESTROY) {
-        KillTimer(h, 1);
-        if (self->updateDialog_ == h)
-            self->updateDialog_ = nullptr;
-    }
-    return FALSE;
-}
-
 void MainWindow::StopStartupUpdate() {
     updateCancel_.store(true);
     if (updateThread_.joinable()) updateThread_.join();
     MSG pending{};
-    while (window_ && PeekMessageW(&pending, window_, MessageUpdatePrompt, MessageUpdatePrompt, PM_REMOVE)) {
-        std::unique_ptr<UpdatePrompt> prompt(reinterpret_cast<UpdatePrompt *>(pending.lParam));
-        if (prompt)
-            prompt->answer.set_value(false);
-    }
     while (window_ && PeekMessageW(&pending, window_, MessageUpdate, MessageUpdate, PM_REMOVE)) {
         std::unique_ptr<update::UpdateResult> result(reinterpret_cast<update::UpdateResult*>(pending.lParam));
         if (result) DiscardUpdate(*result);
     }
+    if (readyUpdate_) {
+        DiscardUpdate(*readyUpdate_);
+        readyUpdate_.reset();
+    }
 }
 
-bool MainWindow::CanInstallStartupUpdate(bool confirmed) const {
+bool MainWindow::CanInstallStartupUpdate() const {
     // PowerPageOpened also excludes a queued connect/task that has not yet
     // appeared in the service snapshot. A modal owner and mouse capture exclude
-    // edits and ongoing gestures. Explicit consent may follow harmless UI use;
-    // actual device work is still protected and defers installation.
-    return !closing_.load() && (!startupUpdateDeferred_ || confirmed) && !logExportJob_ && !connectionCleanup_.Busy() && std::none_of(sessions_.begin(),sessions_.end(),[](const auto& s){return !s->disconnected||s->disconnecting;}) &&
+    // edits and ongoing gestures.
+    return !closing_.load() && !logExportJob_ && !connectionCleanup_.Busy() && std::none_of(sessions_.begin(),sessions_.end(),[](const auto& s){return !s->disconnected||s->disconnecting;}) &&
            !pendingSession_ && !powerPageOpened_ && !powerVisible_ && !AnyAiBusy() && aiCards_.empty() &&
            !disconnectAllPending_ && !disconnectAllInProgress_ && !macro_.Dirty() && !notebook_.Dirty() && macro_.RunningIndex() < 0 &&
-           !sftp_.Busy() && !sftp_.ActiveTransfer() && !xfer_.Busy() && !windowResizing_ && !rightPanelDragging_ && !rightPanelAnimating_ && !leftPanelAnimating_ &&
+           !sftp_.Busy() && !sftp_.ActiveTransfer() && !xfer_.Busy() && !windowResizing_ && !rightPanelDragging_ && !leftPanelDragging_ && !rightPanelAnimating_ && !leftPanelAnimating_ &&
            draggingCommandIndex_ < 0 && !sftpColumnDragging_ && !GetCapture() &&
-           (IsWindowEnabled(window_) || updateRequired_);
+           IsWindowEnabled(window_);
+}
+
+void MainWindow::RefreshStartupUpdateAction() {
+    RECT client{};
+    GetClientRect(window_, &client);
+    LayoutControls(client.right, client.bottom);
+    client.bottom = Ui::ToolbarHeight;
+    RedrawWindow(window_, &client, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
+void MainWindow::InstallStartupUpdate() {
+    if (!readyUpdate_) return;
+    if (!CanInstallStartupUpdate()) {
+        AppendStatus(UpdateBusyMessage, false);
+        if (!IsWindowVisible(status_) && statusTip_) {
+            TOOLINFOW tool{sizeof(tool)};
+            tool.hwnd = window_;
+            tool.uId = IdUpdateRestart;
+            RECT anchor{};
+            if (GetWindowRect(updateRestartButton_, &anchor) && SetTimer(window_, StatusTimerId, 3500, nullptr)) {
+                SendMessageW(statusTip_, TTM_TRACKPOSITION, 0, MAKELPARAM(anchor.left, anchor.bottom));
+                SendMessageW(statusTip_, TTM_TRACKACTIVATE, TRUE, reinterpret_cast<LPARAM>(&tool));
+            }
+        }
+        return;
+    }
+
+    // Consume this action before starting the installer; only a busy click
+    // retains the staged result. Successful launch transfers stage ownership.
+    auto result = std::move(readyUpdate_);
+    HideStartupUpdateTip();
+    std::wstring error;
+    if (update::LaunchUpdateWorker(result->stagingDirectory, SERIALCTL_APP_VERSION, error)) {
+        SendMessageW(window_, WM_CLOSE, 0, 0);
+        return;
+    }
+    DiscardUpdate(*result);
+    RefreshStartupUpdateAction();
+    AppendStatus(L"更新安装未启动，继续使用当前版本：" + error, true);
+}
+
+void MainWindow::HideStartupUpdateTip() {
+    TOOLINFOW tool{sizeof(tool)};
+    tool.hwnd = window_;
+    tool.uId = IdUpdateRestart;
+    if (statusTip_) SendMessageW(statusTip_, TTM_TRACKACTIVATE, FALSE, reinterpret_cast<LPARAM>(&tool));
 }
 
 LRESULT CALLBACK MainWindow::WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -2178,10 +2093,6 @@ bool MainWindow::PreTranslate(MSG& message) {
         return true;
     }
     if (aiVisible_ && ActiveAiPane() && ActiveAiPane()->PreTranslate(message)) return true;
-    if (message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN ||
-        message.message == WM_LBUTTONDOWN || message.message == WM_RBUTTONDOWN ||
-        message.message == WM_MBUTTONDOWN || message.message == WM_MOUSEWHEEL)
-        startupUpdateDeferred_ = true;
     // Claim the queued key before TranslateMessage can create WM_CHAR/WM_SYSCHAR.
     if (shortcuts::KeyDown(message.message) && GetFocus() == message.hwnd) {
         const auto chord = shortcuts::Current(static_cast<unsigned>(message.wParam));
@@ -2257,15 +2168,12 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             if (wParam == ShutdownTimerId) FinishShutdown();
             return 0;
         }
-        if (message != WM_DESTROY && message != WM_NCDESTROY && message != MessageApi && message != MessageUpdatePrompt &&
+        if (message != WM_DESTROY && message != WM_NCDESTROY && message != MessageApi &&
             message != MessageUpdate && message != MessageConnection && message != MessageDiscovery &&
             message != MessageHostKey && message != MessageData && message != MessageStatus &&
             message != MessageTerminalParse && message != MessageMcpDispatch)
             return DefWindowProcW(window_, message, wParam, lParam);
     }
-    // Includes direct control activation and window gestures, not just keyboard
-    // messages. Once work has begun, never surprise the user with a later restart.
-    if (message == WM_COMMAND || message == WM_ENTERSIZEMOVE) startupUpdateDeferred_ = true;
     switch (message) {
     case WM_NOTIFY: {
         const auto header = reinterpret_cast<NMHDR*>(lParam);
@@ -2343,85 +2251,17 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         if (aiVisible_) RefreshPowerTargets();
         return 0;
     }
-    case MessageUpdatePrompt: {
-        std::unique_ptr<UpdatePrompt> prompt(reinterpret_cast<UpdatePrompt *>(lParam));
-        if (!prompt)
-            return 0;
-        if (closing_) { prompt->answer.set_value(false); return 0; }
-        if (!CanInstallStartupUpdate(true)) {
-            AppendStatus(L"已发现新版；当前任务不受影响，请空闲时重新启动以确认更新。", false);
-            prompt->answer.set_value(false);
-            return 0;
-        }
-        updateRequired_ = true;
-        updateConfirming_ = true;
-        updatePromptVersion_ = prompt->version;
-        struct Dialog {
-            DLGTEMPLATE d{WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME, 0, 0, 0, 0, 270, 150};
-            WORD menu = 0, cls = 0, title = 0;
-        } data;
-        const auto answer =
-            UiDialogBoxIndirectOwned(instance_, &data.d, window_, UpdateDialogProc, reinterpret_cast<LPARAM>(this));
-        if (answer != IDOK) {
-            updateRequired_ = false;
-            prompt->answer.set_value(false);
-            PostMessageW(window_, WM_CLOSE, 0, 0);
-            return 0;
-        }
-        updateApprovedVersion_ = prompt->version;
-        updateConfirming_ = false;
-        updatePhase_ = 0;
-        updateReceived_ = 0;
-        updateTotal_ = 0;
-        prompt->answer.set_value(true);
-        UiDialogBoxIndirectOwned(instance_, &data.d, window_, UpdateDialogProc, reinterpret_cast<LPARAM>(this));
-        return 0;
-    }
     case MessageUpdate: {
         std::unique_ptr<update::UpdateResult> result(reinterpret_cast<update::UpdateResult*>(lParam));
         if (!result) return 0;
         if (closing_.load()) { DiscardUpdate(*result); return 0; }
         if (updateThread_.joinable()) updateThread_.join();
-        if (result->status == update::UpdateStatus::Ready) {
-            if (!CanInstallStartupUpdate(true)) {
-                AppendStatus(L"已发现 " + std::wstring(result->version.begin(), result->version.end()) +
-                    L" 新版；当前工作不受影响，请空闲时重新启动以更新。", false);
-                DiscardUpdate(*result);
-                if (updateDialog_)
-                    UiEndOwnedDialog(updateDialog_, IDCANCEL);
-                updateRequired_ = false;
-                updateApprovedVersion_.clear();
-                return 0;
-            }
-            if (updateDialog_)
-                UiEndOwnedDialog(updateDialog_, IDOK);
-            std::wstring error;
-            if (update::LaunchUpdateWorker(result->stagingDirectory, SERIALCTL_APP_VERSION, error)) {
-                // The ready worker now owns this stage. No UI message can start
-                // another task between the idle check and synchronous close.
-                result->stagingDirectory.clear();
-                SendMessageW(window_, WM_CLOSE, 0, 0);
-                return 0;
-            }
+        if (result->status == update::UpdateStatus::Ready && !readyUpdate_ && updateRestartButton_) {
+            readyUpdate_ = std::move(result);
+            RefreshStartupUpdateAction();
+        } else {
+            if (result->status == update::UpdateStatus::Failed) AppendStatus(result->message, true);
             DiscardUpdate(*result);
-            MessageBoxW(window_, (L"更新安装失败：" + error + L"\n请重新启动程序重试。").c_str(), L"软件更新",
-                        MB_OK | MB_ICONERROR);
-            SendMessageW(window_, WM_CLOSE, 0, 0);
-        } else if (updateRequired_) {
-            const auto choice = MessageBoxW(updateDialog_ ? updateDialog_ : window_,
-                                            (result->message + L"\n选择重试继续更新；取消将退出程序。").c_str(),
-                                            L"更新失败", MB_RETRYCANCEL | MB_ICONERROR);
-            if (choice == IDRETRY) {
-                updatePhase_ = 0;
-                updateReceived_ = 0;
-                StartStartupUpdate();
-            } else {
-                if (updateDialog_)
-                    UiEndOwnedDialog(updateDialog_, IDCANCEL);
-                SendMessageW(window_, WM_CLOSE, 0, 0);
-            }
-        } else if (result->status == update::UpdateStatus::Failed && CanInstallStartupUpdate()) {
-            AppendStatus(result->message, true);
         }
         return 0;
     }
@@ -2938,6 +2778,8 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             }
             else if (id == IdTheme) { darkMode_ = !darkMode_; ApplyTheme(); }
             else if (id == IdSettings) ShowSettings();
+            else if (id == IdUpdateRestart && reinterpret_cast<HWND>(lParam) == updateRestartButton_)
+                InstallStartupUpdate();
             else if (id == IdDisconnect) {
                 if (!UiTryAcquireActionCooldown(disconnectButton_, IdDisconnect, 250)) return 0;
                 if (aiVisible_) {
@@ -3280,7 +3122,7 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         if (control == commandHint_) {
             SetTextColor(dc, colors.muted); SetBkColor(dc, colors.window); return reinterpret_cast<LRESULT>(windowBrush_);
         }
-        if (control == themeButton_ || control == settingsButton_) {
+        if (control == themeButton_ || control == settingsButton_ || control == updateRestartButton_) {
             SetBkColor(dc, colors.window);
             return reinterpret_cast<LRESULT>(windowBrush_);
         }
@@ -3395,6 +3237,8 @@ void MainWindow::CreateControls() {
     aiButton_ = CreateChild(L"BUTTON", L"AI", BS_OWNERDRAW, IdAi);
     toolbarButtons_.push_back(aiButton_);
     settingsButton_ = CreateChild(L"BUTTON", L"设置", BS_OWNERDRAW, IdSettings);
+    updateRestartButton_ = CreateChild(L"BUTTON", L"Update Restart", BS_OWNERDRAW, IdUpdateRestart);
+    ShowWindow(updateRestartButton_, SW_HIDE);
     themeButton_ = CreateChild(L"BUTTON", L"浅色", BS_OWNERDRAW, IdTheme);
     navigationTooltip_ = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
         WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
@@ -3495,6 +3339,12 @@ void MainWindow::CreateControls() {
     statusTool.hwnd = window_; statusTool.uId = reinterpret_cast<UINT_PTR>(status_);
     statusTool.lpszText = const_cast<wchar_t*>(L"");
     SendMessageW(statusTip_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&statusTool));
+    TOOLINFOW updateTip{sizeof(updateTip)};
+    updateTip.uFlags = TTF_TRACK | TTF_ABSOLUTE;
+    updateTip.hwnd = window_;
+    updateTip.uId = IdUpdateRestart;
+    updateTip.lpszText = const_cast<wchar_t*>(UpdateBusyMessage);
+    SendMessageW(statusTip_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&updateTip));
     SendMessageW(statusTip_, TTM_SETMAXTIPWIDTH, 0, Ui::Scale(400));
 
     commandHeader_ = CreateChild(L"BUTTON", L"命令", BS_OWNERDRAW, IdCommandTab);
@@ -3610,19 +3460,29 @@ void MainWindow::LayoutControls(int width, int height) {
     rightPanelAutoCollapsed_ = width < LeftWidth() + Ui::MinRightWidth +
                                            (LiveMonitorPage() ? Ui::MinRightWidth : Ui::MinCenterWidth) + Ui::Gap * 3;
     const int toolbarButtonTop = (Ui::ToolbarHeight - Ui::StandardHeight) / 2;
-    compactNavigation_ = CompactNavigation(width);
-    int x = Ui::Gap + Ui::Scale(Ui::NavigationOpticalInset96);
+    const int updateWidth = Ui::Scale(UpdateRestartWidth96);
+    const int updateReserve = readyUpdate_ ? updateWidth + Ui::Gap : 0;
+    compactNavigation_ = CompactNavigation(width, updateReserve);
+    const int utilityTop = (Ui::ToolbarHeight - Ui::IconButtonSize) / 2;
+    const int themeLeft = width - Ui::Gap - Ui::IconButtonSize;
+    const int settingsLeft = themeLeft - Ui::Gap - Ui::IconButtonSize;
+    const int inset = Ui::Scale(Ui::NavigationOpticalInset96);
+    const int navCount = static_cast<int>(std::size(Ui::ToolbarButtonWidths));
+    const int compactBudget = settingsLeft - updateReserve - Ui::Gap * 2 - inset * 2 - Ui::Space * (navCount - 1);
+    compactNavigationWidth_ = std::clamp(compactBudget / navCount, 1, Ui::Scale(48));
+    int x = Ui::Gap + inset;
     for (size_t index = 0; index < toolbarButtons_.size(); ++index) {
-        const int buttonWidth = Ui::Scale(compactNavigation_ ? 48 : Ui::ToolbarButtonWidths[index]);
+        const int buttonWidth = compactNavigation_ ? compactNavigationWidth_ : Ui::Scale(Ui::ToolbarButtonWidths[index]);
         batch.Move(toolbarButtons_[index], x, toolbarButtonTop, buttonWidth, Ui::StandardHeight,
                    TRUE);
         x += buttonWidth + Ui::Space;
     }
-    const int utilityTop = (Ui::ToolbarHeight - Ui::IconButtonSize) / 2;
-    const int themeLeft = width - Ui::Gap - Ui::IconButtonSize;
-    const int settingsLeft = themeLeft - Ui::Gap - Ui::IconButtonSize;
     batch.Move(settingsButton_, settingsLeft, utilityTop, Ui::IconButtonSize, Ui::IconButtonSize, TRUE);
     batch.Move(themeButton_, themeLeft, utilityTop, Ui::IconButtonSize, Ui::IconButtonSize, TRUE);
+    if (readyUpdate_)
+        batch.Move(updateRestartButton_, settingsLeft - Ui::Gap - updateWidth, utilityTop,
+                   updateWidth, Ui::IconButtonSize, TRUE);
+    batch.Show(updateRestartButton_, readyUpdate_ ? SW_SHOWNA : SW_HIDE);
 
     const int hintLeft = x + Ui::Gap;
     const int hintWidth = settingsLeft - Ui::Gap - hintLeft;
@@ -3896,7 +3756,7 @@ void MainWindow::PaintWindow(HDC dc) {
     if (clipKind == NULLREGION) return;
     if (clipKind == ERROR) clip = client;
     FillRect(dc, &clip, windowBrush_);
-    const RECT toolbar = NavigationFrame(client.right);
+    const RECT toolbar = NavigationFrame(compactNavigation_, compactNavigationWidth_);
     if (RectVisible(dc, &toolbar))
         DrawRoundedBox(dc, toolbar, UiCapsuleRadius(toolbar), colors.panel, UiPanelBorder(darkMode_));
 
@@ -4242,7 +4102,7 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
         const int id = static_cast<int>(item.CtlID);
         const bool enabled = IsWindowEnabled(item.hwndItem) != FALSE;
         const bool hovered = GetPropW(item.hwndItem, Ui::HoverProperty) != nullptr;
-        COLORREF outside = (id == IdTheme || id == IdSettings) ? colors.window : colors.panel;
+        COLORREF outside = (id == IdTheme || id == IdSettings || id == IdUpdateRestart) ? colors.window : colors.panel;
         if (LiveMonitorPage() && (id == IdAiWrap || id == IdRightPanelToggle ||
                 id == IdAiCompileTab || id == IdAiTerminalTab || id == IdAiChangesTab)) {
             outside = aiVisible_
@@ -4261,8 +4121,7 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
             // curved corners) uniformly for navigation items so mode changes or partial
             // repaints never expose square panel patches.
             FillRect(dc, &rect, windowBrush_);
-            RECT client{}; GetClientRect(window_, &client);
-            RECT frame = NavigationFrame(client.right);
+            RECT frame = NavigationFrame(compactNavigation_, compactNavigationWidth_);
             POINT origin{}; MapWindowPoints(item.hwndItem, window_, &origin, 1);
             OffsetRect(&frame, -origin.x, -origin.y);
             DrawRoundedBox(dc, frame, UiCapsuleRadius(frame), colors.panel, UiPanelBorder(darkMode_));
@@ -4275,7 +4134,8 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
             const ToolbarIcon icon = id == IdSettings ? ToolbarIcon::Settings :
                 id == IdAi ? ToolbarIcon::Ai : id == IdCmd ? ToolbarIcon::Cmd : id == IdPower ? ToolbarIcon::Power :
                 static_cast<ToolbarIcon>(id - IdSsh);
-            const int size = Ui::Scale(24), top = (rect.top+rect.bottom-size)/2;
+            const int size = std::min(Ui::Scale(24), static_cast<int>(rect.right - rect.left));
+            const int top = (rect.top+rect.bottom-size)/2;
             const int iconLeft = compactNavigation_ ? (rect.left + rect.right - size) / 2 : rect.left + Ui::Scale(12);
             RECT iconRect{iconLeft, top, iconLeft+size, top+size};
             toolbarIcons_.Draw(dc, icon, iconRect, inverse);
@@ -4448,7 +4308,7 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
         const bool terminalBg = (id == IdAiWrap || id == IdAiExecCopy);
         const auto visual = (terminalBg || flatIcon)
             ? UiFlatIconVisual(UiTheme(darkMode_), outside, enabled, pressed, hovered)
-            : UiButtonVisual(UiTheme(darkMode_), enabled, pressed, hovered, id == IDOK);
+            : UiButtonVisual(UiTheme(darkMode_), enabled, pressed, hovered, id == IDOK || id == IdUpdateRestart);
         const bool settingsTab = GetPropW(item.hwndItem, L"SerialCtl.Settings.Selected") != nullptr;
         const auto fill = settingsTab && !pressed ? colors.accentSoft : visual.fill;
         const COLORREF baseFill = (terminalBg ? outside : colors.panel);
@@ -4457,7 +4317,7 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
             DrawRoundedBox(dc, rect, UiButtonRadius(rect, capsuleButton, Ui::Dpi), fill,
                            (flatIcon || terminalBg) ? visual.fill : visual.border);
         UiButtonKeyboardFocus(dc, rect, item.itemState, GetDeviceCaps(dc, LOGPIXELSX),
-                UiFocusInk(darkMode_, enabled && (pressed || id == IDOK || id == IdSend)));
+                UiFocusInk(darkMode_, enabled && (pressed || id == IDOK || id == IdSend || id == IdUpdateRestart)));
         if (id == IdAiWrap && rect.right - rect.left <= Ui::CompactHeight) {
             RECT glyph = rect;
             InflateRect(&glyph, -Ui::Scale(7), -Ui::Scale(7));
@@ -7668,6 +7528,7 @@ void MainWindow::RefreshStatusDisplay() {
 }
 
 void MainWindow::AppendStatus(const std::wstring& text, bool isError) {
+    HideStartupUpdateTip();
     statusIsError_ = isError;
     statusText_ = text;
     clipboardNotice_.clear();
