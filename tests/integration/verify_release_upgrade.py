@@ -22,6 +22,7 @@ import re
 
 MAIN_WINDOW_CLASS = 'SerialCtlWin7NativeWindowV3'
 UPDATE_RESTART_ID = 325
+STATUS_ID = 111
 
 
 def update_action(window, get_child, class_name, text, *, expects_capsule=False):
@@ -254,7 +255,7 @@ def main():
                             stable(False,0.35)
                         archive_ready.set()
                         if corrupt_archive[0]:
-                            status=user.GetDlgItem(window,110)
+                            status=user.GetDlgItem(window,STATUS_ID)
                             wait(lambda:'ZIP size or SHA-256 differs' in text(status),60)
                             stable(False)
                             require(not any(root.iterdir()),'Corrupt download left staged files')
@@ -282,7 +283,7 @@ def main():
                                     'Capsule did not retain the original exact signed stage and single download')
                         same_stage()
                         click(action,strict=True)
-                        wait(lambda:'再次点击 Update Restart' in text(user.GetDlgItem(window,110)),5)
+                        wait(lambda:'再次点击 Update Restart' in text(user.GetDlgItem(window,STATUS_ID)),5)
                         stable(True)
                         require(user.IsWindowEnabled(disconnect) and text(disconnect)=='断开连接','Busy click disconnected CMD')
                         same_stage()
@@ -295,7 +296,7 @@ def main():
                                     noAutomaticRestart='PASS',sameStage='PASS')
                         click(action,strict=True)
                     else:
-                        wait(lambda:'signature' in text(user.GetDlgItem(window,110)).lower(),20)
+                        wait(lambda:'signature' in text(user.GetDlgItem(window,STATUS_ID)).lower(),20)
                         stable(False,2.0)
                 if invalid:
                     if not capsule:
