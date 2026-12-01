@@ -564,6 +564,138 @@ class GlobalActions(DesktopActions):
         self.check('Settings owner/foreground restored after ' + ('save' if accept else 'cancel'),
                    focus=focus)
 
+    def popup_restoration(self):
+        """Static client-body check; run with a fresh profile and no live output."""
+        self.report['limitations'].append('Static client body only; excludes title, toolbar, live output and transient frames')
+        desktop = self.desktop_rect()
+        client = tuple(self.client_rect())
+        left, top, right, bottom = client
+        top += round(72 * self.scale)  # Modal focus and hover may legitimately change toolbar ink.
+        require(desktop[0] <= left < right <= desktop[2] and desktop[1] <= top < bottom <= desktop[3],
+                'The main client body must be entirely on screen')
+        body = (left, top, right, bottom)
+
+        def snapshot(label):
+            require(tuple(self.client_rect()) == client and self.desktop_rect() == desktop,
+                    'Client or desktop geometry changed during the popup test')
+            self.capture(label)
+            frame, raw = self.pending_pixels[-1]
+            self.flush_frames()
+            return frame, raw
+
+        def compare(a, b, area):
+            l, t, r, d = area
+            if l >= r or t >= d:
+                return 0
+            width = desktop[2] - desktop[0]
+            count = 0
+            for y in range(t, d):
+                first = ((y - desktop[1]) * width + l - desktop[0]) * 4
+                end = first + (r - l) * 4
+                row_a, row_b = a[first:end], b[first:end]
+                if row_a != row_b:
+                    count += sum(row_a[i:i + 3] != row_b[i:i + 3] for i in range(0, end - first, 4))
+            return count
+
+        def observe(dialog, label):
+            self.wait(lambda: self.user.GetForegroundWindow() == dialog, label + ' foreground')
+            time.sleep(.15)
+            return self.rect(dialog), *snapshot(label)
+
+        def visible_control(dialog, identifier):
+            hwnd = self.find_control(dialog, identifier)
+            return bool(hwnd and self.user.IsWindowVisible(hwnd))
+
+        for name, opener, page, dismissal in (
+                ('settings-cancel', 303, None, 'cancel'),
+                ('settings-shortcuts', 303, 2531, 'close'),
+                ('settings-mcp', 303, 2532, 'cancel'),
+                ('settings-nested-diagnostics', 303, None, 'nested'),
+                ('ssh', 100, None, 'cancel'), ('serial', 101, None, 'cancel'),
+                ('remote-serial', 101, 1036, 'cancel'), ('telnet', 102, None, 'cancel'),
+                ('command-import', 414, None, 'escape'), ('command-export', 415, None, 'escape'),
+                ('settings-save', 303, None, 'save')):
+            require(self.user.GetForegroundWindow() == self.window, 'Main window lost foreground')
+            before, pixels = snapshot(name + '-before')
+            time.sleep(.3)
+            _, stable = snapshot(name + '-baseline-stability')
+            require(compare(pixels, stable, body) == 0, 'Client body is not static before ' + name)
+            status = status_bounds = None
+            if dismissal == 'save':
+                status = self.control(111)  # MainWindow::IdStatus (STATIC).
+                require(self.user.IsWindowVisible(status), 'Settings save requires a visible status control')
+                status_bounds = self.rect(status)
+            action = (self.find_control(self.control(112), opener) if dismissal == 'escape'
+                      else self.control(opener))
+            require(action, 'Missing popup opener for ' + name)
+            self.click_window(action)
+            self.wait(lambda: self.owned_dialog(self.window), name + ' opens an owned popup')
+            dialog = self.owned_dialog(self.window)
+            self.args.root = dialog
+            require(not self.user.IsWindowEnabled(self.window), name + ' did not disable its modal owner')
+            observations = [observe(dialog, name + '-opened')]
+            if page == 1036:
+                self.select_combo(self.find_control(dialog, page), 1)
+                self.wait(lambda: visible_control(dialog, 1014), 'Remote Serial shows the host field')
+                observations.append(observe(dialog, name + '-remote'))
+            elif page:
+                self.click_window(self.find_control(dialog, page))
+                anchor = 2521 if page == 2531 else 1501  # Shortcut mode / MCP enable.
+                self.wait(lambda: visible_control(dialog, anchor) and not visible_control(dialog, 2501),
+                          name + ' shows the selected page and hides the General controls')
+                observations.append(observe(dialog, name + '-switched'))
+            if dismissal == 'nested':
+                self.click_window(self.find_control(dialog, 2206))
+                self.wait(lambda: self.owned_dialog(dialog), 'nested diagnostics file dialog')
+                nested = self.owned_dialog(dialog)
+                self.args.root = nested
+                observations.append(observe(nested, name + '-file-dialog'))
+                self.key(0x1b)
+                self.wait(lambda: not self.user.IsWindow(nested), 'nested dialog cancels')
+                self.wait(lambda: self.user.GetForegroundWindow() == dialog, 'Settings regains focus')
+                self.args.root = dialog
+            if dismissal == 'close':
+                self.chord(0x12, 0x73)  # Alt+F4 exercises the system close path (WM_CLOSE).
+            elif dismissal == 'escape':
+                self.key(0x1b)
+            else:
+                self.click_window(self.find_control(dialog, 1 if dismissal == 'save' else 2))
+            self.wait(lambda: not self.user.IsWindow(dialog), name + ' closes')
+            self.wait(lambda: self.user.GetForegroundWindow() == self.window and self.user.IsWindowEnabled(self.window),
+                      name + ' restores its owner')
+            self.args.root = 0
+            pending = [identifier for identifier in (106, 107, 111, 112)
+                       if (child := self.find_control(self.window, identifier)) and
+                       self.user.GetUpdateRect(child, None, False)]
+            time.sleep(.25)
+            if status:
+                self.wait(lambda: '终端设置已保存' in self.native_control_text(status),
+                          'Settings save reports completion in the main status control', timeout=2)
+            after, restored = snapshot(name + '-restored')
+            cover = []
+            for bounds, frame, overlay in observations:
+                intersection = (max(bounds[0], left), max(bounds[1], top),
+                                min(bounds[2], right), min(bounds[3], bottom))
+                cover.append({'bounds': bounds, 'frame': frame['path'],
+                              'changed_body_pixels': compare(pixels, overlay, intersection)})
+            areas = (body,)
+            if status:
+                require(self.control(111) == status and self.user.IsWindowVisible(status) and
+                        self.rect(status) == status_bounds, 'Status control moved during Settings save')
+                sl, st, sr, sb = status_bounds
+                require(left <= sl < sr <= right and top <= st < sb <= bottom,
+                        'Status control is outside the static client body')
+                areas = ((left, top, right, st), (left, sb, right, bottom),
+                         (left, st, sl, sb), (sr, st, right, sb))
+            delta = sum(compare(pixels, restored, area) for area in areas)
+            self.report.setdefault('popup_restoration', []).append({
+                'case': name, 'body': body, 'before': before['path'], 'after': after['path'],
+                'popups': cover, 'pending_child_ids_after_close': pending,
+                'expected_status_change_bounds': status_bounds, 'unrestored_body_pixels': delta})
+            require(any(item['changed_body_pixels'] for item in cover), name + ' never visibly covered the client body')
+            require(delta == 0, f'{name} left {delta} changed pixels in the static client body')
+            self.check(name + ' restores static client pixels inside and outside popup bounds')
+
     def settings_state(self, dialog):
         result = {}
         for identifier in (2501, 2502, 2503, 2504, 2505, 2003, 2004, 2005, 2006, 2007, 2206):
@@ -1025,7 +1157,7 @@ def arguments():
     parser.add_argument('--pid', required=True, type=int)
     parser.add_argument('--output', required=True)
     parser.add_argument('--prefix', required=True)
-    parser.add_argument('--mode', required=True, choices=('controls', 'select-combo', 'terminal', 'no-session'))
+    parser.add_argument('--mode', required=True, choices=('controls', 'select-combo', 'terminal', 'no-session', 'popup-restoration'))
     parser.add_argument('--root', type=lambda value: int(value, 0), default=0)
     parser.add_argument('--native-dir', type=Path)
     parser.add_argument('--control-id', type=int)
@@ -1046,6 +1178,8 @@ def main():
             test.select_control_option()
         elif args.mode == 'terminal':
             test.terminal()
+        elif args.mode == 'popup-restoration':
+            test.popup_restoration()
         else:
             test.no_session()
         test.report['status'] = 'PASS'

@@ -4706,8 +4706,6 @@ void MainWindow::OpenConnectionDialog(int mode) {
     discoveryCancel_ = true;
     discoveryDialog_ = nullptr;
     ++discoveryGeneration_;
-    RedrawWindow(window_, nullptr, nullptr,
-        RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
 }
 
 // The serial form can switch between local and remote. Style both sets of
@@ -11145,8 +11143,6 @@ void MainWindow::AddCommand() {
         SendMessageW(commandList_, LB_SETCURSEL, macro_.Items().size() - 1, 0);
         UpdateCommandActions();
     }
-    RedrawWindow(window_, nullptr, nullptr,
-        RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
 }
 
 void MainWindow::EditCommand(size_t index) {
@@ -11162,8 +11158,6 @@ void MainWindow::EditCommand(size_t index) {
         UpdateCommandActions();
     }
     editingCommandIndex_ = -1;
-    RedrawWindow(window_, nullptr, nullptr,
-        RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
 }
 
 void MainWindow::DeleteSelectedCommand() {
