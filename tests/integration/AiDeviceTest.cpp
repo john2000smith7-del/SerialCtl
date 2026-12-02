@@ -288,30 +288,69 @@ struct AiDeviceTestAccess {
                     const auto name = std::wstring(dark ? L"settings-dark-" : L"settings-light-") + page + L".png";
                     ui_test::SaveUiEvidence(h, name);
                 };
+                const auto sameRect = [](const RECT& a, const RECT& b) {
+                    return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+                };
+                RECT generalBounds{}, generalOk{}, generalCancel{};
+                GetWindowRect(h, &generalBounds);
+                GetWindowRect(GetDlgItem(h, IDOK), &generalOk);
+                GetWindowRect(GetDlgItem(h, IDCANCEL), &generalCancel);
                 Require(IsWindowVisible(GetDlgItem(h, 2501)) && !IsWindowEnabled(GetDlgItem(h, 2503)) &&
-                        !IsWindowVisible(GetDlgItem(h, 2540)), "General default, session controls disabled");
+                        !IsWindowVisible(GetDlgItem(h, 2540)) && !IsWindowVisible(GetDlgItem(h, 2570)),
+                        "General default, session controls disabled");
                 capture(L"general");
                 click(2501);
                 click(2531);
-                Require(!IsWindowVisible(GetDlgItem(h, 2501)) && IsWindowVisible(GetDlgItem(h, 2521)), "Keyboard page and F2 select visible");
-                click(2540);
+                RECT keysBounds{}, keysOk{}, keysCancel{};
+                GetWindowRect(h, &keysBounds);
+                GetWindowRect(GetDlgItem(h, IDOK), &keysOk);
+                GetWindowRect(GetDlgItem(h, IDCANCEL), &keysCancel);
+                Require(sameRect(generalBounds, keysBounds) && sameRect(generalOk, keysOk) &&
+                        sameRect(generalCancel, keysCancel), "Settings dialog and footer must stay fixed on Shortcuts page");
+                Require(!IsWindowVisible(GetDlgItem(h, 2501)) && IsWindowVisible(GetDlgItem(h, 2521)) &&
+                        IsWindowVisible(GetDlgItem(h, 2540)) && IsWindowVisible(GetDlgItem(h, 2570)) &&
+                        IsWindowVisible(GetDlgItem(h, 2550)), "Keyboard page, display box, Modify and Clear buttons visible");
+                Require(MainWindow::ControlText(GetDlgItem(h, 2570)) == L"修改" &&
+                        MainWindow::ControlText(GetDlgItem(h, 2540)) == L"Ctrl+S",
+                        "Shortcut row starts read-only with Modify button");
+                SendMessageW(GetDlgItem(h, 2540), BM_CLICK, 0, 0);
+                Require(MainWindow::ControlText(GetDlgItem(h, 2570)) == L"修改" &&
+                        MainWindow::ControlText(GetDlgItem(h, 2540)) == L"Ctrl+S",
+                        "Clicking read-only shortcut box must not clear or enter recording");
+                click(2570);
                 capture(L"record");
-                Require(GetFocus() == GetDlgItem(h, 2540) && key(GetFocus(), 'C', true), "Record captures Ctrl+C via dialog navigation");
+                Require(GetFocus() == GetDlgItem(h, 2570) &&
+                        MainWindow::ControlText(GetDlgItem(h, 2570)) == L"取消" &&
+                        MainWindow::ControlText(GetDlgItem(h, 2540)) == L"请按键…",
+                        "Clicking Modify enters recording mode with Cancel button and prompt");
+                Require(key(GetFocus(), VK_ESCAPE, false) && IsWindowVisible(h) &&
+                        MainWindow::ControlText(GetDlgItem(h, 2570)) == L"修改" &&
+                        MainWindow::ControlText(GetDlgItem(h, 2540)) == L"Ctrl+S",
+                        "Escape cancels shortcut recording without closing settings");
+                click(2570);
+                Require(GetFocus() == GetDlgItem(h, 2570) && key(GetFocus(), 'C', true), "Modify captures Ctrl+C via dialog navigation");
                 click(IDOK);
                 Require(IsWindowVisible(h) && MainWindow::ControlText(GetDlgItem(h, 2560)).find(L"Ctrl+C") != std::wstring::npos,
                         "Reserved key explains conflict without applying draft");
                 click(2522);
-                click(2540);
-                Require(key(GetFocus(), 'T', true, true), "Record duplicate action");
+                click(2570);
+                Require(key(GetFocus(), 'T', true, true), "Modify duplicate action");
                 click(IDOK);
                 Require(MainWindow::ControlText(GetDlgItem(h, 2560)).find(L"Ctrl+Shift+T") != std::wstring::npos,
                         "Duplicate binding identifies conflict");
                 click(2522);
-                click(2540);
-                Require(key(GetFocus(), 'K', true), "Record valid custom save key");
+                click(2570);
+                Require(key(GetFocus(), 'K', true), "Modify valid custom save key");
                 click(2551);
                 click(2532);
-                Require(IsWindowVisible(GetDlgItem(h, IdSettingsMcpEnabled)) && !IsWindowVisible(GetDlgItem(h, 2540)), "MCP page selected");
+                RECT mcpBounds{}, mcpOk{}, mcpCancel{};
+                GetWindowRect(h, &mcpBounds);
+                GetWindowRect(GetDlgItem(h, IDOK), &mcpOk);
+                GetWindowRect(GetDlgItem(h, IDCANCEL), &mcpCancel);
+                Require(sameRect(generalBounds, mcpBounds) && sameRect(generalOk, mcpOk) &&
+                        sameRect(generalCancel, mcpCancel), "Settings dialog and footer must stay fixed on MCP page");
+                Require(IsWindowVisible(GetDlgItem(h, IdSettingsMcpEnabled)) && !IsWindowVisible(GetDlgItem(h, 2540)) &&
+                        !IsWindowVisible(GetDlgItem(h, 2570)), "MCP page selected");
                 capture(L"mcp");
                 if (!dark) {
                     click(IdSettingsMcpStart);
@@ -1321,9 +1360,21 @@ struct AiDeviceTestAccess {
                                                MainWindow::ConnectionDialogProc, reinterpret_cast<LPARAM>(&main));
         Require(remote != nullptr && SendDlgItemMessageW(remote, IDC_SERIAL_LOCATION, CB_GETCURSEL, 0, 0) == 0,
                 "Serial connection dialog must default to Local");
+        RECT localWindowBounds{}, localOkBounds{}, localCancelBounds{};
+        GetWindowRect(remote, &localWindowBounds);
+        GetWindowRect(GetDlgItem(remote, IDOK), &localOkBounds);
+        GetWindowRect(GetDlgItem(remote, IDCANCEL), &localCancelBounds);
         SendDlgItemMessageW(remote, IDC_SERIAL_LOCATION, CB_SETCURSEL, 1, 0);
         SendMessageW(remote, WM_COMMAND, MAKEWPARAM(IDC_SERIAL_LOCATION, CBN_SELCHANGE),
                      reinterpret_cast<LPARAM>(GetDlgItem(remote, IDC_SERIAL_LOCATION)));
+        RECT remoteWindowBounds{}, remoteOkBounds{}, remoteCancelBounds{};
+        GetWindowRect(remote, &remoteWindowBounds);
+        GetWindowRect(GetDlgItem(remote, IDOK), &remoteOkBounds);
+        GetWindowRect(GetDlgItem(remote, IDCANCEL), &remoteCancelBounds);
+        Require(EqualRect(&localWindowBounds, &remoteWindowBounds) &&
+                EqualRect(&localOkBounds, &remoteOkBounds) &&
+                EqualRect(&localCancelBounds, &remoteCancelBounds),
+                "Serial dialog size, position, and footer buttons must stay fixed when switching Local/Remote");
         Require(main.pendingMode_ == 3 && !GetDlgItem(remote, 9010) &&
                     !(GetWindowLongPtrW(GetDlgItem(remote, IDC_PORT), GWL_STYLE) & WS_VISIBLE) &&
                     MainWindow::ControlText(GetDlgItem(remote, IDC_HOST)).empty(),

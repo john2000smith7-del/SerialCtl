@@ -7,7 +7,6 @@
 #include "../power/RemotePowerProtocol.h"
 #include "TerminalViewportGeometry.h"
 #include "UiDialogViewport.h"
-#include "HostKeyDialog.h"
 #include "UiPasswordPrompt.h"
 #include "SshCredentials.h"
 #include "UiPopupMenu.h"
@@ -59,7 +58,6 @@ constexpr UINT MessageStatus = WM_APP + 2;
 constexpr UINT MessageSftp = WM_APP + 3;
 constexpr UINT MessageSftpProgress = WM_APP + 4;
 constexpr UINT MessageConnection = WM_APP + 5;
-constexpr UINT MessageHostKey = WM_APP + 6;
 constexpr UINT MessageDiscovery = WM_APP + 7;
 constexpr UINT MessagePowerTarget = WM_APP + 199;
 constexpr UINT MessageApi = WM_APP + 8;
@@ -210,7 +208,7 @@ enum SettingsControlId {
     IdSettingsAuditExport = 2524,
     IdSettingsAuditClear = 2525,
     IdSettingsTabGeneral = 2530, IdSettingsTabKeys, IdSettingsTabMcp,
-    IdShortcutRecord = 2540, IdShortcutClear = 2550, IdShortcutNote = 2560
+    IdShortcutRecord = 2540, IdShortcutClear = 2550, IdShortcutNote = 2560, IdShortcutEdit = 2570
 };
 
 enum SftpMenuId {
@@ -379,11 +377,6 @@ struct ConnectionMessage {
     bool success = false;
     std::wstring error;
 };
-struct HostKeyRequest {
-    HostKeyChallenge challenge;
-    std::promise<bool> decision;
-};
-using HostKeyMessage = std::shared_ptr<HostKeyRequest>;
 
 struct StatusMessage {
     std::uint64_t sessionId = 0;
@@ -1104,7 +1097,6 @@ void MainWindow::DrainShutdownMessages() {
     while (PeekMessageW(&pending, window_, MessageApi, MessageApi, PM_REMOVE)) delete reinterpret_cast<ApiRequestMessage*>(pending.lParam);
     while (PeekMessageW(&pending, window_, MessageDiscovery, MessageDiscovery, PM_REMOVE)) delete reinterpret_cast<DiscoveryMessage*>(pending.lParam);
     while (PeekMessageW(&pending, window_, MessageConnection, MessageConnection, PM_REMOVE)) delete reinterpret_cast<ConnectionMessage*>(pending.lParam);
-    while (PeekMessageW(&pending, window_, MessageHostKey, MessageHostKey, PM_REMOVE)) delete reinterpret_cast<HostKeyMessage*>(pending.lParam);
     while (PeekMessageW(&pending, window_, MessageData, MessageData, PM_REMOVE)) delete reinterpret_cast<DataMessage*>(pending.lParam);
     while (PeekMessageW(&pending, window_, MessageStatus, MessageStatus, PM_REMOVE)) delete reinterpret_cast<StatusMessage*>(pending.lParam);
     while (PeekMessageW(&pending, window_, MessageTerminalParse, MessageTerminalParse, PM_REMOVE))
@@ -2170,7 +2162,7 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         }
         if (message != WM_DESTROY && message != WM_NCDESTROY && message != MessageApi &&
             message != MessageUpdate && message != MessageConnection && message != MessageDiscovery &&
-            message != MessageHostKey && message != MessageData && message != MessageStatus &&
+            message != MessageData && message != MessageStatus &&
             message != MessageTerminalParse && message != MessageMcpDispatch)
             return DefWindowProcW(window_, message, wParam, lParam);
     }
@@ -3089,19 +3081,6 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             connectionResultError_ = std::move(result->error);
         }
         FinishPendingConnection();
-        return 0;
-    }
-    case MessageHostKey: {
-        std::unique_ptr<HostKeyMessage> hostMessage(reinterpret_cast<HostKeyMessage*>(lParam));
-        if (hostMessage) {
-            const auto& request = **hostMessage;
-            bool accepted = false;
-            if (!closing_ && !connectionCancel_.load()) {
-                accepted = HostKeyDialog::Show(window_, request.challenge, uiFont_, darkMode_, Ui::Dpi,
-                    [this] { return closing_ || connectionCancel_.load(); });
-            }
-            (*hostMessage)->decision.set_value(accepted);
-        }
         return 0;
     }
     case MessageSftp:
@@ -4098,6 +4077,22 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
         return;
     }
 
+    if (item.CtlType == ODT_STATIC && item.CtlID >= IdShortcutRecord && item.CtlID < IdShortcutRecord + shortcuts::Count) {
+        HBRUSH outsideBrush = CreateSolidBrush(colors.panel);
+        FillRect(dc, &rect, outsideBrush);
+        DeleteObject(outsideBrush);
+        const bool recording = GetPropW(item.hwndItem, L"SerialCtl.ShortcutRecording") != nullptr;
+        DrawRoundedBox(dc, rect, Ui::Radius, colors.terminal, recording ? colors.accent : colors.border);
+        RECT textRect = rect;
+        textRect.left += Ui::Scale(8);
+        textRect.right -= Ui::Scale(8);
+        const std::wstring text = ControlText(item.hwndItem);
+        const COLORREF ink = recording ? UiAccentInk(darkMode_) : (text == L"未设置" ? colors.muted : colors.text);
+        DrawTextSimple(dc, text, textRect, ink, uiFont_,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        return;
+    }
+
     if (item.CtlType == ODT_BUTTON) {
         const int id = static_cast<int>(item.CtlID);
         const bool enabled = IsWindowEnabled(item.hwndItem) != FALSE;
@@ -5091,12 +5086,14 @@ void MainWindow::ConfigureConnectionDialog(HWND dialog, bool initialize) {
     }
 
     int errorY = 106;
-    int buttonY = 118;
-    int dialogHeight = 144;
+    int errorHeight = 20;
+    int buttonY = 128;
+    int dialogHeight = 154;
     if (serial) {
-        errorY = 140;
-        buttonY = 152;
-        dialogHeight = 178;
+        errorY = 142;
+        errorHeight = 20;
+        buttonY = 164;
+        dialogHeight = 190;
     } else if (ssh) {
         MoveDialogItemDlu(dialog,IDC_SSH_HISTORY_LABEL,margin,10,fullWidth,10);
         MoveDialogItemDlu(dialog,IDC_SSH_HISTORY,margin,22,174,114);
@@ -5109,28 +5106,30 @@ void MainWindow::ConfigureConnectionDialog(HWND dialog, bool initialize) {
         MoveDialogItemDlu(dialog,IDC_USER,margin,90,columnWidth,14);
         MoveDialogItemDlu(dialog,IDC_PASSWORD_LABEL,rightColumn,78,columnWidth,10);
         MoveDialogItemDlu(dialog,IDC_PASSWORD,rightColumn,90,columnWidth,14);
-        MoveDialogItemDlu(dialog,IDC_SSH_SAVE,margin,114,fullWidth,14);
+        MoveDialogItemDlu(dialog,IDC_SSH_SAVE,margin,112,fullWidth,14);
         if (initialize) CheckDlgButton(dialog, IDC_SSH_SAVE, BST_CHECKED);
-        MoveDialogItemDlu(dialog,IDC_SSH_CREDENTIAL_NOTE,margin,134,fullWidth,14);
+        MoveDialogItemDlu(dialog,IDC_SSH_CREDENTIAL_NOTE,margin,130,fullWidth,20);
         MoveDialogItemDlu(dialog, IDC_HOST_IDENTITY, margin, 156, 120, 14);
         MoveDialogItemDlu(dialog, IDC_HOST_REVERIFY, 144, 152, 82, 18);
         errorY = 174;
-        buttonY = 186;
-        dialogHeight = 212;
+        errorHeight = 20;
+        buttonY = 196;
+        dialogHeight = 222;
     } else if (share) {
-        errorY = 72;
-        buttonY = 84;
-        dialogHeight = 110;
+        errorY = 74;
+        errorHeight = serialLocation ? 24 : 20;
+        buttonY = serialLocation ? 164 : 96;
+        dialogHeight = serialLocation ? 190 : 122;
     } else if (!serial && !share) {
-        errorY = 38;
-        buttonY = 50;
-        dialogHeight = 76;
+        errorY = 40;
+        errorHeight = 20;
+        buttonY = 62;
+        dialogHeight = 88;
     }
-    moveSerial(IDC_DIALOG_ERROR, margin, errorY, fullWidth, 12);
+    moveSerial(IDC_DIALOG_ERROR, margin, errorY, fullWidth, errorHeight);
     moveSerial(IDCANCEL, dialogWidth - 156, buttonY, 68, 18);
     moveSerial(IDOK, dialogWidth - 80, buttonY, 68, 18);
     ResizeDialogClientDlu(dialog, dialogWidth, dialogHeight + serialTop);
-    if (!initialize) CenterOnOwner(dialog, window_);
     if (serial || share) UiSetButtonGlyph(GetDlgItem(dialog, IDC_SERIAL_REFRESH), UiGlyph::Refresh, L"刷新串口列表");
 
     const wchar_t* titles[] = {L"新建 SSH 连接", L"新建串口连接", L"新建 Telnet 连接", L"连接共享串口"};
@@ -5356,21 +5355,7 @@ void MainWindow::ConnectFromDialog() {
     if (pendingMode_ == 0) {
         connection = std::make_unique<PlinkConnection>(pendingHost_, pendingPort_, pendingUsername_,
             pendingPassword_, terminalViewport_.Metrics().columns, terminalViewport_.Metrics().rows,
-            [this](const HostKeyChallenge& challenge) {
-                if (connectionCancel_.load()) return false;
-                auto request = std::make_shared<HostKeyRequest>();
-                request->challenge = challenge;
-                auto decision = request->decision.get_future();
-                auto* message = new HostKeyMessage(request);
-                if (!PostMessageW(window_, MessageHostKey, 0, reinterpret_cast<LPARAM>(message))) {
-                    delete message;
-                    return false;
-                }
-                while (decision.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
-                    if (connectionCancel_.load()) return false;
-                }
-                return !connectionCancel_.load() && decision.get();
-            }, pendingHostKeyReverify_);
+            HostKeyConfirmation{}, pendingHostKeyReverify_);
         sessionName = pendingUsername_ + L"@" + pendingHost_;
     } else if (pendingMode_ == 1) {
         connection = std::make_unique<SerialConnection>(pendingSerial_);
@@ -5524,7 +5509,7 @@ void MainWindow::CompleteConnection(bool success, const std::wstring& error) {
         if (!closing_) {
             auto reason = !error.empty() ? error : lostDuringStart ? L"连接在初始化完成前已断开。" : L"连接已取消。";
             if(!pendingEmployeeNumber_.empty())reason=PlatformConnectionFailure(reason);
-            if(ai::IsAuthenticationFailure(reason))reason+=L" 请重新输入用户名和密码后重试；如主机身份有变化，可在 SSH 窗口选择重新核验主机。";
+            if(ai::IsAuthenticationFailure(reason))reason+=L" 请检查并更新用户名或密码后重新连接。";
             AppendStatus(reason,true);
         }
         return;
@@ -7853,11 +7838,16 @@ static std::wstring ShortcutLabel(unsigned chord) {
 
 LRESULT CALLBACK MainWindow::ShortcutRecordProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
     auto& state = *reinterpret_cast<SettingsDialogState*>(data);
-    const auto index = GetDlgCtrlID(h) - IdShortcutRecord;
+    const auto index = GetDlgCtrlID(h) - IdShortcutEdit;
     auto finish = [&] {
         state.recording = -1;
-        SetWindowTextW(h, ShortcutLabel(state.bindings[index]).c_str());
+        SetWindowTextW(h, L"修改");
         InvalidateRect(h, nullptr, FALSE);
+        if (HWND display = GetDlgItem(GetParent(h), IdShortcutRecord + index)) {
+            RemovePropW(display, L"SerialCtl.ShortcutRecording");
+            SetWindowTextW(display, ShortcutLabel(state.bindings[index]).c_str());
+            InvalidateRect(display, nullptr, FALSE);
+        }
     };
     if (m == WM_NCDESTROY) RemoveWindowSubclass(h, ShortcutRecordProc, id);
     if (state.recording == index) {
@@ -7880,6 +7870,7 @@ LRESULT CALLBACK MainWindow::ShortcutRecordProc(HWND h, UINT m, WPARAM w, LPARAM
             }
             return 0;
         }
+        if ((m == WM_KEYUP || m == WM_SYSKEYUP) && w == VK_SPACE) return 0;
     }
     // Capture may have just ended on keydown; discard its translated character
     // and the corresponding Space release instead of activating the button.
@@ -7911,7 +7902,22 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
     auto* self = state->owner;
     const bool hasSession = state->sessionId && self->activeSession_ &&
         self->activeSession_->id == state->sessionId;
+    auto cancelShortcutRecording = [&] {
+        if (state->recording < 0 || state->recording >= shortcuts::Count) return;
+        const int prev = state->recording;
+        state->recording = -1;
+        if (HWND editBtn = GetDlgItem(dialog, IdShortcutEdit + prev)) {
+            SetWindowTextW(editBtn, L"修改");
+            InvalidateRect(editBtn, nullptr, FALSE);
+        }
+        if (HWND display = GetDlgItem(dialog, IdShortcutRecord + prev)) {
+            RemovePropW(display, L"SerialCtl.ShortcutRecording");
+            SetWindowTextW(display, ShortcutLabel(state->bindings[prev]).c_str());
+            InvalidateRect(display, nullptr, FALSE);
+        }
+    };
     auto changePage = [&](int page) {
+        cancelShortcutRecording();
         UiRedrawScope redraw(dialog);
         UiDialogViewport::Reset(dialog);
         state->page = page;
@@ -7922,15 +7928,6 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
             InvalidateRect(tab, nullptr, FALSE);
             for (HWND control : state->pages[i]) ShowWindow(control, page == i ? SW_SHOWNA : SW_HIDE);
         }
-        const int footer = page == 0 ? 624 : page == 1 ? 364 : 312;
-        UiResizeDialog(dialog, Ui::Dpi, 436, footer + 76);
-        UiLayoutBatch layout;
-        layout.Move(GetDlgItem(dialog, IDCANCEL), Ui::Scale(220), Ui::Scale(footer), Ui::Scale(96), Ui::Scale(36));
-        layout.Move(GetDlgItem(dialog, IDOK), Ui::Scale(324), Ui::Scale(footer), Ui::Scale(96), Ui::Scale(36));
-        layout.Move(GetDlgItem(dialog, 2561), Ui::Scale(16), Ui::Scale(footer + 40), Ui::Scale(136), Ui::Scale(20));
-        layout.Move(GetDlgItem(dialog, 2562), Ui::Scale(152), Ui::Scale(footer + 40), Ui::Scale(268), Ui::Scale(20));
-        layout.Commit();
-        CenterOnOwner(dialog, self->window_);
         UiDialogViewport::Fit(dialog, Ui::Dpi);
     };
     auto refreshMcp = [&] {
@@ -7985,7 +7982,7 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
     if (message == WM_INITDIALOG) {
         SetWindowTextW(dialog, L"设置");
         ApplyDarkTitleBar(dialog, self->darkMode_);
-        UiResizeDialog(dialog, Ui::Dpi, 436, 668);
+        UiResizeDialog(dialog, Ui::Dpi, 436, 704);
         int page = -1;
         auto add = [&](const wchar_t* type, const wchar_t* text, int id, int x, int y,
                        int width, int height, DWORD style = 0) {
@@ -8062,9 +8059,9 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         tool.lpszText = state->exportTip;
         SendMessageW(self->statusTip_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
         SendMessageW(help, WM_SETFONT, reinterpret_cast<WPARAM>(self->smallFont_), FALSE);
-        add(L"BUTTON",L"Test",IdSettingsTest,16,468,96,28,check);
+        add(L"BUTTON",L"Test",IdSettingsTest,16,468,84,28,check);
         CheckDlgButton(dialog,IdSettingsTest,PowerService::ConnectionAvailable()?BST_CHECKED:BST_UNCHECKED);
-        auto testNote=add(L"STATIC",L"仅本次运行 · 验证后立即生效",IdSettingsTestNote,128,468,292,28,SS_CENTERIMAGE);
+        auto testNote=add(L"STATIC",L"仅本次运行 · 验证后立即生效",IdSettingsTestNote,104,468,316,32,SS_NOPREFIX);
         SendMessageW(testNote,WM_SETFONT,reinterpret_cast<WPARAM>(self->smallFont_),FALSE);
         add(L"STATIC", L"操作审计日志（程序目录 logs\\operations）", -1, 16, 504, 404, 24);
         add(L"BUTTON", L"退出时自动清理", IdSettingsAuditAutoDelete, 16, 532, 148, 28, check);
@@ -8077,11 +8074,12 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         const wchar_t* labels[] = {L"保存（终端 / 命令本）", L"清屏（终端）", L"毫秒时间戳（终端）"};
         for (int i = 0; i < shortcuts::Count; ++i) {
             const int y = 12 + 40 * i;
-            add(L"STATIC", labels[i], -1, 16, y, 180, 28, SS_CENTERIMAGE);
+            add(L"STATIC", labels[i], -1, 16, y, 152, 28, SS_CENTERIMAGE | SS_NOPREFIX);
             const auto text = ShortcutLabel(state->bindings[i]);
-            HWND record = add(L"BUTTON", text.c_str(), IdShortcutRecord + i, 200, y, 132, 28, button);
-            SetWindowSubclass(record, ShortcutRecordProc, 1, reinterpret_cast<DWORD_PTR>(state));
-            add(L"BUTTON", L"清除", IdShortcutClear + i, 340, y, 80, 28, button);
+            add(L"STATIC", text.c_str(), IdShortcutRecord + i, 176, y, 108, 28, SS_OWNERDRAW);
+            HWND editBtn = add(L"BUTTON", L"修改", IdShortcutEdit + i, 292, y, 60, 28, button);
+            SetWindowSubclass(editBtn, ShortcutRecordProc, 1, reinterpret_cast<DWORD_PTR>(state));
+            add(L"BUTTON", L"清除", IdShortcutClear + i, 360, y, 60, 28, button);
         }
         add(L"STATIC", L"", IdShortcutNote, 16, 132, 404, 48);
         add(L"STATIC", L"F2 · 本地串口与远程共享串口", -1, 16, 184, 404, 24);
@@ -8101,10 +8099,10 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         add(L"STATIC", L"", IdSettingsMcpStatus, 16, 140, 404, 56);
         add(L"BUTTON", L"启动服务", IdSettingsMcpStart, 16, 204, 120, 32, button);
         page = -1;
-        add(L"BUTTON", L"取消", IDCANCEL, 220, 624, 96, 36, button);
-        add(L"BUTTON", L"保存", IDOK, 324, 624, 96, 36, button);
-        HWND version = add(L"STATIC", L"SerialCtl " SERIALCTL_VERSION, 2561, 16, 664, 136, 20, SS_LEFT);
-        HWND credit = add(L"STATIC", L"Application design by jiojio", 2562, 152, 664, 268, 20, SS_RIGHT);
+        add(L"BUTTON", L"取消", IDCANCEL, 220, 628, 96, 36, button);
+        add(L"BUTTON", L"保存", IDOK, 324, 628, 96, 36, button);
+        HWND version = add(L"STATIC", L"SerialCtl " SERIALCTL_VERSION, 2561, 16, 670, 136, 24, SS_LEFT);
+        HWND credit = add(L"STATIC", L"Application design by jiojio", 2562, 152, 670, 268, 24, SS_RIGHT);
         SetPropW(version, L"SerialCtl.Secondary", reinterpret_cast<HANDLE>(1));
         SetPropW(credit, L"SerialCtl.Secondary", reinterpret_cast<HANDLE>(1));
         SendMessageW(version, WM_SETFONT, reinterpret_cast<WPARAM>(self->smallFont_), FALSE);
@@ -8115,6 +8113,7 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         layout.ComboVisibleHeight(f2, Ui::Scale(28));
         layout.Commit();
         refresh(false);
+        CenterOnOwner(dialog, self->window_);
         changePage(0);
         refreshMcp();
         UiRunAfterFirstPaint(dialog);
@@ -8133,7 +8132,7 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         RECT client{};
         GetClientRect(dialog, &client);
         FillRect(reinterpret_cast<HDC>(wParam), &client, self->panelBrush_);
-        UiSeparator(reinterpret_cast<HDC>(wParam), Ui::Scale(16), client.right - Ui::Scale(16), client.bottom - Ui::Scale(40),
+        UiSeparator(reinterpret_cast<HDC>(wParam), Ui::Scale(16), client.right - Ui::Scale(16), client.bottom - Ui::Scale(38),
                     Colors(self->darkMode_).border);
         return TRUE;
     }
@@ -8179,14 +8178,28 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
             if (id == IdSettingsTabMcp) refreshMcp();
             return TRUE;
         }
-        if (id >= IdShortcutRecord && id < IdShortcutRecord + shortcuts::Count) {
-            state->recording = id - IdShortcutRecord;
-            SetFocus(GetDlgItem(dialog, id));
-            SetDlgItemTextW(dialog, id, L"请按键…");
-            InvalidateRect(GetDlgItem(dialog, id), nullptr, FALSE);
+        if (id >= IdShortcutEdit && id < IdShortcutEdit + shortcuts::Count) {
+            const int index = static_cast<int>(id - IdShortcutEdit);
+            if (state->recording == index) {
+                cancelShortcutRecording();
+            } else {
+                cancelShortcutRecording();
+                state->recording = index;
+                HWND editBtn = GetDlgItem(dialog, id);
+                HWND display = GetDlgItem(dialog, IdShortcutRecord + index);
+                SetWindowTextW(editBtn, L"取消");
+                InvalidateRect(editBtn, nullptr, FALSE);
+                if (display) {
+                    SetPropW(display, L"SerialCtl.ShortcutRecording", reinterpret_cast<HANDLE>(1));
+                    SetWindowTextW(display, L"请按键…");
+                    InvalidateRect(display, nullptr, FALSE);
+                }
+                SetFocus(editBtn);
+            }
             return TRUE;
         }
         if (id == IdShortcutReset || (id >= IdShortcutClear && id < IdShortcutClear + shortcuts::Count)) {
+            cancelShortcutRecording();
             if (id == IdShortcutReset) {
                 state->bindings = shortcuts::Defaults;
                 SendDlgItemMessageW(dialog, IdShortcutMode, CB_SETCURSEL, 0, 0);
@@ -8260,6 +8273,7 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
             return TRUE;
         }
         if (id == IDOK) {
+            cancelShortcutRecording();
             for (size_t i = 0; i < shortcuts::Count; ++i) {
                 const auto chord = state->bindings[i];
                 if (!chord) continue;
@@ -8271,7 +8285,7 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
                 const auto error = std::wstring(shortcuts::Names[i]) + L"：" + ShortcutLabel(chord) +
                     L" 已被“" + occupied + L"”占用。";
                 SetDlgItemTextW(dialog, IdShortcutNote, error.c_str());
-                SetFocus(GetDlgItem(dialog, IdShortcutRecord + static_cast<int>(i)));
+                SetFocus(GetDlgItem(dialog, IdShortcutEdit + static_cast<int>(i)));
                 return TRUE;
             }
             self->shortcutBindings_ = state->bindings;
@@ -10958,8 +10972,8 @@ void MainWindow::LayoutCommandDialog(HWND dialog) {
         MoveDialogItemDlu(dialog, IDC_COMMAND_INTERVAL, Margin, intervalFieldY, 214, 14);
     }
     const int errorY = macro ? intervalFieldY + 18 : addY + 22;
-    const int buttonY = errorY + 12;
-    MoveDialogItemDlu(dialog, IDC_COMMAND_ERROR, Margin, errorY, 214, 10);
+    const int buttonY = errorY + 20;
+    MoveDialogItemDlu(dialog, IDC_COMMAND_ERROR, Margin, errorY, 214, 18);
     MoveDialogItemDlu(dialog, IDCANCEL, DialogWidth - 156, buttonY, 68, 18);
     MoveDialogItemDlu(dialog, IDOK, DialogWidth - 80, buttonY, 68, 18);
     ResizeDialogClientDlu(dialog, DialogWidth, buttonY + 26);

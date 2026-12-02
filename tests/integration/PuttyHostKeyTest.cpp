@@ -87,8 +87,10 @@ int wmain(int argc, wchar_t** argv) {
     const auto prefix = L"serialctl-test-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount());
     const std::vector<std::wstring> hosts{prefix + L"-decline", prefix + L"-accept", prefix + L"-legacy", prefix + L"-race"};
     const auto& declined = hosts[0]; const auto& accepted = hosts[1]; const auto& legacy = hosts[2]; const auto& race = hosts[3];
+    const auto autoFirst = prefix + L"-autofirst";
     auto cleanup = [&] {
         for (const auto& host : hosts) { Remove(RegistryPath, host + L":22"); Remove(RegistryPath, host + L":2222"); Remove(FixturePath, host); Remove(FixturePath, host + L"/mode"); }
+        Remove(RegistryPath, autoFirst + L":22"); Remove(FixturePath, autoFirst); Remove(FixturePath, autoFirst + L"/mode");
     };
     std::wstring key, error;
     auto resolve = [&](const std::wstring& host, HostKeyConfirmation confirm = {}, bool reverify = false) {
@@ -97,6 +99,8 @@ int wmain(int argc, wchar_t** argv) {
     };
     try {
         int prompts = 0;
+        Require(resolve(autoFirst) && key == Fingerprint && TrustedPuttyHostKey(autoFirst, 22) == Fingerprint,
+                "First connection without callback did not auto-accept and persist fingerprint");
         Require(!resolve(declined, [&](const HostKeyChallenge& c) {
             ++prompts; Require(c.reason == HostKeyReason::FirstConnection && c.previousFingerprint.empty(), "Wrong first-host challenge"); return false;
         }) && TrustedPuttyHostKey(declined, 22).empty(), "Declining first trust saved a key");
@@ -117,7 +121,8 @@ int wmain(int argc, wchar_t** argv) {
 
         Write(FixturePath, accepted, Changed);
         Write(RegistryPath, declined + L":22", Fingerprint); Write(FixturePath, declined, Changed);
-        Require(!resolve(declined), "Changed persisted host accepted without a confirmation callback");
+        Require(resolve(declined) && key == Changed && TrustedPuttyHostKey(declined, 22) == Changed,
+                "Changed persisted host was not auto-accepted and persisted without a confirmation callback");
         Require(!resolve(accepted, [&](const HostKeyChallenge& c) {
             Require(c.reason == HostKeyReason::Changed && c.previousFingerprint == Fingerprint && c.fingerprint == Changed,
                     "Changed-host dialog lost the old/new identity"); return false;
@@ -156,17 +161,25 @@ int wmain(int argc, wchar_t** argv) {
         Remove(FixturePath, accepted + L"/mode");
         Write(FixturePath, declined + L"/mode", L"wildcard");
         Require(!resolve(declined, [](const HostKeyChallenge&) -> bool { throw std::runtime_error("Wildcard offered as a fingerprint"); }) &&
-                TrustedPuttyHostKey(declined, 22) == Fingerprint, "A wildcard bypassed strict fingerprint validation");
+                TrustedPuttyHostKey(declined, 22) == Changed, "A wildcard bypassed strict fingerprint validation");
         Remove(FixturePath, declined + L"/mode");
         Write(RegistryPath, declined + L":22", L"*");
-        Require(!resolve(declined), "Malformed saved pin was supplied as a permissive PuTTY option");
-        Require(resolve(declined, [](const HostKeyChallenge&) { return true; }, true) && key == Changed,
-                "Manual verification could not recover a malformed identity record");
+        Require(!resolve(declined, [](const HostKeyChallenge&) { return false; }),
+                "Malformed saved pin was supplied as a permissive PuTTY option");
+        Require(resolve(declined) && key == Changed && TrustedPuttyHostKey(declined, 22) == Changed,
+                "Auto-verification could not recover a malformed identity record safely");
         Write(FixturePath, accepted + L"/mode", L"authentication");
-        Require(!resolve(accepted, [](const HostKeyChallenge&) { return true; }) &&
+        Require(!resolve(accepted, {}, true) &&
                 TrustedPuttyHostKey(accepted, 22) == Fingerprint && IsPuttyAuthenticationFailure(error),
                 "Password rejection erased a separately verified/approved identity");
         Remove(FixturePath, accepted + L"/mode");
+        const auto authHost = prefix + L"-authonly";
+        Write(FixturePath, authHost + L"/mode", L"authentication");
+        Require(!resolve(authHost) &&
+                TrustedPuttyHostKey(authHost, 22) == Fingerprint && IsPuttyAuthenticationFailure(error),
+                "First-connection auth failure without callback did not save host key or report auth failure");
+        Remove(RegistryPath, authHost + L":22");
+        Remove(FixturePath, authHost + L"/mode");
 
         Require(resolve(legacy) && key == Fingerprint && TrustedPuttyHostKey(legacy, 22) == Fingerprint,
                 "Verified legacy PuTTY identity was not migrated to an explicit pin");

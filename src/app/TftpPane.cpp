@@ -240,7 +240,7 @@ void TftpPane::Layout() {
     const int lane = D(16);
     const int contentWidth = std::max(D(80), width - lane);
     const int hField = D(28);
-    const int hLabel = D(20);
+    const int hLabel = D(24);
     const int gap = D(8);
     const int btnWidth = D(28);
     const int btnGap = D(8);

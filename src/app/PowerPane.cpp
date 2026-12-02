@@ -920,11 +920,11 @@ void PowerPane::DetailsLayout(int width, int top) {
                               : flow({KeywordConfigId}, optionY + 34);
         }
         if (keywordEnabled_ || run) {
-            move(KeywordStatusId, 0, y, w, 48);
-            label(L"关键字统计", 0, y + 52, w);
-            move(KeywordStatsId, 0, y + 80, w, 156);
+            move(KeywordStatusId, 0, y, w, 56);
+            label(L"关键字统计", 0, y + 60, w);
+            move(KeywordStatsId, 0, y + 88, w, 156);
             LayoutKeywords(w);
-            y += 248;
+            y += 256;
         }
         label(L"任务状态", 0, y + 12, w);
         detailStatusTop_ = top + d(y + 44);
@@ -1046,8 +1046,8 @@ void PowerPane::PaintBody(HDC dc) {
             const int col=(width-d(32))/3;
             for (int n=0;n<3;++n) {
                 const int x=left+d(16)+n*col;
-                text(labels[n],{x,top+d(40),x+col,top+d(60)},smallFont_,c.muted);
-                text(Value(channel[keys[n]]),{x,top+d(60),x+col,top+d(92)},valueFont_,c.text);
+                text(labels[n],{x,top+d(40),x+col,top+d(64)},smallFont_,c.muted);
+                text(Value(channel[keys[n]]),{x,top+d(64),x+col,top+d(94)},valueFont_,c.text);
             }
             const bool inlineFields=width>=d(440);
             const int half=(width-d(44))/2;
@@ -1107,9 +1107,10 @@ void PowerPane::PaintDetails(HDC dc,int width,int) {
             task.value("phase",std::string())=="on_confirmed"?L"上电已确认":L"恢复已停止";
         else if(running)status = (task.value("paused",false)?L"已暂停":L"运行中")+std::wstring(L" · 第 ")+std::to_wstring(task.value("completed",0)+1)+L" / "+std::to_wstring(task.value("count",1))+L" 轮";
         if(state_.contains("error"))status=Wide(state_["error"]);
-        text(status,{detailsInset_,detailStatusTop_,detailsInset_+width,detailStatusTop_+d(56)},
+        const bool recoverRunning = task.value("type", std::string()) == "recover" && running;
+        text(status,{detailsInset_,detailStatusTop_,detailsInset_+width,detailStatusTop_+d(recoverRunning ? 56 : 84)},
             state_.contains("error")?c.danger:c.text,font_,DT_LEFT|DT_WORDBREAK);
-        if(task.value("type",std::string())=="recover"&&running){
+        if(recoverRunning){
             text(L"确认断电后等待满 10 秒，再上电并读取设备启动日志。",
                 {detailsInset_,detailStatusTop_+d(64),detailsInset_+width,detailStatusTop_+d(112)},c.muted,nullptr,DT_LEFT|DT_WORDBREAK);
         }
@@ -1400,12 +1401,14 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         SetWindowTextW(h, L"连接电源");
         int dpi = data->pane->dpi_;
         auto d = [dpi](int v) { return MulDiv(v, dpi, 96); };
-        UiResizeDialog(h, dpi, 436, 356);
+        UiResizeDialog(h, dpi, 436, 376);
         auto add = [&](const wchar_t *cls, const wchar_t *text, int id, int x, int y, int width, DWORD style = 0,
                        int height = 28) {
             const bool combo = _wcsicmp(cls, L"COMBOBOX") == 0;
             if (combo)
                 style |= CBS_OWNERDRAWFIXED | CBS_HASSTRINGS;
+            if (_wcsicmp(cls, L"STATIC") == 0)
+                style |= SS_NOPREFIX;
             auto c =
                 CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, d(x), d(y), d(width), d(height), h,
                                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
@@ -1445,7 +1448,7 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         data->port = add(L"COMBOBOX", L"", 102, 16, 108, 300, WS_TABSTOP | CBS_DROPDOWNLIST, 200);
         data->host = add(L"EDIT", L"", 115, 16, 108, 300, ES_AUTOHSCROLL | WS_TABSTOP);
         SendMessageW(data->host, EM_SETLIMITTEXT, 15, 0);
-        UiSetButtonGlyph(add(L"BUTTON", L"刷新", 103, 328, 108, 88, WS_TABSTOP | BS_OWNERDRAW), UiGlyph::Refresh, L"刷新设备列表");
+        UiSetButtonGlyph(add(L"BUTTON", L"刷新", 103, 328, 108, 92, WS_TABSTOP | BS_OWNERDRAW), UiGlyph::Refresh, L"刷新设备列表");
         add(L"STATIC", L"波特率", 110, 16, 156, 92);
         add(L"STATIC", L"数据位", 111, 120, 156, 92);
         add(L"STATIC", L"校验", 112, 224, 156, 92);
@@ -1461,10 +1464,10 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             SendMessageW(data->stop, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text));
         SendMessageW(data->stop, CB_SETCURSEL, 0, 0);
         data->error = add(L"STATIC", L"", 108, 16, 156, 404, 0, 56);
-        add(L"STATIC", L"提示：本次连接会关闭 CH1、CH2、CH3 正在提供的输出，并清零三路设定值。", 116, 16, 264, 404, 0, 32);
+        add(L"STATIC", L"提示：本次连接会关闭 CH1、CH2、CH3 正在提供的输出，并清零三路设定值。", 116, 16, 268, 404, 0, 48);
         data->driver = add(L"BUTTON", L"安装 USB 驱动", 109, 16, 224, 144, WS_TABSTOP | BS_OWNERDRAW);
-        add(L"BUTTON", L"取消", IDCANCEL, 216, 304, 96, WS_TABSTOP | BS_OWNERDRAW, 36);
-        add(L"BUTTON", L"连接", IDOK, 324, 304, 96, WS_TABSTOP | BS_OWNERDRAW, 36);
+        add(L"BUTTON", L"取消", IDCANCEL, 216, 324, 96, WS_TABSTOP | BS_OWNERDRAW, 36);
+        add(L"BUTTON", L"连接", IDOK, 324, 324, 96, WS_TABSTOP | BS_OWNERDRAW, 36);
         RECT owner{}, rect{};
         GetWindowRect(GetParent(h), &owner);
         GetWindowRect(h, &rect);
@@ -1589,11 +1592,11 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             KillTimer(h, 209);
             auto d = [data](int x) { return MulDiv(x, data->pane->dpi_, 96); };
             const bool driverNeeded = kind == 0 && !PowerService::VisaAvailable();
-            constexpr int footer = 304;
+            constexpr int footer = 324;
             MoveWindow(GetDlgItem(h, IDCANCEL), d(216), d(footer), d(96), d(36), TRUE);
             MoveWindow(GetDlgItem(h, IDOK), d(324), d(footer), d(96), d(36), TRUE);
-            MoveWindow(data->error, d(16), d(kind == 1 ? 224 : 156), d(404), d(kind == 1 ? 32 : 56), TRUE);
-            MoveWindow(GetDlgItem(h, 116), d(16), d(footer - 40), d(404), d(32), TRUE);
+            MoveWindow(data->error, d(16), d(kind == 1 ? 220 : 156), d(404), d(kind == 1 ? 44 : 56), TRUE);
+            MoveWindow(GetDlgItem(h, 116), d(16), d(268), d(404), d(48), TRUE);
             MoveWindow(data->driver, d(16), d(224), d(144), d(28), TRUE);
             for (int i = 104; i <= 107; ++i)
                 ShowWindow(GetDlgItem(h, i), kind == 1 ? SW_SHOW : SW_HIDE);
@@ -1609,7 +1612,7 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             RECT bounds{};
             GetWindowRect(field, &bounds);
             MapWindowPoints(HWND_DESKTOP, h, reinterpret_cast<POINT *>(&bounds), 2);
-            MoveWindow(refresh, d(328), bounds.top, d(88), bounds.bottom - bounds.top, TRUE);
+            MoveWindow(refresh, d(328), bounds.top, d(92), bounds.bottom - bounds.top, TRUE);
             ShowWindow(data->driver, driverNeeded ? SW_SHOW : SW_HIDE);
             if (kind == 2) {
                 EnableWindow(GetDlgItem(h, IDOK), FALSE);

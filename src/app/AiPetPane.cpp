@@ -945,8 +945,8 @@ INT_PTR CALLBACK AiPetPane::SettingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                                     : BST_UNCHECKED,
                                 0);
         EnableWindow(GetDlgItem(h, 107), data->draft.desktop);
-        child(L"STATIC", L"宠物角色", -1, SS_LEFT, 16, 240, 156, 20);
-        child(L"STATIC", L"宠物大小", -1, SS_LEFT, 188, 240, 156, 20);
+        child(L"STATIC", L"宠物角色", -1, SS_LEFT | SS_NOPREFIX, 16, 240, 156, 24);
+        child(L"STATIC", L"宠物大小", -1, SS_LEFT | SS_NOPREFIX, 188, 240, 156, 24);
         constexpr DWORD comboStyle = CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_TABSTOP;
         HWND characters = child(L"COMBOBOX", L"", 109, comboStyle, 16, 264, 156, 180);
         UiStyleField(characters, &data->style);
@@ -958,6 +958,10 @@ INT_PTR CALLBACK AiPetPane::SettingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         for (const wchar_t *text : {L"小（96）", L"中（120）", L"大（144）"})
             SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text));
         SendMessageW(combo, CB_SETCURSEL, data->draft.size == 96 ? 0 : data->draft.size == 120 ? 1 : 2, 0);
+        UiLayoutBatch comboLayout;
+        comboLayout.ComboVisibleHeight(characters, self->D(28));
+        comboLayout.ComboVisibleHeight(combo, self->D(28));
+        comboLayout.Commit();
         child(L"BUTTON", L"恢复默认位置", 105, BS_OWNERDRAW | WS_TABSTOP, 16, 304, 140, 28);
         child(L"BUTTON", L"取消", IDCANCEL, BS_OWNERDRAW | WS_TABSTOP, 140, 356, 96, 36);
         child(L"BUTTON", L"保存", IDOK, BS_OWNERDRAW | WS_TABSTOP, 248, 356, 96, 36);

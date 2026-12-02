@@ -39,142 +39,180 @@ bool PlinkConnection::Start(DataCallback onData, StatusCallback onStatus, std::w
         error = L"未找到 plink.exe。请将官方 PuTTY plink.exe 放在 serialctl.exe 同一目录。";
         return false;
     }
-    if (!ResolvePuttyHostKey(plink, host_, port_, username_, password_,
-            hostKey_, error, &cancelStarting_, confirmHostKey_, reverifyHostKey_)) {
-        return false;
-    }
-    passwordPipe_.Reset();
-    if (!password_.empty() && !passwordPipe_.Open(password_, error)) return false;
+    bool reverify = reverifyHostKey_;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        hostKey_.clear();
+        if (!ResolvePuttyHostKey(plink, host_, port_, username_, password_,
+                hostKey_, error, &cancelStarting_, {}, reverify)) {
+            return false;
+        }
+        passwordPipe_.Reset();
+        if (!password_.empty() && !passwordPipe_.Open(password_, error)) return false;
 
-    SECURITY_ATTRIBUTES security{};
-    security.nLength = sizeof(security);
-    security.bInheritHandle = TRUE;
-    HANDLE outputWrite = nullptr;
-    HANDLE inputRead = nullptr;
-    if (!CreateChildIoPipe(outputRead_, outputWrite, false) ||
-        !CreateChildIoPipe(inputWrite_, inputRead, true)) {
-        error = L"创建 SSH 管道失败：" + Win32ErrorMessage();
-        if (outputRead_) CloseHandle(outputRead_);
-        if (outputWrite) CloseHandle(outputWrite);
-        if (inputRead) CloseHandle(inputRead);
-        if (inputWrite_) CloseHandle(inputWrite_);
-        outputRead_ = inputWrite_ = nullptr;
-        return false;
-    }
-    if (!SetHandleInheritable(outputRead_, false,
-            L"设置 SSH 输出管道读取端继承属性失败", error) ||
-        !SetHandleInheritable(inputWrite_, false,
-            L"设置 SSH 输入管道写入端继承属性失败", error)) {
-        CloseHandle(outputRead_);
-        CloseHandle(outputWrite);
+        SECURITY_ATTRIBUTES security{};
+        security.nLength = sizeof(security);
+        security.bInheritHandle = TRUE;
+        HANDLE outputWrite = nullptr;
+        HANDLE inputRead = nullptr;
+        if (!CreateChildIoPipe(outputRead_, outputWrite, false) ||
+            !CreateChildIoPipe(inputWrite_, inputRead, true)) {
+            error = L"创建 SSH 管道失败：" + Win32ErrorMessage();
+            if (outputRead_) CloseHandle(outputRead_);
+            if (outputWrite) CloseHandle(outputWrite);
+            if (inputRead) CloseHandle(inputRead);
+            if (inputWrite_) CloseHandle(inputWrite_);
+            outputRead_ = inputWrite_ = nullptr;
+            return false;
+        }
+        if (!SetHandleInheritable(outputRead_, false,
+                L"设置 SSH 输出管道读取端继承属性失败", error) ||
+            !SetHandleInheritable(inputWrite_, false,
+                L"设置 SSH 输入管道写入端继承属性失败", error)) {
+            CloseHandle(outputRead_);
+            CloseHandle(outputWrite);
+            CloseHandle(inputRead);
+            CloseHandle(inputWrite_);
+            outputRead_ = inputWrite_ = nullptr;
+            return false;
+        }
+
+        if (!CreateResizeChannel(error)) {
+            CloseHandle(outputRead_);
+            CloseHandle(outputWrite);
+            CloseHandle(inputRead);
+            CloseHandle(inputWrite_);
+            outputRead_ = inputWrite_ = nullptr;
+            return false;
+        }
+
+        const bool hasPuttySession = CreatePuttySession();
+        std::wstring command = QuoteCommandLineArgument(plink);
+        if (hasPuttySession) command += L" -load " + QuoteCommandLineArgument(puttySessionName_);
+        command += L" -batch -v -ssh -t -no-antispoof -no-sanitise-stdout -no-sanitise-stderr -P " +
+            std::to_wstring(port_) +
+            L" -l " + QuoteCommandLineArgument(username_);
+        command += L" -serialctl-resize-event " +
+            std::to_wstring(reinterpret_cast<UINT_PTR>(resizeEvent_)) +
+            L" -serialctl-resize-map " +
+            std::to_wstring(reinterpret_cast<UINT_PTR>(resizeMapping_));
+        if (!password_.empty()) {
+            command += L" -pwfile " + QuoteCommandLineArgument(passwordPipe_.Name());
+        }
+        if (!hostKey_.empty())
+            command += L" -hostkey " + QuoteCommandLineArgument(hostKey_);
+        command += L" " + QuoteCommandLineArgument(host_);
+        std::vector<wchar_t> commandBuffer(command.begin(), command.end());
+        commandBuffer.push_back(L'\0');
+
+        // With a PTY, remote shell output stays on stdout. Keep PuTTY's local
+        // verbose diagnostics separate: its accepted-shell event confirms this
+        // actual interactive session, rather than merely a successful login probe.
+        HANDLE diagnosticWrite = nullptr;
+        if (!CreatePipe(&diagnosticRead_, &diagnosticWrite, &security, 65536) ||
+            !SetHandleInheritable(diagnosticRead_, false, L"设置 SSH 诊断管道失败", error)) {
+            if (diagnosticWrite) CloseHandle(diagnosticWrite);
+            CloseHandle(inputRead); CloseHandle(outputWrite); Stop();
+            return false;
+        }
+        RestrictedProcessStartup startup;
+        if (!startup.Initialize(inputRead, outputWrite, diagnosticWrite,
+                {resizeEvent_, resizeMapping_}, error)) {
+            CloseHandle(diagnosticWrite);
+            CloseHandle(diagnosticRead_); diagnosticRead_ = nullptr;
+            DeletePuttySession();
+            CloseResizeChannel();
+            CloseHandle(inputRead);
+            CloseHandle(outputWrite);
+            CloseHandle(outputRead_);
+            CloseHandle(inputWrite_);
+            outputRead_ = inputWrite_ = nullptr;
+            return false;
+        }
+        PROCESS_INFORMATION processInfo{};
+        const BOOL created = CreateProcessW(
+            plink.c_str(),
+            commandBuffer.data(),
+            nullptr,
+            nullptr,
+            TRUE,
+            CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+            nullptr,
+            nullptr,
+            startup.StartupInfo(),
+            &processInfo);
+        const DWORD createError = created ? ERROR_SUCCESS : GetLastError();
         CloseHandle(inputRead);
-        CloseHandle(inputWrite_);
-        outputRead_ = inputWrite_ = nullptr;
-        return false;
-    }
-
-    if (!CreateResizeChannel(error)) {
-        CloseHandle(outputRead_);
         CloseHandle(outputWrite);
-        CloseHandle(inputRead);
-        CloseHandle(inputWrite_);
-        outputRead_ = inputWrite_ = nullptr;
-        return false;
-    }
-
-    const bool hasPuttySession = CreatePuttySession();
-    std::wstring command = QuoteCommandLineArgument(plink);
-    if (hasPuttySession) command += L" -load " + QuoteCommandLineArgument(puttySessionName_);
-    command += L" -batch -v -ssh -t -no-antispoof -no-sanitise-stdout -no-sanitise-stderr -P " +
-        std::to_wstring(port_) +
-        L" -l " + QuoteCommandLineArgument(username_);
-    command += L" -serialctl-resize-event " +
-        std::to_wstring(reinterpret_cast<UINT_PTR>(resizeEvent_)) +
-        L" -serialctl-resize-map " +
-        std::to_wstring(reinterpret_cast<UINT_PTR>(resizeMapping_));
-    if (!password_.empty()) {
-        command += L" -pwfile " + QuoteCommandLineArgument(passwordPipe_.Name());
-    }
-    if (!hostKey_.empty())
-        command += L" -hostkey " + QuoteCommandLineArgument(hostKey_);
-    command += L" " + QuoteCommandLineArgument(host_);
-    std::vector<wchar_t> commandBuffer(command.begin(), command.end());
-    commandBuffer.push_back(L'\0');
-
-    // With a PTY, remote shell output stays on stdout. Keep PuTTY's local
-    // verbose diagnostics separate: its accepted-shell event confirms this
-    // actual interactive session, rather than merely a successful login probe.
-    HANDLE diagnosticWrite = nullptr;
-    if (!CreatePipe(&diagnosticRead_, &diagnosticWrite, &security, 65536) ||
-        !SetHandleInheritable(diagnosticRead_, false, L"设置 SSH 诊断管道失败", error)) {
-        if (diagnosticWrite) CloseHandle(diagnosticWrite);
-        CloseHandle(inputRead); CloseHandle(outputWrite); Stop();
-        return false;
-    }
-    RestrictedProcessStartup startup;
-    if (!startup.Initialize(inputRead, outputWrite, diagnosticWrite,
-            {resizeEvent_, resizeMapping_}, error)) {
         CloseHandle(diagnosticWrite);
-        CloseHandle(diagnosticRead_); diagnosticRead_ = nullptr;
-        DeletePuttySession();
-        CloseResizeChannel();
-        CloseHandle(inputRead);
-        CloseHandle(outputWrite);
-        CloseHandle(outputRead_);
-        CloseHandle(inputWrite_);
-        outputRead_ = inputWrite_ = nullptr;
-        return false;
-    }
-    PROCESS_INFORMATION processInfo{};
-    const BOOL created = CreateProcessW(
-        plink.c_str(),
-        commandBuffer.data(),
-        nullptr,
-        nullptr,
-        TRUE,
-        CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
-        nullptr,
-        nullptr,
-        startup.StartupInfo(),
-        &processInfo);
-    const DWORD createError = created ? ERROR_SUCCESS : GetLastError();
-    CloseHandle(inputRead);
-    CloseHandle(outputWrite);
-    CloseHandle(diagnosticWrite);
 
-    if (!created) {
-        DeletePuttySession();
-        CloseResizeChannel();
-        CloseHandle(diagnosticRead_); diagnosticRead_ = nullptr;
-        error = L"启动 plink.exe 失败：" + Win32ErrorMessage(createError);
-        CloseHandle(outputRead_);
-        CloseHandle(inputWrite_);
-        outputRead_ = inputWrite_ = nullptr;
-        return false;
-    }
+        if (!created) {
+            DeletePuttySession();
+            CloseResizeChannel();
+            CloseHandle(diagnosticRead_); diagnosticRead_ = nullptr;
+            error = L"启动 plink.exe 失败：" + Win32ErrorMessage(createError);
+            CloseHandle(outputRead_);
+            CloseHandle(inputWrite_);
+            outputRead_ = inputWrite_ = nullptr;
+            return false;
+        }
 
-    process_ = processInfo.hProcess;
-    processThread_ = processInfo.hThread;
-    const auto deadline = GetTickCount64() + 15000;
-    std::string diagnostics;
-    bool shellReady = false;
-    while (!shellReady) {
-        passwordPipe_.Poll();
-        DWORD available = 0;
-        if (PeekNamedPipe(diagnosticRead_, nullptr, 0, nullptr, &available, nullptr) && available) {
-            std::array<char, 4096> buffer{}; DWORD read = 0;
-            if (ReadFile(diagnosticRead_, buffer.data(), std::min<DWORD>(available, static_cast<DWORD>(buffer.size())), &read, nullptr))
-                diagnostics.append(buffer.data(), read);
+        process_ = processInfo.hProcess;
+        processThread_ = processInfo.hThread;
+        const auto deadline = GetTickCount64() + 15000;
+        std::string diagnostics;
+        bool shellReady = false;
+        bool hostKeyRetry = false;
+        while (!shellReady) {
+            passwordPipe_.Poll();
+            auto drainDiagnostics = [&] {
+                for (;;) {
+                    DWORD available = 0;
+                    if (!PeekNamedPipe(diagnosticRead_, nullptr, 0, nullptr, &available, nullptr) || !available) break;
+                    std::array<char, 4096> buffer{};
+                    DWORD read = 0;
+                    if (!ReadFile(diagnosticRead_, buffer.data(),
+                                  std::min<DWORD>(available, static_cast<DWORD>(buffer.size())), &read, nullptr) ||
+                        !read)
+                        break;
+                    diagnostics.append(buffer.data(), read);
+                    if (diagnostics.size() > 256 * 1024) break;
+                }
+            };
+            drainDiagnostics();
             shellReady = diagnostics.find("Started a shell/command") != std::string::npos;
+            if (shellReady) break;
+            const bool exited = WaitForSingleObject(process_, 10) != WAIT_TIMEOUT;
+            if (exited) {
+                drainDiagnostics();
+                shellReady = diagnostics.find("Started a shell/command") != std::string::npos;
+                if (shellReady) break;
+            }
+            if (diagnostics.size() > 256 * 1024 || passwordPipe_.Failed() || cancelStarting_ ||
+                GetTickCount64() >= deadline || exited) {
+                const auto fatal = diagnostics.rfind("FATAL ERROR:");
+                const auto detail = fatal == std::string::npos
+                    ? diagnostics.substr(diagnostics.size() > 800 ? diagnostics.size() - 800 : 0)
+                    : diagnostics.substr(fatal);
+                const std::wstring detailWide =
+                    MultiByteToWide(reinterpret_cast<const uint8_t*>(detail.data()), detail.size(), CP_UTF8);
+                if (!cancelStarting_ && attempt == 0 && IsPuttyHostKeyFailure(detailWide)) {
+                    Stop();
+                    stopping_ = false;
+                    ResetEvent(stopEvent_);
+                    reverify = true;
+                    hostKeyRetry = true;
+                    break;
+                }
+                if (cancelStarting_) error = L"SSH 登录已取消";
+                else if (IsPuttyAuthenticationFailure(detailWide))
+                    error = L"SSH 认证失败，请检查用户名、密码或服务器认证方式。";
+                else
+                    error = L"SSH 会话未成功建立：" + detailWide;
+                Stop();
+                return false;
+            }
         }
-        if (diagnostics.size() > 256 * 1024 || passwordPipe_.Failed() || cancelStarting_ ||
-            GetTickCount64() >= deadline || WaitForSingleObject(process_, 10) != WAIT_TIMEOUT) {
-            const auto fatal = diagnostics.rfind("FATAL ERROR:");
-            const auto detail = fatal == std::string::npos ? diagnostics.substr(diagnostics.size() > 800 ? diagnostics.size()-800 : 0) : diagnostics.substr(fatal);
-            error = cancelStarting_ ? L"SSH 登录已取消" : L"SSH 会话未成功建立：" +
-                MultiByteToWide(reinterpret_cast<const uint8_t*>(detail.data()), detail.size(), CP_UTF8);
-            Stop(); return false;
-        }
+        if (!hostKeyRetry) break;
     }
     onData_ = std::move(onData);
     onStatus_ = std::move(onStatus);
