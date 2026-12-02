@@ -1,5 +1,13 @@
 # SerialCtl UI Design Guide
 
+## V2.0.28 Dialog stability, power closure, Xfer and AI gateway
+
+- Keep Settings (`436 × 704`), serial/shared-serial connection dialogs, power connection dialog (`436 × 376`), and AI connection dialog (`436 × 540`) at fixed sizes per dialog across tab or mode switches; do not resize or re-center on mode changes, while keeping `UiDialogViewport::Fit` scrolling on small work areas. Ensure multi-line `STATIC` notices and error labels reserve sufficient line height (≥ 24 px single-line, ≥ 48 px two-line) without clipping.
+- Settings Keyboard Shortcuts rows display `[Label] [Read-only shortcut box] [修改/取消] [清除]`; clicking the read-only shortcut box never triggers recording or clearing.
+- Power Management uses in-card read-only voltage/current fields unlocked via `设置` (blocked while outputs are active), locked and confirmed on `保存` (`paramsConfirmed = true`), reset via `清空`, and controlled by explicit `上电` (primary, requires confirmed parameters) and `下电` (danger, always available) actions; remote power replicates all local controls 1:1.
+- SSH/SFTP connections auto-accept and persist host keys without showing a modal fingerprint dialog, surfacing clear credential/connection failure messages for retry.
+- AI defaults to `API 网关直连` (OpenAI-compatible WinHTTP + CredManager), allows in-conversation model/mode switching via the header model capsule, and executes Function Calling tools through `AiDeviceBridge`/`LocalWorkspace`.
+
 ## V2.0.25 Settings and local shortcuts
 
 - Settings uses the shared native capsule buttons as a three-page selector: General, Keyboard Shortcuts, MCP Service. Only the selected page participates in focus traversal. Use the shared work-area viewport for overflow and a common Save/Cancel footer. Page changes preserve drafts. Session controls remain bound to the session identified at open; a switched or closed session cannot be modified through that dialog.

@@ -1,6 +1,6 @@
-# SerialCtl V2.0.27
+# SerialCtl V2.0.28
 
-V2.0.27 移除连接弹窗和旧命令编辑器返回时的无条件主窗强制重绘。正式下载以 [GitHub Releases](https://github.com/john2000smith7-del/SerialCtl/releases) 为准；版本变更和验收边界见 [V2.0.27 发布说明](RELEASE-NOTES-V2.0.27.md)。
+V2.0.28 重构电源控制闭环（支持远程 1:1 操作）、统一弹窗尺寸并修复文字遮挡、快捷键增加“修改”按钮、SSH/SFTP 免指纹弹窗直连、Xfer 改为托管子进程引擎，并默认提供 OpenAI 兼容 AI API 网关直连（含对话内切换与 Function Calling）。正式下载以 [GitHub Releases](https://github.com/john2000smith7-del/SerialCtl/releases) 为准；版本变更和验收边界见 [V2.0.28 发布说明](RELEASE-NOTES-V2.0.28.md)。
 
 Win7 SP1 x64 原生便携程序。解压后 serialctl.exe、固定 plink.exe 与 psftp.exe 保持同目录；Windows 主程序不需要 Python、.NET 或另外安装 VC Runtime。NI-VISA 18 完整离线驱动保持 drivers 目录，仅电源 USB 访问需要相应驱动。
 
