@@ -173,7 +173,7 @@ foreach ($item in @(Resolve-SerialCtlArchitectures -Architecture $Architecture))
         'ai_pet_pane_test.exe' = @('KERNEL32.dll', 'USER32.dll', 'GDI32.dll', 'gdiplus.dll', 'COMCTL32.dll', 'OLE32.dll', 'MSIMG32.dll')
         'ai_protocol_test.exe' = @('KERNEL32.dll')
         'ai_voice_input_test.exe' = @('KERNEL32.dll', 'OLE32.dll')
-        'ai_device_test.exe' = @('KERNEL32.dll', 'USER32.dll', 'WS2_32.dll', 'COMCTL32.dll', 'ADVAPI32.dll', 'gdiplus.dll', 'COMDLG32.dll', 'GDI32.dll', 'OLE32.dll', 'SHELL32.dll', 'MSIMG32.dll', 'SETUPAPI.dll')
+        'ai_device_test.exe' = @('KERNEL32.dll', 'USER32.dll', 'WS2_32.dll', 'COMCTL32.dll', 'ADVAPI32.dll', 'gdiplus.dll', 'COMDLG32.dll', 'GDI32.dll', 'OLE32.dll', 'SHELL32.dll', 'MSIMG32.dll', 'SETUPAPI.dll', 'WINHTTP.dll')
         'ui_buffered_paint_test.exe' = @('KERNEL32.dll', 'USER32.dll', 'GDI32.dll', 'gdiplus.dll', 'OLE32.dll', 'MSIMG32.dll')
         'ui_combo_paint_test.exe' = @('KERNEL32.dll', 'USER32.dll', 'GDI32.dll', 'gdiplus.dll', 'COMCTL32.dll', 'OLE32.dll', 'MSIMG32.dll')
         'ui_popup_menu_test.exe' = @('KERNEL32.dll', 'USER32.dll', 'GDI32.dll', 'gdiplus.dll', 'COMCTL32.dll', 'OLE32.dll', 'MSIMG32.dll')
@@ -213,6 +213,7 @@ foreach ($item in @(Resolve-SerialCtlArchitectures -Architecture $Architecture))
         'ui_style_metrics_test.exe' = @('KERNEL32.dll', 'USER32.dll')
         'mcp_server_test.exe' = @('KERNEL32.dll', 'WS2_32.dll', 'ADVAPI32.dll', 'SHELL32.dll')
         'local_workspace_test.exe' = @('KERNEL32.dll')
+        'gateway_ai_client_test.exe' = @('KERNEL32.dll', 'ADVAPI32.dll', 'OLE32.dll', 'WINHTTP.dll', 'WS2_32.dll')
     }
     # Report every test-binary mismatch in the same build. Keep the verifier's
     # exact DLL/API/subsystem checks and fail before packaging if any fail.
@@ -222,8 +223,8 @@ foreach ($item in @(Resolve-SerialCtlArchitectures -Architecture $Architecture))
         $testBinaries.Add(@{ Path = Join-Path $outputDirectory $testName; Dlls = $testPrograms[$testName] })
     }
     $fixtureDirectory = Join-Path (Get-SerialCtlBuildDirectory -Architecture $item -RepositoryRoot $repositoryRoot) "ai-fixture\$Configuration"
-    $testBinaries.Add(@{ Path = Join-Path $fixtureDirectory 'ai_client_test.exe'; Dlls = @('KERNEL32.dll', 'ADVAPI32.dll', 'ole32.dll') })
-    $testBinaries.Add(@{ Path = Join-Path $fixtureDirectory 'ai_pane_test.exe'; Dlls = @('KERNEL32.dll', 'ADVAPI32.dll', 'ole32.dll', 'COMCTL32.dll', 'USER32.dll', 'GDI32.dll', 'gdiplus.dll', 'MSIMG32.dll', 'COMDLG32.dll', 'SHELL32.dll') })
+    $testBinaries.Add(@{ Path = Join-Path $fixtureDirectory 'ai_client_test.exe'; Dlls = @('KERNEL32.dll', 'ADVAPI32.dll', 'ole32.dll', 'WINHTTP.dll') })
+    $testBinaries.Add(@{ Path = Join-Path $fixtureDirectory 'ai_pane_test.exe'; Dlls = @('KERNEL32.dll', 'ADVAPI32.dll', 'ole32.dll', 'COMCTL32.dll', 'USER32.dll', 'GDI32.dll', 'gdiplus.dll', 'MSIMG32.dll', 'COMDLG32.dll', 'SHELL32.dll', 'WINHTTP.dll') })
     $testBinaries.Add(@{ Path = Join-Path $fixtureDirectory 'plink.exe'; Dlls = @('KERNEL32.dll') })
     $sftpFixture = Join-Path (Get-SerialCtlBuildDirectory -Architecture $item -RepositoryRoot $repositoryRoot) "sftp-fixture\$Configuration"
     $sshFixture = Join-Path (Get-SerialCtlBuildDirectory -Architecture $item -RepositoryRoot $repositoryRoot) "ssh-fixture\$Configuration"

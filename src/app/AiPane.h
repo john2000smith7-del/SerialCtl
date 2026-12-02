@@ -215,6 +215,10 @@ class AiPane {
     bool UseExpandedComposer(int width) const;
     void RefreshInputLayout();
     void ShowComposerMenu();
+    void ShowModelMenu();
+    void SwitchConnectionModeQuick(ai::AiConnectionMode mode);
+    void RefreshConnectDialogLayout(HWND h);
+    std::wstring ModelCapsuleLabel() const;
     void ToggleVoice();
     void PollVoice();
     void SetVoicePreview(const std::wstring &);
@@ -357,6 +361,7 @@ class AiPane {
     std::wstring status_ = L"AI 未连接", pendingPrompt_, attachment_, valueTitle_, valueDraft_, turnTargetLabel_;
     std::string attachmentTarget_;
     bool busy_ = false, stopRequested_ = false, observedTool_ = false, dialogEnter_ = false, connectionError_ = false;
+    bool gatewayModelsSynced_ = false;
     bool taskAuthorized_ = false, restoreOnConfig_ = false, isProbeSession_ = false;
     bool recoveryUsed_ = false;
     struct CachedTranscript {
