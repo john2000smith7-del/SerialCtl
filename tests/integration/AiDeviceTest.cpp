@@ -2222,6 +2222,14 @@ struct AiDeviceTestAccess {
         for (int i = 0; i < 3; ++i)
             SendMessageW(PowerControl(main.powerPane_.Handle(), 20 + i), BM_SETCHECK, i == 1 ? BST_UNCHECKED : BST_CHECKED, 0);
         Require(Wait(main.powerService_, main.powerService_.Submit({{"type", "connect"}, {"backend", "simulation"}}))["state"] == "completed", "Controlled power backend not connected");
+        Require(Wait(main.powerService_, main.powerService_.Submit({
+            {"type", "batch"},
+            {"mode", "independent"},
+            {"settings", Json::array({
+                Json{{"channels", {1}}, {"voltage", 5.0}, {"current", 1.0}},
+                Json{{"channels", {3}}, {"voltage", 3.3}, {"current", 1.0}}
+            })}
+        }))["state"] == "completed", "Confirm CH1 and CH3 parameters before power ON");
         auto state = main.AiDeviceRequest("power.get", {});
         Require(state["connected"] == true && state["selectedChannels"] == Json::array({1,3}), "Power status/GUI channel selection not exposed");
         Require(!state.contains("logPath") && !state.contains("testWrites"), "Power response leaked unrelated state");
@@ -2541,6 +2549,10 @@ struct AiDeviceTestAccess {
         main.ShowPowerPage();
         Require(Wait(power, power.Submit({{"type", "connect"}, {"backend", "simulation"}}))["state"] == "completed",
                 "Connect the controlled power backend");
+        Require(Wait(power, power.Submit({{"type", "batch"},
+                                          {"mode", "independent"},
+                                          {"settings", Json::array({Json{{"channels", {1}}, {"voltage", 5.0}, {"current", 1.0}}})}}))["state"] == "completed",
+                "Confirm CH1 parameters before task");
         Require(Wait(power, power.Submit({{"type", "task"}, {"channels", {1}}, {"onMs", 200}, {"offMs", 60000}, {"count", 1}}))["state"] == "completed",
                 "Power task owns CH1");
         {

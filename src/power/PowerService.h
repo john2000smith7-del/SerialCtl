@@ -54,6 +54,7 @@ class PowerService {
     void Execute(const std::string &id, const Json &command, const std::shared_ptr<PowerCycleObserver> &cycle = {});
     void Poll();
     void ReadMode();
+    void ZeroAllChannels(std::string *stage = nullptr);
     void ChangeMode(const std::string &mode);
     void SetParameters(const Json &settings);
     void Extended(const Json &command, Json &action);

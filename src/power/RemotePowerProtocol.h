@@ -13,7 +13,7 @@ inline bool RemotePowerCommandAllowed(const nlohmann::json &command) {
     if (!command.is_object() || !command.contains("type") || !command["type"].is_string()) return false;
     const auto &type = command["type"].get_ref<const std::string &>();
     constexpr std::string_view operations[]{
-        "output", "parameters", "batch", "mode", "protection", "task", "stop", "sequence",
+        "output", "parameters", "batch", "clear", "mode", "protection", "task", "stop", "sequence",
         "schedule", "interval", "deviceTimer", "trigger", "step"
     };
     if (std::find(std::begin(operations), std::end(operations), type) != std::end(operations)) return true;
