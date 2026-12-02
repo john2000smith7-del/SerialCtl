@@ -1,6 +1,7 @@
 #pragma once
 #include "CodexClient.h"
 #include "CodexProtocol.h"
+#include "GatewayAiClient.h"
 #include <chrono>
 #include <map>
 
@@ -14,7 +15,26 @@ class CodexSession {
         Shutdown();
     }
     bool Connect(ServerSettings settings, Event event, HostKeyConfirmation confirm, bool reverifyHostKey = false) {
-        if (settings.provider == AiProvider::Antigravity && !settings.localMode && settings.remoteMcpPort == 0) {
+        const auto mode = EffectiveConnectionMode(settings);
+        if (mode == AiConnectionMode::Gateway) {
+            client_.Shutdown();
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                operations_.clear();
+                acpHints_.clear();
+                acp_ = {};
+                acpLoadSession_ = false;
+                acpSessionList_ = false;
+                acpSessionResume_ = false;
+                connectionMode_ = AiConnectionMode::Gateway;
+                provider_ = settings.provider;
+                localMode_ = false;
+                emitEvent_ = event;
+            }
+            return gateway_.Connect(std::move(settings), std::move(event));
+        }
+        gateway_.Shutdown();
+        if (settings.provider == AiProvider::Antigravity && mode != AiConnectionMode::LocalCli && settings.remoteMcpPort == 0) {
             static std::atomic<unsigned> tunnelSeq{0};
             const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                                    std::chrono::steady_clock::now().time_since_epoch())
@@ -31,9 +51,10 @@ class CodexSession {
             acpLoadSession_ = false;
             acpSessionList_ = false;
             acpSessionResume_ = false;
+            connectionMode_ = mode;
             provider_ = settings.provider;
-            localMode_ = settings.localMode;
-            mcpPort_ = (!settings.localMode && settings.remoteMcpPort)
+            localMode_ = (mode == AiConnectionMode::LocalCli);
+            mcpPort_ = (!localMode_ && settings.remoteMcpPort)
                            ? settings.remoteMcpPort
                            : (settings.mcpPort ? settings.mcpPort : 7080);
             emitEvent_ = event;
@@ -250,6 +271,98 @@ class CodexSession {
             std::move(confirm), reverifyHostKey);
     }
     bool Request(Operation operation, std::uint64_t token, Json data) {
+        if (connectionMode_ == AiConnectionMode::Gateway) {
+            if (operation == Operation::StopTask) {
+                if (!gateway_.Running() && !gateway_.Ready())
+                    return false;
+            } else if (!gateway_.Ready()) {
+                return false;
+            }
+            Event cb;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                cb = emitEvent_;
+            }
+            auto modelsJson = [&]() {
+                Json arr = Json::array();
+                for (const auto &m : gateway_.Models()) {
+                    arr.push_back({{"id", m.id},
+                                   {"label", m.label},
+                                   {"reasoning", true},
+                                   {"defaultEffort", ""},
+                                   {"efforts", {"low", "medium", "high"}}});
+                }
+                return arr;
+            };
+            switch (operation) {
+            case Operation::Defaults:
+                if (cb) cb({{"event", "response"}, {"token", token}, {"result", {
+                    {"defaultModel", gateway_.DefaultModel()},
+                    {"models", modelsJson()},
+                    {"effectiveSandbox", "danger-full-access"},
+                    {"effectiveApprovalPolicy", "never"}}}});
+                return true;
+            case Operation::Models:
+                if (cb) cb({{"event", "response"}, {"token", token}, {"result", {
+                    {"models", modelsJson()},
+                    {"nextCursor", Json()}}}});
+                return true;
+            case Operation::NewConversation: {
+                const auto cwd = data.value("cwd", std::string());
+                const auto convId = gateway_.NewConversation(cwd, data.value("defaultModel", std::string()));
+                if (cb) cb({{"event", "response"}, {"token", token}, {"result", {
+                    {"conversationId", convId},
+                    {"cwd", cwd},
+                    {"effectiveSandbox", "danger-full-access"},
+                    {"effectiveApprovalPolicy", "never"}}}});
+                return true;
+            }
+            case Operation::RestoreConversation: {
+                const auto convId = gateway_.RestoreConversation(data.value("conversationId", std::string()),
+                                                                 data.value("defaultModel", std::string()));
+                if (cb) cb({{"event", "response"}, {"token", token}, {"result", {
+                    {"conversationId", convId},
+                    {"messages", Json::array()},
+                    {"cwd", data.value("cwd", std::string())},
+                    {"effectiveSandbox", "danger-full-access"}}}});
+                return true;
+            }
+            case Operation::StartTask: {
+                std::vector<std::string> images;
+                if (data.contains("imageDataUrls") && data["imageDataUrls"].is_array()) {
+                    for (const auto &u : data["imageDataUrls"])
+                        if (u.is_string()) images.push_back(u.get<std::string>());
+                }
+                const auto taskId = gateway_.StartTask(
+                    data.value("conversationId", std::string()),
+                    data.value("text", std::string()),
+                    data.value("defaultModel", std::string()),
+                    data.value("effort", std::string()),
+                    images);
+                if (taskId.empty())
+                    return false;
+                if (cb) cb({{"event", "response"}, {"token", token}, {"result", {
+                    {"taskId", taskId},
+                    {"effectiveSandbox", "danger-full-access"}}}});
+                return true;
+            }
+            case Operation::StopTask:
+                gateway_.StopTurn();
+                if (cb) cb({{"event", "response"}, {"token", token}, {"result", Json::object()}});
+                return true;
+            case Operation::SetConfig:
+            case Operation::CompactConversation:
+                if (cb) cb({{"event", "response"}, {"token", token}, {"result", Json::object()}});
+                return true;
+            case Operation::ServerHome:
+            case Operation::ReadDirectory:
+            case Operation::DirectoryFallback:
+            case Operation::RunCommand:
+                if (cb) cb({{"event", "response"}, {"token", token}, {"result", {{"exitCode", 1}, {"stdout", ""}, {"entries", Json::array()}}}});
+                return true;
+            }
+            return false;
+        }
         if (provider_ == AiProvider::Antigravity) {
             Event cb;
             unsigned port = 7080;
@@ -367,9 +480,12 @@ class CodexSession {
         return false;
     }
     bool ReplyTool(const Json &requestId, const Json &result, bool success) {
+        if (connectionMode_ == AiConnectionMode::Gateway)
+            return gateway_.ReplyTool(requestId, result, success);
         return client_.Send({{"id", requestId}, {"result", ToolResult(result, success)}});
     }
     void Reject(const Json &requestId, bool approval) {
+        if (connectionMode_ == AiConnectionMode::Gateway) return;
         if (approval)
             client_.Send({{"id", requestId}, {"result", {{"decision", "decline"}}}});
         else
@@ -377,22 +493,25 @@ class CodexSession {
                           {"error", {{"code", -32601}, {"message", "Only bounded SerialCtl tools are supported"}}}});
     }
     void Approve(const Json &requestId) {
+        if (connectionMode_ == AiConnectionMode::Gateway) return;
         client_.Send({{"id", requestId}, {"result", {{"decision", "accept"}}}});
     }
     void Disconnect() {
+        gateway_.Disconnect();
         client_.Disconnect();
     }
     void Shutdown() {
+        gateway_.Shutdown();
         client_.Shutdown();
     }
     bool Running() const {
-        return client_.Running();
+        return connectionMode_ == AiConnectionMode::Gateway ? gateway_.Running() : client_.Running();
     }
     bool Ready() const {
-        return client_.Ready();
+        return connectionMode_ == AiConnectionMode::Gateway ? gateway_.Ready() : client_.Ready();
     }
     bool Cancelled() const {
-        return client_.Cancelled();
+        return connectionMode_ == AiConnectionMode::Gateway ? gateway_.Cancelled() : client_.Cancelled();
     }
 
   private:
@@ -403,6 +522,8 @@ class CodexSession {
         Json originalData;
     };
     CodexClient client_;
+    GatewayAiClient gateway_;
+    AiConnectionMode connectionMode_ = AiConnectionMode::Gateway;
     std::mutex mutex_;
     std::map<std::uint64_t, Operation> operations_;
     std::map<std::uint64_t, AcpHint> acpHints_;

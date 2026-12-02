@@ -704,12 +704,17 @@ struct AiPaneTestAccess {
     static void CheckComposerContext(AiPane &pane) {
         const auto check = [](bool value, const char *why) { if (!value) throw std::runtime_error(why); };
         const auto savedModel = pane.serverDefaultModel_;
+        const auto savedConnMode = pane.settings_.connectionMode;
+        const bool savedLocalMode = pane.settings_.localMode;
+        const auto savedGwModel = pane.settings_.gatewayModel;
         const auto savedWorkspace = pane.workspaceDirectory_;
         const bool savedWsLocal = pane.workspaceIsLocal_;
         const bool savedDark = pane.dark_;
         wchar_t savedText[1024]{}; GetWindowTextW(pane.Control(12), savedText, 1024);
         RECT saved{}; GetWindowRect(pane.window_, &saved);
         MapWindowPoints(HWND_DESKTOP, GetParent(pane.window_), reinterpret_cast<POINT *>(&saved), 2);
+        pane.settings_.connectionMode = ai::AiConnectionMode::RemoteSsh;
+        pane.settings_.localMode = false;
         unsigned cases = 0;
         for (bool dark : {false, true}) {
             pane.Theme(dark);
@@ -717,17 +722,30 @@ struct AiPaneTestAccess {
                 MoveWindow(pane.window_, saved.left, saved.top, pane.D(width), 600, TRUE);
                 for (const auto &name : {std::string(), std::string("m"), std::string("fixture-") + std::string(200, 'x')}) {
                     pane.serverDefaultModel_ = name;
-                    const std::wstring label = name.empty() ? L"模型未获取" : L"默认 · " + std::wstring(name.begin(), name.end());
-                    SetWindowTextW(pane.Control(12), label.c_str());
                     pane.UpdateActions();
                     const auto style = GetWindowLongPtrW(pane.Control(12), GWL_STYLE);
-                    check((style & SS_TYPEMASK) == SS_OWNERDRAW && !(style & WS_TABSTOP), "Model capsule became an editable/tab-stop control");
+                    check((style & BS_TYPEMASK) == BS_OWNERDRAW && (style & WS_TABSTOP) != 0,
+                          "Model capsule must be an owner-drawn clickable button");
                     RECT plus{}, send{}, input{};
                     GetWindowRect(pane.Control(33), &plus); GetWindowRect(pane.Control(11), &send);
                     GetWindowRect(pane.Control(10), &input);
-                    check(!IsWindowVisible(pane.Control(12)) && !IsWindowVisible(pane.Control(14)) &&
+                    check(!IsWindowVisible(pane.Control(14)) &&
                           !IsWindowVisible(pane.Control(15)) && !IsWindowVisible(pane.Control(32)),
                           "Context controls must be consolidated in the Plus menu");
+                    if (width <= 260) {
+                        check(!IsWindowVisible(pane.Control(12)),
+                              "Model capsule must hide cleanly at ultra-narrow widths");
+                    } else {
+                        RECT modelRect{}, wsRect{}, petRect{};
+                        GetWindowRect(pane.Control(12), &modelRect);
+                        GetWindowRect(pane.Control(31), &wsRect);
+                        GetWindowRect(pane.Control(30), &petRect);
+                        check(IsWindowVisible(pane.Control(12)) &&
+                                  modelRect.bottom - modelRect.top == pane.D(28) &&
+                                  wsRect.right <= modelRect.left &&
+                                  modelRect.right <= petRect.left - pane.D(10),
+                              "Header Model capsule must sit cleanly between Workspace capsule and Pet button");
+                    }
                     check(IsWindowVisible(pane.Control(33)) && plus.right <= input.left && input.right <= send.left &&
                           plus.bottom - plus.top == pane.D(28), "Capsule actions overlap the draft");
                     RECT settings{}, history{}, pet{};
@@ -747,8 +765,8 @@ struct AiPaneTestAccess {
                             settingsInk += GetPixel(settingsDc, x, y) != CLR_INVALID && GetPixel(settingsDc, x, y) != background;
                     ReleaseDC(pane.Control(19), settingsDc);
                     check(settingsInk > 8, "AI Settings button has no visible gear artwork");
-                    check(pane.modelTooltip_ == (name.empty() ? L"模型未获取" : std::wstring(name.begin(), name.end())),
-                          "Read-only context lost the full server model");
+                    check(pane.modelTooltip_.find(name.empty() ? L"模型未获取" : std::wstring(name.begin(), name.end())) == 0,
+                          "Header model capsule lost the full server model tooltip");
                     const auto image = std::wstring(L"v218-model-") + (dark ? L"dark-" : L"light-") +
                         std::to_wstring(width) + (name.empty() ? L"-unknown.png" : name == "m" ? L"-short.png" : L"-long.png");
                     ui_test::SaveUiEvidence(pane.window_, image);
@@ -772,7 +790,17 @@ struct AiPaneTestAccess {
                 check(shortWidth<longWidth,"Short workspace capsule still consumes the full available width");
             }
         }
+        pane.serverDefaultModel_ = std::string();
+        pane.settings_.connectionMode = ai::AiConnectionMode::Gateway;
+        pane.settings_.gatewayModel = L"gpt-6.2-sol";
+        pane.UpdateActions();
+        check(pane.modelTooltip_.find(L"gpt-6.2-sol") != std::wstring::npos &&
+                  pane.ModelCapsuleLabel() == L"网关 · gpt-6.2-sol",
+              "Gateway header Model capsule must display active gateway model");
         pane.serverDefaultModel_ = savedModel;
+        pane.settings_.connectionMode = savedConnMode;
+        pane.settings_.localMode = savedLocalMode;
+        pane.settings_.gatewayModel = savedGwModel;
         pane.workspaceDirectory_ = savedWorkspace;
         pane.workspaceIsLocal_ = savedWsLocal;
         SetWindowTextW(pane.Control(12), savedText);
@@ -946,6 +974,7 @@ struct AiPaneTestAccess {
             }
         } wsGuard{pane, pane.settings_, pane.workspaceIsLocal_, pane.localWorkspaceDirectory_,
                   pane.remoteWorkspaceDirectory_, pane.workspaceDirectory_, pane.remoteSshSessionId_};
+        pane.settings_.connectionMode = ai::AiConnectionMode::RemoteSsh;
         pane.settings_.localMode = false;
         pane.settings_.provider = ai::AiProvider::Codex;
         pane.workspaceIsLocal_ = false;
@@ -1036,6 +1065,31 @@ struct AiPaneTestAccess {
             pane.Theme(dark);
             ui_test::SaveUiEvidence(dialog, dark ? L"dialog-ai-dark.png" : L"dialog-ai-light.png");
         }
+        {
+            RECT rectGateway{}, rectSsh{}, rectLocal{};
+            SendDlgItemMessageW(dialog, 217 /*ConnModeCombo*/, CB_SETCURSEL, 0, 0);
+            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(217, CBN_SELCHANGE), reinterpret_cast<LPARAM>(GetDlgItem(dialog, 217)));
+            GetWindowRect(dialog, &rectGateway);
+            const bool gwVisible = IsWindowVisible(GetDlgItem(dialog, 246 /*GatewayUrl*/)) != FALSE &&
+                                   IsWindowVisible(GetDlgItem(dialog, 248 /*GatewayKey*/)) != FALSE &&
+                                   IsWindowVisible(GetDlgItem(dialog, 250 /*GatewayModelCombo*/)) != FALSE &&
+                                   !IsWindowVisible(GetDlgItem(dialog, 200 /*Host*/));
+            SendDlgItemMessageW(dialog, 217 /*ConnModeCombo*/, CB_SETCURSEL, 1, 0);
+            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(217, CBN_SELCHANGE), reinterpret_cast<LPARAM>(GetDlgItem(dialog, 217)));
+            GetWindowRect(dialog, &rectSsh);
+            const bool sshVisible = IsWindowVisible(GetDlgItem(dialog, 200 /*Host*/)) != FALSE &&
+                                    !IsWindowVisible(GetDlgItem(dialog, 246 /*GatewayUrl*/));
+            SendDlgItemMessageW(dialog, 217 /*ConnModeCombo*/, CB_SETCURSEL, 2, 0);
+            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(217, CBN_SELCHANGE), reinterpret_cast<LPARAM>(GetDlgItem(dialog, 217)));
+            GetWindowRect(dialog, &rectLocal);
+            const bool localVisible = IsWindowVisible(GetDlgItem(dialog, 252 /*LocalCliHint*/)) != FALSE &&
+                                      !IsWindowVisible(GetDlgItem(dialog, 200 /*Host*/)) &&
+                                      !IsWindowVisible(GetDlgItem(dialog, 246 /*GatewayUrl*/));
+            if (!gwVisible || !sshVisible || !localVisible ||
+                !EqualRect(&rectGateway, &rectSsh) || !EqualRect(&rectGateway, &rectLocal)) {
+                throw std::runtime_error("ConnectProc must switch visibility without changing fixed dialog size");
+            }
+        }
         DestroyWindow(dialog);
         pane.settings_ = savedSettings;
         pane.directoryChildren_ = savedChildren;
@@ -1075,8 +1129,8 @@ struct AiPaneTestAccess {
         pane.NewConversation();
         wchar_t modelClass[32]{};
         GetClassNameW(pane.Control(12), modelClass, 32);
-        require(_wcsicmp(modelClass, L"Static") == 0 && !pane.Control(13),
-                "Model must be read-only server default without refresh/manual controls");
+        require(_wcsicmp(modelClass, L"Button") == 0 && !pane.Control(13),
+                "Model must be a clickable header capsule button without separate refresh controls");
         CheckComposerContext(pane);
         require(pane.target_.empty(), "AI must not select a local serial port by default");
         require(SendMessageW(pane.Control(14), CB_GETCOUNT, 0, 0) == 3,
@@ -1447,6 +1501,7 @@ struct AiPaneTestAccess {
         pane.NewConversation();
         pane.thread_ = "fixture";
         ai::ServerSettings server;
+        server.connectionMode = ai::AiConnectionMode::RemoteSsh;
         server.host = L"serialctl-pane-" + std::to_wstring(GetCurrentProcessId()) + L".invalid";
         server.username = L"fixture";
         server.password = L"fixture-only-π";
@@ -1631,6 +1686,7 @@ struct AiPaneTestAccess {
 
             try {
                 // Remote AI + Local Windows Workspace keeps POSIX cwd for SSH process while exposing local tools
+                pane.settings_.connectionMode = ai::AiConnectionMode::RemoteSsh;
                 pane.settings_.localMode = false;
                 pane.ApplyWorkspaceSelection(true, false, localWsDir, L"/srv/project-keep", "ssh-7");
                 require(pane.workspaceIsLocal_ && pane.localWorkspaceDirectory_ == localWsDir &&
@@ -1781,6 +1837,7 @@ struct AiPaneTestAccess {
                     };
 
                     pane.client_.Shutdown();
+                    pane.settings_.connectionMode = ai::AiConnectionMode::RemoteSsh;
                     pane.settings_.localMode = false;
                     pane.settings_.provider = ai::AiProvider::Antigravity;
                     pane.settings_.host = L"10.0.0.8";
@@ -1855,6 +1912,7 @@ struct AiPaneTestAccess {
                     DestroyWindow(dlg1);
 
                     // localMode == true with connected SSH session ("ssh-auto") + switching to Local cancels pending remote browse
+                    pane.settings_.connectionMode = ai::AiConnectionMode::LocalCli;
                     pane.settings_.localMode = true;
                     pane.devices_ = [&](const std::string &op, const ai::Json &args) {
                         if (op == "remote_fs.sessions") {
@@ -1940,6 +1998,7 @@ struct AiPaneTestAccess {
 
                 // Toggling AI localMode must never overwrite local/remote workspace choice
                 pane.ApplyWorkspaceSelection(true, false, localWsDir, L"/srv/project-keep", "ssh-7");
+                pane.settings_.connectionMode = ai::AiConnectionMode::LocalCli;
                 pane.settings_.localMode = true;
                 require(pane.workspaceIsLocal_ && pane.localWorkspaceDirectory_ == localWsDir &&
                             pane.remoteWorkspaceDirectory_ == L"/srv/project-keep",
@@ -1964,6 +2023,7 @@ struct AiPaneTestAccess {
 
                     struct DlgTpl { DLGTEMPLATE d{WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME, 0, 0, 0, 0, 270, 260}; WORD menu = 0, cls = 0, title = 0; } connForm;
                     pane.settings_.provider = ai::AiProvider::Antigravity;
+                    pane.settings_.connectionMode = ai::AiConnectionMode::RemoteSsh;
                     pane.settings_.localMode = false;
                     pane.settings_.host = L"serialctl-offline-mcp-" + std::to_wstring(GetCurrentProcessId()) + L".invalid";
                     pane.settings_.port = 22;
@@ -1982,20 +2042,22 @@ struct AiPaneTestAccess {
                     CheckDlgButton(mcpGuard.dlg, 204 /*Remember*/, BST_UNCHECKED);
                     CheckDlgButton(mcpGuard.dlg, 214 /*PortMode*/, BST_UNCHECKED);
                     SendDlgItemMessageW(mcpGuard.dlg, 216 /*ProviderCombo*/, CB_SETCURSEL, 1, 0);
-                    SendDlgItemMessageW(mcpGuard.dlg, 217 /*ConnModeCombo*/, CB_SETCURSEL, 0, 0);
+                    SendDlgItemMessageW(mcpGuard.dlg, 217 /*ConnModeCombo*/, CB_SETCURSEL, 1 /*RemoteSsh*/, 0);
                     SendMessageW(mcpGuard.dlg, WM_COMMAND, MAKEWPARAM(206 /*Test*/, BN_CLICKED),
                                  reinterpret_cast<LPARAM>(GetDlgItem(mcpGuard.dlg, 206)));
                     require(pane.settings_.provider == ai::AiProvider::Antigravity && !pane.settings_.localMode &&
+                                pane.settings_.connectionMode == ai::AiConnectionMode::RemoteSsh &&
                                 pane.settings_.mcpPort == 43219 && pane.settings_.remoteMcpPort == 0,
                             "Remote Antigravity ConnectProc must set mcpPort from ensureMcpPort_ and keep remoteMcpPort == 0");
                     pane.client_.Shutdown();
 
                     pane.SetEnsureMcpPortProvider([]() -> uint16_t { return 43220; });
                     pane.settings_.mcpPort = 7080;
-                    SendDlgItemMessageW(mcpGuard.dlg, 217 /*ConnModeCombo*/, CB_SETCURSEL, 1, 0);
+                    SendDlgItemMessageW(mcpGuard.dlg, 217 /*ConnModeCombo*/, CB_SETCURSEL, 2 /*LocalCli*/, 0);
                     SendMessageW(mcpGuard.dlg, WM_COMMAND, MAKEWPARAM(206 /*Test*/, BN_CLICKED),
                                  reinterpret_cast<LPARAM>(GetDlgItem(mcpGuard.dlg, 206)));
                     require(pane.settings_.provider == ai::AiProvider::Antigravity && pane.settings_.localMode &&
+                                pane.settings_.connectionMode == ai::AiConnectionMode::LocalCli &&
                                 pane.settings_.mcpPort == 43220 && pane.settings_.remoteMcpPort == 0,
                             "Local Antigravity ConnectProc must also set mcpPort from ensureMcpPort_ and keep remoteMcpPort == 0");
                     pane.client_.Shutdown();
@@ -2128,6 +2190,7 @@ struct AiPaneTestAccess {
 
             // 2. Interleaved live ACP turn events: thought -> commentary -> tool -> thought2 -> final
             pane.settings_.provider = ai::AiProvider::Antigravity;
+            pane.settings_.connectionMode = ai::AiConnectionMode::RemoteSsh;
             pane.settings_.localMode = false;
             pane.messages_.clear();
             pane.thread_ = "acp-thread-a";
