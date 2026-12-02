@@ -574,6 +574,15 @@ class GlobalActions(DesktopActions):
         require(desktop[0] <= left < right <= desktop[2] and desktop[1] <= top < bottom <= desktop[3],
                 'The main client body must be entirely on screen')
         body = (left, top, right, bottom)
+        window_top = self.rect(self.window)[1]
+        title_point = ((left + right) // 2, (window_top + client[1]) // 2)
+
+        def clear_hover():
+            # Compare the same pointer state without masking or redrawing any client pixels.
+            require(self.user.WindowFromPoint(POINT(*title_point)) == self.window,
+                    'The main window title bar must be exposed')
+            self.move_mouse(title_point)
+            time.sleep(.25)
 
         def snapshot(label):
             require(tuple(self.client_rect()) == client and self.desktop_rect() == desktop,
@@ -597,6 +606,11 @@ class GlobalActions(DesktopActions):
                     count += sum(row_a[i:i + 3] != row_b[i:i + 3] for i in range(0, end - first, 4))
             return count
 
+        def pixel(raw, x, y):
+            width = desktop[2] - desktop[0]
+            offset = ((y - desktop[1]) * width + x - desktop[0]) * 4
+            return raw[offset:offset + 3]
+
         def observe(dialog, label):
             self.wait(lambda: self.user.GetForegroundWindow() == dialog, label + ' foreground')
             time.sleep(.15)
@@ -606,6 +620,8 @@ class GlobalActions(DesktopActions):
             hwnd = self.find_control(dialog, identifier)
             return bool(hwnd and self.user.IsWindowVisible(hwnd))
 
+        notebook = self.control(112)
+        notebook_buttons = tuple(self.find_control(notebook, identifier) for identifier in (414, 415))
         for name, opener, page, dismissal in (
                 ('settings-cancel', 303, None, 'cancel'),
                 ('settings-shortcuts', 303, 2531, 'close'),
@@ -613,9 +629,10 @@ class GlobalActions(DesktopActions):
                 ('settings-nested-diagnostics', 303, None, 'nested'),
                 ('ssh', 100, None, 'cancel'), ('serial', 101, None, 'cancel'),
                 ('remote-serial', 101, 1036, 'cancel'), ('telnet', 102, None, 'cancel'),
-                ('command-import', 414, None, 'escape'), ('command-export', 415, None, 'escape'),
+                ('command-import', 414, None, 'file-cancel'), ('command-export', 415, None, 'file-cancel'),
                 ('settings-save', 303, None, 'save')):
             require(self.user.GetForegroundWindow() == self.window, 'Main window lost foreground')
+            clear_hover()
             before, pixels = snapshot(name + '-before')
             time.sleep(.3)
             _, stable = snapshot(name + '-baseline-stability')
@@ -625,9 +642,10 @@ class GlobalActions(DesktopActions):
                 status = self.control(111)  # MainWindow::IdStatus (STATIC).
                 require(self.user.IsWindowVisible(status), 'Settings save requires a visible status control')
                 status_bounds = self.rect(status)
-            action = (self.find_control(self.control(112), opener) if dismissal == 'escape'
-                      else self.control(opener))
+            action = self.find_control(notebook, opener) if dismissal == 'file-cancel' else self.control(opener)
             require(action, 'Missing popup opener for ' + name)
+            focus_before = self.focus_state()['focus']
+            button_bounds = {button: self.rect(button) for button in notebook_buttons if button}
             self.click_window(action)
             self.wait(lambda: self.owned_dialog(self.window), name + ' opens an owned popup')
             dialog = self.owned_dialog(self.window)
@@ -656,8 +674,6 @@ class GlobalActions(DesktopActions):
                 self.args.root = dialog
             if dismissal == 'close':
                 self.chord(0x12, 0x73)  # Alt+F4 exercises the system close path (WM_CLOSE).
-            elif dismissal == 'escape':
-                self.key(0x1b)
             else:
                 self.click_window(self.find_control(dialog, 1 if dismissal == 'save' else 2))
             self.wait(lambda: not self.user.IsWindow(dialog), name + ' closes')
@@ -667,7 +683,7 @@ class GlobalActions(DesktopActions):
             pending = [identifier for identifier in (106, 107, 111, 112)
                        if (child := self.find_control(self.window, identifier)) and
                        self.user.GetUpdateRect(child, None, False)]
-            time.sleep(.25)
+            clear_hover()
             if status:
                 self.wait(lambda: '终端设置已保存' in self.native_control_text(status),
                           'Settings save reports completion in the main status control', timeout=2)
@@ -678,19 +694,40 @@ class GlobalActions(DesktopActions):
                                 min(bounds[2], right), min(bounds[3], bottom))
                 cover.append({'bounds': bounds, 'frame': frame['path'],
                               'changed_body_pixels': compare(pixels, overlay, intersection)})
-            areas = (body,)
+            expected_changes = []
             if status:
                 require(self.control(111) == status and self.user.IsWindowVisible(status) and
                         self.rect(status) == status_bounds, 'Status control moved during Settings save')
                 sl, st, sr, sb = status_bounds
                 require(left <= sl < sr <= right and top <= st < sb <= bottom,
                         'Status control is outside the static client body')
-                areas = ((left, top, right, st), (left, sb, right, bottom),
-                         (left, st, sl, sb), (sr, st, right, sb))
-            delta = sum(compare(pixels, restored, area) for area in areas)
+                expected_changes.append(status_bounds)
+            focus_after = self.focus_state()['focus']
+            if focus_before != focus_after:
+                # The notebook draws a small neutral underline for a focused
+                # import/export button. Confirm that ink at the same HWND's
+                # exact cue location before excluding only its occupied area.
+                for button, focused in ((focus_before, pixels), (focus_after, restored)):
+                    if button not in button_bounds:
+                        continue
+                    require(self.rect(button) == button_bounds[button], 'Notebook button moved during popup')
+                    bl, _, br, bb = button_bounds[button]
+                    cx = (bl + br) // 2
+                    half = (6 * self.dpi + 48) // 96
+                    height = max(1, (2 * self.dpi + 48) // 96)
+                    y = bb - (2 * self.dpi + 48) // 96
+                    cue = (cx - half, y - height, cx + half, y)
+                    require(left <= cue[0] < cue[2] <= right and top <= cue[1] < cue[3] <= bottom,
+                            'Notebook focus cue is outside the static client body')
+                    ink = pixel(focused, cx, y - (height + 1) // 2)
+                    if ink in (bytes((115, 110, 110)), bytes((157, 152, 152))):  # BGR focus colors.
+                        expected_changes.append(cue)
+            delta = compare(pixels, restored, body) - sum(compare(pixels, restored, area) for area in expected_changes)
             self.report.setdefault('popup_restoration', []).append({
                 'case': name, 'body': body, 'before': before['path'], 'after': after['path'],
                 'popups': cover, 'pending_child_ids_after_close': pending,
+                'expected_change_bounds': expected_changes,
+                'focus_before': focus_before, 'focus_after': focus_after,
                 'expected_status_change_bounds': status_bounds, 'unrestored_body_pixels': delta})
             require(any(item['changed_body_pixels'] for item in cover), name + ' never visibly covered the client body')
             require(delta == 0, f'{name} left {delta} changed pixels in the static client body')
