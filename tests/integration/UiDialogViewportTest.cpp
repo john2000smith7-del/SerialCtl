@@ -83,6 +83,18 @@ int main() {
     SendMessageW(root, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-WHEEL_DELTA)), 0);
     Expect(Bounds(first, root).top == 16 && Bounds(root).bottom == shortBounds.bottom,
            "Shrinking back to short content retained the overflow viewport");
+
+    // Preserve user-dragged position when refitting an overflowing dialog whose outer height fits in rcWork.
+    SetWindowPos(root, nullptr, 140, 120, 460, 320, SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(last, nullptr, 16, 420, 100, 28, SWP_NOZORDER);
+    SetWindowPos(overflowLabel, nullptr, 16, 460, 100, 24, SWP_NOZORDER);
+    SetWindowPos(accept, nullptr, 320, 520, 100, 36, SWP_NOZORDER);
+    SetWindowPos(GetDlgItem(root, IDCANCEL), nullptr, 16, 520, 100, 36, SWP_NOZORDER);
+    SetWindowPos(credit, nullptr, 16, 570, 100, 20, SWP_NOZORDER);
+    UiDialogViewport::Fit(root, 96);
+    const RECT draggedBounds = Bounds(root);
+    Expect(draggedBounds.left == 140 && draggedBounds.top == 120,
+           "Refitting an overflowing dialog must preserve its user-dragged position inside work area");
     DestroyWindow(root);
     HWND hidden = CreateWindowExW(0, wc.lpszClassName, L"Hidden", WS_OVERLAPPEDWINDOW,
                                   0, 0, 100, 100, nullptr, nullptr, wc.hInstance, nullptr);

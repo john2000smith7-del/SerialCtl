@@ -723,29 +723,13 @@ struct AiPaneTestAccess {
                 for (const auto &name : {std::string(), std::string("m"), std::string("fixture-") + std::string(200, 'x')}) {
                     pane.serverDefaultModel_ = name;
                     pane.UpdateActions();
-                    const auto style = GetWindowLongPtrW(pane.Control(12), GWL_STYLE);
-                    check((style & BS_TYPEMASK) == BS_OWNERDRAW && (style & WS_TABSTOP) != 0,
-                          "Model capsule must be an owner-drawn clickable button");
                     RECT plus{}, send{}, input{};
                     GetWindowRect(pane.Control(33), &plus); GetWindowRect(pane.Control(11), &send);
                     GetWindowRect(pane.Control(10), &input);
-                    check(!IsWindowVisible(pane.Control(14)) &&
+                    check(!IsWindowVisible(pane.Control(12)) &&
+                          !IsWindowVisible(pane.Control(14)) &&
                           !IsWindowVisible(pane.Control(15)) && !IsWindowVisible(pane.Control(32)),
-                          "Context controls must be consolidated in the Plus menu");
-                    if (width <= 260) {
-                        check(!IsWindowVisible(pane.Control(12)),
-                              "Model capsule must hide cleanly at ultra-narrow widths");
-                    } else {
-                        RECT modelRect{}, wsRect{}, petRect{};
-                        GetWindowRect(pane.Control(12), &modelRect);
-                        GetWindowRect(pane.Control(31), &wsRect);
-                        GetWindowRect(pane.Control(30), &petRect);
-                        check(IsWindowVisible(pane.Control(12)) &&
-                                  modelRect.bottom - modelRect.top == pane.D(28) &&
-                                  wsRect.right <= modelRect.left &&
-                                  modelRect.right <= petRect.left - pane.D(10),
-                              "Header Model capsule must sit cleanly between Workspace capsule and Pet button");
-                    }
+                          "Header model capsule and context controls must stay hidden");
                     check(IsWindowVisible(pane.Control(33)) && plus.right <= input.left && input.right <= send.left &&
                           plus.bottom - plus.top == pane.D(28), "Capsule actions overlap the draft");
                     RECT settings{}, history{}, pet{};
@@ -1127,10 +1111,8 @@ struct AiPaneTestAccess {
         require(pane.messages_.size() == 1 && !pane.busy_ && !pane.taskAuthorized_ && pane.requests_.empty(),
                 "Reconnect duplicated the introduction or started an unsolicited task");
         pane.NewConversation();
-        wchar_t modelClass[32]{};
-        GetClassNameW(pane.Control(12), modelClass, 32);
-        require(_wcsicmp(modelClass, L"Button") == 0 && !pane.Control(13),
-                "Model must be a clickable header capsule button without separate refresh controls");
+        require(!IsWindowVisible(pane.Control(12)) && !pane.Control(13),
+                "Header model capsule and separate refresh controls must not be shown");
         CheckComposerContext(pane);
         require(pane.target_.empty(), "AI must not select a local serial port by default");
         require(SendMessageW(pane.Control(14), CB_GETCOUNT, 0, 0) == 3,
@@ -2431,6 +2413,64 @@ struct AiPaneTestAccess {
             }
             require(turn3Count == 1 && turn3OnlyPath == "a.cpp",
                     "Modifying a previously edited file again with a new diff must record under the new turn");
+
+            // 3h. Completed turn appends clickable source-only summary links at the end of AI reply
+            pane.NewConversation();
+            pane.thread_ = "src-summary-thread";
+            pane.ApplyWorkspaceSelection(true, false, L"D:\\Work", {}, {});
+            pane.fileChanges_.clear();
+            pane.turnSeq_ = 5;
+            pane.busy_ = true;
+            pane.stopRequested_ = false;
+            pane.displayGroup_ = "grp-src-5";
+            pane.turn_ = "td-src-5";
+            {
+                ai::FileChangeRecord cSrc{};
+                cSrc.changeId = "ws-chg-src-c";
+                cSrc.path = "src/driver.c";
+                cSrc.action = "edit";
+                cSrc.addedLines = 3;
+                cSrc.removedLines = 1;
+                cSrc.turnSeq = 5;
+                ai::FileChangeRecord hSrc{};
+                hSrc.changeId = "ws-chg-src-h";
+                hSrc.path = "include/driver.h";
+                hSrc.action = "edit";
+                hSrc.addedLines = 1;
+                hSrc.removedLines = 0;
+                hSrc.turnSeq = 5;
+                ai::FileChangeRecord oArt{};
+                oArt.changeId = "ws-chg-obj";
+                oArt.path = "build/driver.o";
+                oArt.action = "create";
+                oArt.addedLines = 0;
+                oArt.removedLines = 0;
+                oArt.turnSeq = 5;
+                pane.fileChanges_.push_back(cSrc);
+                pane.fileChanges_.push_back(hSrc);
+                pane.fileChanges_.push_back(oArt);
+            }
+            pane.Event({{"event", "textComplete"},
+                        {"conversationId", "src-summary-thread"},
+                        {"taskId", "td-src-5"},
+                        {"messageId", "msg-src-final"},
+                        {"text", u8"已完成驱动修改。"},
+                        {"final", true}});
+            pane.Event({{"event", "taskFinished"},
+                        {"conversationId", "src-summary-thread"},
+                        {"taskId", "td-src-5"},
+                        {"status", "completed"}});
+            const auto &finalText = pane.messages_.back().text;
+            require(finalText.find(L"**本次修改源码**") != std::wstring::npos &&
+                        finalText.find(L"serialctl-change://ws-chg-src-c") != std::wstring::npos &&
+                        finalText.find(L"serialctl-change://ws-chg-src-h") != std::wstring::npos &&
+                        finalText.find(L"driver.o") == std::wstring::npos,
+                    "Completed turn reply must append clickable source links and exclude build artifacts");
+            cbLastFocusChange.clear();
+            pane.ActivateLink(L"serialctl-change://ws-chg-src-h");
+            require(cbLastFocusChange == "ws-chg-src-h",
+                    "Clicking reply source link must focus matching change in right sidebar");
+
             pane.busy_ = false;
             pane.SetSidebarCallbacks({});
         }

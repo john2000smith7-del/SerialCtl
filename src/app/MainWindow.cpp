@@ -12959,12 +12959,9 @@ void MainWindow::UpdateAiChangesTabBadge() {
     } else if (const auto* pane = ActiveAiPane()) {
         const auto& changes = pane->FileChanges();
         const auto turnSeq = pane->CurrentTurnSeq();
-        if (turnSeq > 0) {
-            for (const auto& change : changes) {
-                if (change.turnSeq == turnSeq) ++count;
-            }
-        } else {
-            count = changes.size();
+        for (const auto& change : changes) {
+            if (ai::IsBuildOrIntermediateArtifactPath(change.path)) continue;
+            if (turnSeq == 0 || change.turnSeq == turnSeq) ++count;
         }
     }
     const std::wstring text = L"修改";

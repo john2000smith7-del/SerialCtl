@@ -295,6 +295,21 @@ struct AiDeviceTestAccess {
                 GetWindowRect(h, &generalBounds);
                 GetWindowRect(GetDlgItem(h, IDOK), &generalOk);
                 GetWindowRect(GetDlgItem(h, IDCANCEL), &generalCancel);
+                MONITORINFO mon{sizeof(mon)};
+                if (GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mon)) {
+                    const int dragX = std::clamp(static_cast<int>(generalBounds.left + 48),
+                        static_cast<int>(mon.rcWork.left + 16),
+                        std::max(static_cast<int>(mon.rcWork.left + 16),
+                                 static_cast<int>(mon.rcWork.right - (generalBounds.right - generalBounds.left) - 16)));
+                    const int dragY = std::clamp(static_cast<int>(mon.rcWork.top + 88),
+                        static_cast<int>(mon.rcWork.top + 16),
+                        std::max(static_cast<int>(mon.rcWork.top + 16),
+                                 static_cast<int>(mon.rcWork.bottom - (generalBounds.bottom - generalBounds.top) - 16)));
+                    SetWindowPos(h, nullptr, dragX, dragY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    GetWindowRect(h, &generalBounds);
+                    GetWindowRect(GetDlgItem(h, IDOK), &generalOk);
+                    GetWindowRect(GetDlgItem(h, IDCANCEL), &generalCancel);
+                }
                 Require(IsWindowVisible(GetDlgItem(h, 2501)) && !IsWindowEnabled(GetDlgItem(h, 2503)) &&
                         !IsWindowVisible(GetDlgItem(h, 2540)) && !IsWindowVisible(GetDlgItem(h, 2570)),
                         "General default, session controls disabled");
@@ -1316,7 +1331,10 @@ struct AiDeviceTestAccess {
         main.window_ = parent;
         main.receiveWindow_.store(parent, std::memory_order_release);
         main.instance_ = GetModuleHandleW(nullptr);
-        RECT size{0, 0, 1400, 850};
+        HDC screenDc = GetDC(nullptr);
+        const int screenDpi = screenDc ? GetDeviceCaps(screenDc, LOGPIXELSX) : 96;
+        if (screenDc) ReleaseDC(nullptr, screenDc);
+        RECT size{0, 0, std::max(1400, MulDiv(1000, screenDpi, 96)), std::max(850, MulDiv(650, screenDpi, 96))};
         AdjustWindowRectEx(&size, WS_OVERLAPPEDWINDOW, FALSE, 0);
         SetWindowPos(parent, nullptr, 0, 0, size.right - size.left, size.bottom - size.top, SWP_NOZORDER);
         RECT viewport{};
@@ -2056,7 +2074,16 @@ struct AiDeviceTestAccess {
         }
         change.contentPreview = preview;
         change.diffText = "@@ -1,3 +1,4 @@\n-old\n+new\n+more\n int line_3 = 3;\n@@ -35,2 +36,2 @@\n int line_35 = 35;\n-int old_tail = 0;\n+int line_36 = 36;\n";
-        main.HandleAiFileChanges({change}, 77, change.changeId, true);
+        ai::FileChangeRecord artifact{};
+        artifact.changeId = "chg-dev-artifact";
+        artifact.path = "build/main.o";
+        artifact.action = "create";
+        artifact.turnSeq = 77;
+        main.HandleAiFileChanges({change, artifact}, 77, change.changeId, true);
+        Require(main.aiChangesPane_.TotalCount() == 1 &&
+                    main.aiChangesPane_.CurrentTurnCount() == 1 &&
+                    SendMessageW(GetDlgItem(main.aiChangesPane_.Handle(), AiChangesPane::FileComboBox), CB_GETCOUNT, 0, 0) == 1,
+                "Changes pane must exclude build/intermediate artifacts from file list and counts");
         Require(main.aiSidebarTab_ == MainWindow::AiSidebarTab::Changes &&
                     IsWindowVisible(main.aiChangesPane_.Handle()) && !IsWindowVisible(main.terminal_),
                 "AI file change focus did not show Changes pane");

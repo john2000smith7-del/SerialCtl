@@ -1760,29 +1760,11 @@ void AiPane::Layout() {
     const int workspaceLeft = D(width < D(320) ? 48 : 76);
     const int rightLimit = historyLeft - D(52);
     const int middleAvail = std::max(D(28), rightLimit - workspaceLeft);
-    const bool showModelCapsule = middleAvail >= D(150);
-    for (int id : {Analyze, QuickMenu, Observe, StopTurn, Target}) b.Show(Control(id), SW_HIDE);
-    if (showModelCapsule) {
-        const auto wsLabelFull = WorkspaceCapsuleLabel(middleAvail);
-        const int wsWanted = std::max(D(36), MeasureButtonTextWidth(wsLabelFull) + D(34));
-        const auto modelText = ModelCapsuleLabel();
-        const int modelWanted = std::clamp(MeasureButtonTextWidth(modelText) + D(34), D(88), D(240));
-        int wsWidth = wsWanted;
-        int modelWidth = modelWanted;
-        if (wsWanted + D(8) + modelWanted > middleAvail) {
-            modelWidth = std::clamp(modelWanted, D(76), middleAvail / 2);
-            wsWidth = std::clamp(wsWanted, D(36), std::max(D(36), middleAvail - modelWidth - D(8)));
-        }
-        b.Move(Control(WorkspaceButton), workspaceLeft, 0, wsWidth, D(28));
-        b.Show(Control(Model), SW_SHOW);
-        b.Move(Control(Model), workspaceLeft + wsWidth + D(8), 0, modelWidth, D(28));
-    } else {
-        b.Show(Control(Model), SW_HIDE);
-        const auto workspaceLabel = WorkspaceCapsuleLabel(middleAvail);
-        const int workspaceTextWidth = MeasureButtonTextWidth(workspaceLabel);
-        b.Move(Control(WorkspaceButton), workspaceLeft, 0,
-               std::min(middleAvail, std::max(D(36), workspaceTextWidth + D(34))), D(28));
-    }
+    for (int id : {Model, Analyze, QuickMenu, Observe, StopTurn, Target}) b.Show(Control(id), SW_HIDE);
+    const auto workspaceLabel = WorkspaceCapsuleLabel(middleAvail);
+    const int workspaceTextWidth = MeasureButtonTextWidth(workspaceLabel);
+    b.Move(Control(WorkspaceButton), workspaceLeft, 0,
+           std::min(middleAvail, std::max(D(36), workspaceTextWidth + D(34))), D(28));
     b.Move(Control(Bottom), width - D(28), composerTop - D(40), D(28), D(28));
     b.Show(Control(VoicePreview), showPreview ? SW_SHOW : SW_HIDE);
     if (showPreview)
@@ -4515,9 +4497,56 @@ void AiPane::Event(const Json &e) {
                                       : failedStep             ? L"含失败记录"
                                       : outcome == "completed" ? L"已完成"
                                                                : L"状态待确认";
-        if (!stopRequested_ && outcome == "completed")
+        if (!stopRequested_ && outcome == "completed") {
             CollapseCompletedProcess(displayGroup_);
-        else if (!displayGroup_.empty() && !userExpandedGroups_.count(displayGroup_))
+            if (turnSeq_ > 0) {
+                std::vector<ai::FileChangeRecord> sourceFiles;
+                std::map<std::string, size_t> seenIndex;
+                for (const auto &rec : fileChanges_) {
+                    if (rec.turnSeq != turnSeq_ || !ai::IsSourceCodeFilePath(rec.path))
+                        continue;
+                    const auto [it, inserted] = seenIndex.emplace(rec.path, sourceFiles.size());
+                    if (inserted)
+                        sourceFiles.push_back(rec);
+                    else
+                        sourceFiles[it->second] = rec;
+                }
+                if (!sourceFiles.empty()) {
+                    std::wstring listMd = L"**本次修改源码**";
+                    for (const auto &rec : sourceFiles)
+                        listMd += L"\n- " + Wide(ai::FormatFileChangeLinkMarkdown(rec));
+                    Message *targetMsg = nullptr;
+                    for (auto &m : messages_) {
+                        if (m.role == L"AI" && !m.process && (displayGroup_.empty() || m.group == displayGroup_))
+                            targetMsg = &m;
+                    }
+                    if (!targetMsg) {
+                        for (auto &m : messages_) {
+                            if (m.role == L"AI" && (displayGroup_.empty() || m.group == displayGroup_))
+                                targetMsg = &m;
+                        }
+                    }
+                    if (targetMsg) {
+                        if (targetMsg->text.find(L"**本次修改源码**") == std::wstring::npos) {
+                            const std::wstring section = (targetMsg->text.empty() ? std::wstring() : L"\n\n---\n") + listMd;
+                            const size_t total = messageBytes_ + section.size() * sizeof(wchar_t);
+                            if (total <= MaxConversation) {
+                                messageBytes_ = total;
+                                targetMsg->text += section;
+                                targetMsg->process = false;
+                                targetMsg->measuredLength = SIZE_MAX;
+                            }
+                        }
+                    } else {
+                        Add(L"AI", listMd, "turn-files:" + std::to_string(turnSeq_));
+                        if (!messages_.empty() && messages_.back().item == "turn-files:" + std::to_string(turnSeq_)) {
+                            messages_.back().process = false;
+                            messages_.back().measuredLength = SIZE_MAX;
+                        }
+                    }
+                }
+            }
+        } else if (!displayGroup_.empty() && !userExpandedGroups_.count(displayGroup_))
             collapsedGroups_.insert(displayGroup_);
         Reflow(true);
         taskAuthorized_ = false;

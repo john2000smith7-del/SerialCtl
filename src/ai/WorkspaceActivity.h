@@ -198,6 +198,98 @@ inline std::string FormatCompactFileChangeCardMarkdown(const FileChangeRecord &r
     return text;
 }
 
+inline bool IsBuildArtifactDirectoryName(std::string_view lowerName) {
+    static constexpr std::string_view kDirs[] = {
+        "build",     "out",        "obj",      "objects",  "listings", "bin",
+        "debug",     "release",    "cmakefiles", ".cache", ".vs",      ".vscode",
+        ".idea",     "node_modules", "__pycache__", "target", "dist",  ".pytest_cache",
+        ".mypy_cache", "artifacts", "output",  "x64",      "win32"};
+    for (std::string_view dir : kDirs) {
+        if (lowerName == dir)
+            return true;
+    }
+    return false;
+}
+
+inline bool IsBuildOrIntermediateArtifactPath(std::string_view path) {
+    if (path.empty())
+        return false;
+    std::string norm;
+    norm.reserve(path.size());
+    for (char ch : path) {
+        const char c = (ch == '\\') ? '/' : ch;
+        norm.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c);
+    }
+    while (!norm.empty() && norm.back() == '/')
+        norm.pop_back();
+    if (norm.empty())
+        return false;
+
+    size_t segStart = 0;
+    std::string_view baseName;
+    while (segStart <= norm.size()) {
+        const size_t slash = norm.find('/', segStart);
+        const std::string_view seg = (slash == std::string::npos)
+            ? std::string_view(norm).substr(segStart)
+            : std::string_view(norm).substr(segStart, slash - segStart);
+        if (slash == std::string::npos) {
+            baseName = seg;
+            break;
+        }
+        if (!seg.empty() && seg != "." && IsBuildArtifactDirectoryName(seg))
+            return true;
+        segStart = slash + 1;
+    }
+    if (baseName.empty())
+        return false;
+    const size_t dot = baseName.rfind('.');
+    if (dot == std::string_view::npos)
+        return false;
+    const std::string_view ext = baseName.substr(dot);
+    static constexpr std::string_view kExts[] = {
+        ".o",     ".obj",  ".d",     ".dep",  ".crf",  ".axf",   ".elf",    ".bin",
+        ".hex",   ".s19",  ".srec",  ".ihex", ".map",  ".lst",   ".htm",    ".fed",
+        ".lnp",   ".sct",  ".pdb",   ".ilk",  ".idb",  ".exp",   ".lib",    ".a",
+        ".so",    ".dll",  ".exe",   ".out",  ".tlog", ".log",   ".tmp",    ".temp",
+        ".bak",   ".swp",  ".swo",   ".pyc",  ".pyo",  ".class", ".jar",    ".war",
+        ".zip",   ".7z",   ".tar",   ".gz",   ".cache", ".stamp", ".lock",  ".suo",
+        ".user",  ".uvoptx", ".uvguix", ".pbi", ".pbd", ".xcl",  ".r90",    ".s90",
+        ".icf",   ".res",  ".aps",   ".ncb",  ".sdf",  ".ipch",  ".pch"};
+    for (std::string_view item : kExts) {
+        if (ext == item)
+            return true;
+    }
+    return false;
+}
+
+inline bool IsSourceCodeFilePath(std::string_view path) {
+    if (path.empty() || IsBuildOrIntermediateArtifactPath(path))
+        return false;
+    std::string lowerBase;
+    const size_t slash = path.find_last_of("/\\");
+    const std::string_view base = (slash == std::string::npos) ? path : path.substr(slash + 1);
+    lowerBase.reserve(base.size());
+    for (char ch : base)
+        lowerBase.push_back((ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch);
+    if (lowerBase == "cmakelists.txt" || lowerBase == "makefile" || lowerBase == "kconfig")
+        return true;
+    const size_t dot = lowerBase.rfind('.');
+    if (dot == std::string::npos)
+        return false;
+    const std::string_view ext = std::string_view(lowerBase).substr(dot);
+    static constexpr std::string_view kSourceExts[] = {
+        ".c",   ".h",    ".cc",   ".cpp",  ".cxx",  ".hh",     ".hpp", ".hxx",
+        ".inl", ".inc",  ".s",    ".asm",  ".ld",   ".dts",    ".dtsi", ".rc",
+        ".py",  ".sh",   ".bash", ".ps1",  ".rs",   ".go",     ".java", ".js",
+        ".ts",  ".jsx",  ".tsx",  ".cs",   ".lua",  ".tcl",    ".v",    ".sv",
+        ".vhd", ".vhdl", ".cmake", ".mk",  ".mak",  ".kconfig"};
+    for (std::string_view item : kSourceExts) {
+        if (ext == item)
+            return true;
+    }
+    return false;
+}
+
 inline std::vector<std::string> SplitDiffLines(std::string_view text) {
     std::vector<std::string> lines;
     if (text.empty())

@@ -62,7 +62,7 @@ class AiChangesPane {
     size_t ActiveSearchMatchIndex() const { return activeMatchIndex_; }
     bool ExpandCollapsedBlock(size_t blockIndex);
 
-    size_t TotalCount() const { return records_.size(); }
+    size_t TotalCount() const;
     size_t CurrentTurnCount() const;
     std::uint64_t CurrentTurnSeq() const { return currentTurnSeq_; }
     std::string SelectedChangeId() const { return selectedChangeId_; }

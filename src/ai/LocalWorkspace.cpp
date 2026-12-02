@@ -810,6 +810,19 @@ CommandFileSnapshot CaptureCommandFiles(const std::wstring &root) {
                 continue;
             const auto path = dir + name;
             if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                std::string lowerDir;
+                bool asciiDir = true;
+                lowerDir.reserve(name.size());
+                for (wchar_t wch : name) {
+                    if (wch >= 0x80) {
+                        asciiDir = false;
+                        break;
+                    }
+                    const wchar_t lw = (wch >= L'A' && wch <= L'Z') ? (wch - L'A' + L'a') : wch;
+                    lowerDir.push_back(static_cast<char>(lw));
+                }
+                if (asciiDir && IsBuildArtifactDirectoryName(lowerDir))
+                    continue;
                 directories.push_back(path);
                 continue;
             }
@@ -2081,6 +2094,8 @@ Json LocalWorkspaceService::RunWorkspaceProcess(const LocalWorkspaceSnapshot &sn
         bool limited = false;
         const auto report = [&](const std::string &path, const CommandFile *oldFile, const CommandFile *newFile) {
             if (epochCancel->load())
+                return;
+            if (IsBuildOrIntermediateArtifactPath(path))
                 return;
             if (emitted >= 100) {
                 limited = true;
