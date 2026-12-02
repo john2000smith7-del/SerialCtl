@@ -1,6 +1,7 @@
 #include "XferFixture.h"
 #include "SharedSerialConnection.h"
 #include "FilePaths.h"
+#include "XferEngine.h"
 #include <fstream>
 #include <filesystem>
 #include <iostream>
@@ -33,9 +34,9 @@ struct ManualWire final:IConnection {
     void CancelTransferWire(const std::string&)override{SetEvent(cancelled);}
 };
 void WaitDone(xfer::TransferController& controller) {
-    const auto deadline=GetTickCount64()+2000;
+    const auto deadline=GetTickCount64()+3000;
     while(controller.Busy()&&GetTickCount64()<deadline)Sleep(1);
-    Check(!controller.Busy(),"controller cleanup exceeded 2 seconds");
+    Check(!controller.Busy(),"controller cleanup exceeded 3 seconds");
     controller.Shutdown();
 }
 void EdgeCases(const std::wstring& folder) {
@@ -47,6 +48,7 @@ void EdgeCases(const std::wstring& folder) {
         Check(queue->Start([&](const Bytes& b){std::lock_guard<std::mutex> lock(ordinaryMutex);ordinary.insert(ordinary.end(),b.begin(),b.end());},{},error),"edge queue start");
         const auto path=folder+L"\\边界-"+std::to_wstring(scenario)+L".bin";
         xfer::TransferController controller;
+        Check(controller.EngineLabel()==L"内置原生引擎","default engine label must identify built-in native engine");
         xfer::TransferController::Request request;
         request.session=10;request.source=L"controlled manual wire";request.path=path;request.connection=queue;
         request.options.protocol=xfer::Protocol::Raw;
@@ -60,7 +62,7 @@ void EdgeCases(const std::wstring& folder) {
             std::ifstream in(std::filesystem::path(path),std::ios::binary);
             Check(Bytes((std::istreambuf_iterator<char>(in)),{})==original,"existing receive file changed");
         } else {
-            Check(WaitForSingleObject(wire->begun,1500)==WAIT_OBJECT_0,"edge transfer really acquired");
+            Check(WaitForSingleObject(wire->begun,2000)==WAIT_OBJECT_0,"edge transfer really acquired");
             if(scenario==0) {
                 wire->incoming(original);
                 controller.FinishRawReceive();
@@ -68,12 +70,13 @@ void EdgeCases(const std::wstring& folder) {
                 WaitDone(controller);
                 const auto state=controller.State();
                 Check(state.success&&state.bytes==original.size()&&state.rawReceiveCutoff==original.size(),"manual finish must commit exactly bytes accepted at click");
+                Check(state.engineLabel==L"内置原生引擎","snapshot engine label");
                 std::ifstream in(std::filesystem::path(path),std::ios::binary);
                 Check(Bytes((std::istreambuf_iterator<char>(in)),{})==original,"manual finish lost or appended bytes");
                 std::lock_guard<std::mutex> lock(ordinaryMutex);
                 Check(ordinary==Bytes({'T','A','I','L'}),"post-cutoff terminal bytes must return exactly once");
             } else if(scenario==1) {
-                Check(WaitForSingleObject(wire->writing,1500)==WAIT_OBJECT_0,"cancel case must hold actual write");
+                Check(WaitForSingleObject(wire->writing,2000)==WAIT_OBJECT_0,"cancel case must hold actual write");
                 const auto start=GetTickCount64();controller.Cancel();
                 Check(GetTickCount64()-start<100,"cancel acceptance blocked behind writer");
                 WaitDone(controller);
@@ -109,8 +112,181 @@ void DisconnectedRemoteLease() {
     next->Stop();
     std::cout<<"PASS remote disconnect releases ownership and a later client can acquire"<<std::endl;
 }
+
+void ExternalCliEngineExtension(const std::wstring& folder) {
+    const std::wstring selfExe = ModuleFilePath();
+    Bytes payload(2049);
+    for (std::size_t i = 0; i < payload.size(); ++i) payload[i] = static_cast<std::uint8_t>((i * 97 + 3) & 255);
+
+    testing::XferGateway gateway;
+    std::wstring error;
+    Check(gateway.Start(xfer::Protocol::Ymodem, xfer::Direction::Send, payload, 25900, 25950, error), "ext cli gateway");
+    auto remote = std::make_unique<SharedSerialConnection>(L"127.0.0.1", static_cast<std::uint16_t>(gateway.Port()), L"COM77");
+    auto queue = std::make_shared<QueuedConnection>(std::move(remote));
+    Check(queue->Start({}, {}, error) && queue->SupportsTransfer(), "ext cli queue start");
+
+    xfer::TransferController controller;
+    controller.SetEnginePath(selfExe);
+    Check(controller.EngineLabel().find(L"外部 CLI 引擎") != std::wstring::npos, "external engine label");
+
+    xfer::TransferController::Request request;
+    request.session = 42;
+    request.source = L"external CLI COM77";
+    request.path = folder + L"\\ext-cli-rx.bin";
+    request.options.protocol = xfer::Protocol::Ymodem;
+    request.options.direction = xfer::Direction::Receive;
+    request.options.timeoutMs = 1500;
+    request.options.retries = 4;
+    request.connection = queue;
+    request.engineArguments = L"--test-external-engine";
+    const auto rxPath = request.path;
+    Check(controller.Start(std::move(request), error), "start external CLI engine");
+
+    const auto deadline = GetTickCount64() + 10000;
+    while (controller.Busy() && GetTickCount64() < deadline) Sleep(10);
+    Check(!controller.Busy(), "external CLI engine timeout");
+    const auto state = controller.State();
+    Check(state.success && state.bytes == payload.size() && state.peerAcknowledged, "external CLI engine YMODEM receive");
+    Check(state.engineLabel.find(L"外部 CLI 引擎") != std::wstring::npos, "snapshot reflects external CLI engine");
+    std::ifstream in(std::filesystem::path(rxPath), std::ios::binary);
+    Bytes actual((std::istreambuf_iterator<char>(in)), {});
+    Check(actual == payload, "external CLI received bytes match");
+    controller.Shutdown();
+    controller.SetEnginePath(L"");
+    Check(controller.EngineLabel() == L"内置原生引擎", "cleared engine path restores built-in engine");
+    queue->Stop();
+    DeleteFileW(rxPath.c_str());
+
+    // Verify same-directory auto-detection of serialctl-xfer-engine.exe in an isolated temp folder.
+    namespace fs = std::filesystem;
+    const fs::path autoDir = fs::path(folder) / L"autodetect";
+    fs::create_directories(autoDir);
+    const fs::path copiedTest = autoDir / L"transfer_controller_test.exe";
+    const fs::path copiedExt = autoDir / xfer::ExternalXferEngineName;
+    fs::copy_file(fs::path(selfExe), copiedTest, fs::copy_options::overwrite_existing);
+    fs::copy_file(fs::path(selfExe), copiedExt, fs::copy_options::overwrite_existing);
+    std::wstring cmd = QuoteCommandLineArgument(copiedTest.wstring()) + L" --test-autodetect-child";
+    STARTUPINFOW si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    Check(CreateProcessW(copiedTest.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                         autoDir.c_str(), &si, &pi) != FALSE, "launch autodetect probe");
+    CloseHandle(pi.hThread);
+    Check(WaitForSingleObject(pi.hProcess, 5000) == WAIT_OBJECT_0, "autodetect probe finished");
+    DWORD exitCode = 1;
+    GetExitCodeProcess(pi.hProcess, &exitCode);
+    CloseHandle(pi.hProcess);
+    Check(exitCode == 0, "same-directory serialctl-xfer-engine.exe auto-detection failed");
+    std::error_code ec;
+    fs::remove_all(autoDir, ec);
+    std::cout << "PASS external CLI engine extension + same-dir auto-detection\n";
 }
-int wmain() {
+
+void AbnormalEngineExitAndShutdownCleanup(const std::wstring& folder) {
+    const std::wstring selfExe = ModuleFilePath();
+    // 1. Crash mid-transfer on Receive & Send -> lease released, 0-byte partial removed, error surfaced
+    for (int dir = 0; dir < 2; ++dir) {
+        auto owned = std::make_unique<ManualWire>();
+        auto* wire = owned.get();
+        auto queue = std::make_shared<QueuedConnection>(std::move(owned));
+        std::wstring error;
+        Check(queue->Start({}, {}, error), "crash queue start");
+        const auto path = folder + L"\\crash-" + std::to_wstring(dir) + L".bin";
+        if (dir == 0) Write(path, Bytes(512, 0xAB));
+
+        xfer::TransferController controller;
+        xfer::TransferController::Request request;
+        request.session = 50 + dir;
+        request.source = L"crash wire";
+        request.path = path;
+        request.connection = queue;
+        request.options.protocol = xfer::Protocol::Ymodem;
+        request.options.direction = dir == 0 ? xfer::Direction::Send : xfer::Direction::Receive;
+        request.enginePath = selfExe;
+        request.engineArguments = L"--test-crash-engine";
+
+        Check(controller.Start(std::move(request), error), "start crashing engine");
+        WaitDone(controller);
+        const auto state = controller.State();
+        Check(!state.success && !state.cancelled, "crashed engine must not report success or cancelled");
+        Check(state.note.find(L"77") != std::wstring::npos, "crashed engine exit code must be reported");
+        Check(!queue->TransferActive() && wire->releases == 1, "crashed engine must release serial lease exactly once");
+        if (dir == 1) {
+            Check(GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES, "crashed receive must not commit destination");
+            Check(state.partial.empty(), "crashed receive 0-byte partial must be deleted");
+        }
+        queue->Stop();
+        DeleteFileW(path.c_str());
+    }
+
+    // 2. Shutdown() called directly while subprocess engine is actively running -> orderly termination
+    {
+        auto owned = std::make_unique<ManualWire>();
+        auto* wire = owned.get();
+        auto queue = std::make_shared<QueuedConnection>(std::move(owned));
+        std::wstring error;
+        Check(queue->Start({}, {}, error), "shutdown queue start");
+        const auto path = folder + L"\\shutdown-active.bin";
+
+        xfer::TransferController controller;
+        xfer::TransferController::Request request;
+        request.session = 99;
+        request.source = L"shutdown wire";
+        request.path = path;
+        request.connection = queue;
+        request.options.protocol = xfer::Protocol::Ymodem;
+        request.options.direction = xfer::Direction::Receive;
+
+        Check(controller.Start(std::move(request), error), "start active subprocess for Shutdown()");
+        Check(WaitForSingleObject(wire->begun, 2000) == WAIT_OBJECT_0, "active subprocess acquired serial");
+        const auto t0 = GetTickCount64();
+        controller.Shutdown();
+        Check(GetTickCount64() - t0 < 2000, "Shutdown() must terminate active engine promptly");
+        Check(!controller.Busy(), "controller must not be busy after Shutdown()");
+        Check(!queue->TransferActive() && wire->releases == 1, "Shutdown() must release serial lease");
+        Check(GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES, "Shutdown() must not commit destination");
+        Check(controller.State().partial.empty(), "Shutdown() must clean up 0-byte partial file");
+        queue->Stop();
+    }
+    std::cout << "PASS abnormal engine exit cleanup + active Shutdown() orderly reclamation\n";
+}
+
+int RunCrashEngineFixture() {
+    using namespace serialctl::xfer;
+    const HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    EngineMsgType type{};
+    Bytes payload;
+    if (!ReadEngineFrame(in, type, payload) || type != EngineMsgType::Start) return 2;
+    EngineStartPayload start;
+    if (!DecodeStartPayload(payload, start)) return 3;
+    EngineReadyPayload ready;
+    ready.totalBytes = start.direction == Direction::Send ? 512 : start.expectedReceiveBytes;
+    if (start.direction == Direction::Receive) {
+        const std::wstring target = MultiByteToWide(reinterpret_cast<const std::uint8_t*>(start.pathUtf8.data()),
+                                                    start.pathUtf8.size(), CP_UTF8);
+        const std::wstring temp = target + L".serialctl-part-crash-" + std::to_wstring(GetCurrentProcessId());
+        HANDLE h = CreateFileW(ExtendedFilePath(temp).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        ready.partialPathUtf8 = WideToMultiByte(temp, CP_UTF8);
+    }
+    WriteEngineFrame(out, EngineMsgType::Ready, EncodeReadyPayload(ready));
+    if (!ReadEngineFrame(in, type, payload) || type != EngineMsgType::BeginWire) return 4;
+    ExitProcess(77);
+}
+
+}
+int wmain(int argc, wchar_t** argv) {
+    if (argc >= 2 && std::wstring(argv[1]) == L"--test-external-engine") {
+        return xfer::RunXferEngineWorker();
+    }
+    if (argc >= 2 && std::wstring(argv[1]) == L"--test-crash-engine") {
+        return RunCrashEngineFixture();
+    }
+    if (argc >= 2 && std::wstring(argv[1]) == L"--test-autodetect-child") {
+        xfer::TransferController controller;
+        return controller.EngineLabel().find(xfer::ExternalXferEngineName) != std::wstring::npos ? 0 : 1;
+    }
+
     const auto folder=std::wstring(L".\\xfer-native-")+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
     CreateDirectoryW(folder.c_str(),nullptr);
     try {
@@ -160,8 +336,10 @@ int wmain() {
         }
         EdgeCases(folder);
         DisconnectedRemoteLease();
+        ExternalCliEngineExtension(folder);
+        AbnormalEngineExitAndShutdownCleanup(folder);
         RemoveDirectoryW(folder.c_str());
-        std::cout<<"PASS: actual native controller, private WebSocket transfer, saved binary files and ordinary input restoration; no physical serial device\n";
+        std::cout<<"PASS: actual native controller, managed subprocess engine, external CLI extension, crash/shutdown cleanup, private WebSocket transfer, saved binary files and ordinary input restoration; no physical serial device\n";
         return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

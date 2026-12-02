@@ -6,8 +6,10 @@ namespace serialctl {
 class XferPane {
   public:
     struct Target {std::uint64_t id=0;std::wstring name,unavailable;std::shared_ptr<QueuedConnection> connection;};
-    enum ControlId {Direction=10,Mode,File,Browse,Length,Start,Cancel,Help,Status,Source,Count,
-                    DirectionLabel,ModeLabel,FileLabel,LengthLabel};
+    enum ControlId {
+        Direction=10,Mode,File,Browse,Length,Start,Cancel,Help,Status,Source,Count,
+        DirectionLabel,ModeLabel,FileLabel,LengthLabel,EngineStatus
+    };
     ~XferPane();
     bool Create(HWND,xfer::TransferController&,std::function<Target()>,HFONT,bool,int);
     HWND Handle()const{return window_;}
@@ -26,7 +28,7 @@ class XferPane {
     void Paint(HDC);
     int D(int n)const{return MulDiv(n,dpi_,96);}
     HWND window_=nullptr,body_=nullptr;
-    HFONT font_=nullptr,monoFont_=nullptr;
+    HFONT font_=nullptr;
     HBRUSH surface_=nullptr,field_=nullptr;
     bool dark_=false,wasBusy_=false,directionChanged_=false,dragging_=false;
     int grab_=0;
@@ -42,7 +44,7 @@ class XferPane {
         std::uint64_t targetId=0,session=0,bytes=0,total=0;
         bool busy=false,stopping=false,finishing=false,rawFinish=false,receive=false;
         int protocol=0;
-        std::wstring sourceText,fileLabelText,helpText,statusText,countText,filePath;
+        std::wstring sourceText,fileLabelText,helpText,statusText,countText,engineText,filePath;
         UiGlyph startGlyph=UiGlyph::Run;
         std::wstring startTip;
         UiGlyph cancelGlyph=UiGlyph::Stop;

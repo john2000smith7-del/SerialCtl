@@ -785,7 +785,12 @@ struct AiDeviceTestAccess {
                         "TFTP top label must maintain clear spacing below tabs");
                 ShowWindow(tftp.Handle(), SW_HIDE);
                 SetWindowPos(xfer.Handle(), nullptr, 0, 0, width, 680, SWP_NOZORDER | SWP_SHOWWINDOW);
-                noOverlap(xferBody, 10);
+                noOverlap(xferBody, 11);
+                const auto engineLabelCtrl = GetDlgItem(xferBody, XferPane::EngineStatus);
+                Require(engineLabelCtrl && IsWindowVisible(engineLabelCtrl), "Xfer engine status label must be visible");
+                wchar_t engineBuf[256]{};
+                GetWindowTextW(engineLabelCtrl, engineBuf, 256);
+                Require(std::wstring(engineBuf).find(L"引擎：") != std::wstring::npos, "Xfer engine status text missing");
             }
             ui_test::SaveUiEvidence(xfer.Handle(), dark ? L"xfer-reflow-dark.png" : L"xfer-reflow-light.png",
                 [&](HDC dc) { Require(PrintWindow(xfer.Handle(), dc, PW_CLIENTONLY), "Capture native Xfer pane"); });
