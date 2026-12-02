@@ -238,6 +238,7 @@ add_executable(serialctl WIN32
     src/tftp/TftpFileSource.cpp
     src/xfer/TransferController.cpp
     src/xfer/TransferProtocol.cpp
+    src/xfer/XferEngine.cpp
     src/mcp/McpProtocol.cpp
     src/mcp/McpIpc.cpp
     src/mcp/McpHttpServer.cpp
@@ -362,9 +363,10 @@ if(BUILD_TESTING)
     target_include_directories(ssh_credentials_test PRIVATE src/app src/connections third_party/json)
     target_link_libraries(ssh_credentials_test PRIVATE advapi32)
     add_test(NAME ssh_credentials COMMAND ssh_credentials_test)
-    add_executable(transfer_protocol_test tests/unit/TransferProtocolTest.cpp src/xfer/TransferProtocol.cpp)
+    add_executable(transfer_protocol_test tests/unit/TransferProtocolTest.cpp
+        src/xfer/TransferProtocol.cpp src/xfer/XferEngine.cpp)
     serialctl_configure_native_target(transfer_protocol_test CONSOLE)
-    target_include_directories(transfer_protocol_test PRIVATE src/xfer)
+    target_include_directories(transfer_protocol_test PRIVATE src/xfer src/platform)
     add_test(NAME transfer_protocol COMMAND transfer_protocol_test)
     set_tests_properties(transfer_protocol PROPERTIES TIMEOUT 60)
     add_executable(boot_interrupt_test tests/unit/BootInterruptTest.cpp)
@@ -472,6 +474,7 @@ if(BUILD_TESTING)
     if(MSVC)
         target_link_options(ai_device_test PRIVATE /MANIFEST:NO)
     endif()
+    add_dependencies(ai_device_test serialctl)
     add_test(NAME ai_device COMMAND ai_device_test)
     add_test(NAME terminal_register_ui COMMAND ai_device_test --terminal-register)
     add_test(NAME serial_card_title COMMAND ai_device_test --serial-card-title)
@@ -563,9 +566,10 @@ if(BUILD_TESTING)
         src/connections/QueuedConnection.cpp src/connections/SharedSerialConnection.cpp
         src/connections/NetworkConnect.cpp src/connections/ChildProcess.cpp)
     add_executable(transfer_controller_test tests/integration/TransferControllerTest.cpp
-        src/xfer/TransferController.cpp src/xfer/TransferProtocol.cpp ${GATEWAY_TEST_SOURCES})
+        src/xfer/TransferController.cpp src/xfer/TransferProtocol.cpp src/xfer/XferEngine.cpp ${GATEWAY_TEST_SOURCES})
     serialctl_configure_native_target(transfer_controller_test CONSOLE)
     target_link_libraries(transfer_controller_test PRIVATE ws2_32 advapi32)
+    add_dependencies(transfer_controller_test serialctl)
     add_test(NAME transfer_controller COMMAND transfer_controller_test)
     set_tests_properties(transfer_controller PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
     add_executable(xfer_gateway_fixture tests/integration/XferGatewayFixture.cpp

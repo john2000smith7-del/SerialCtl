@@ -1,8 +1,12 @@
 #include "TransferProtocol.h"
+#include "Win32Helpers.h"
+#include "XferEngine.h"
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <future>
 #include <iostream>
 #include <mutex>
@@ -111,6 +115,224 @@ void MalformedStreams() {
     }
     std::cout<<"PASS: 1200 deterministic malformed-stream parser cases (seed 0x219500); no hardware/peer authenticity claim\n";
 }
+
+struct PipePair {
+    HANDLE read=nullptr, write=nullptr;
+    PipePair(){Require(CreatePipe(&read,&write,nullptr,65536)!=FALSE,"CreatePipe");}
+    ~PipePair(){CloseRead();CloseWrite();}
+    void CloseRead(){if(read){CloseHandle(read);read=nullptr;}}
+    void CloseWrite(){if(write){CloseHandle(write);write=nullptr;}}
+};
+
+void EngineFrameRoundTripAndBounds() {
+    PipePair pipe;
+    EngineStartPayload sIn;
+    sIn.protocol=Protocol::Zmodem;sIn.direction=Direction::Receive;
+    sIn.timeoutMs=1500;sIn.retries=4;sIn.receiveLimit=123456;sIn.expectedReceiveBytes=4096;
+    sIn.pathUtf8="C:\\tmp\\中文测试.bin";sIn.filenameUtf8="测试.bin";
+    Require(WriteEngineFrame(pipe.write,EngineMsgType::Start,EncodeStartPayload(sIn)),"write Start frame");
+
+    EngineReadyPayload rIn{4096,"C:\\tmp\\partial.tmp"};
+    Require(WriteEngineFrame(pipe.write,EngineMsgType::Ready,EncodeReadyPayload(rIn)),"write Ready frame");
+
+    EngineTxAckPayload aIn{false,"serial error"};
+    Require(WriteEngineFrame(pipe.write,EngineMsgType::TxAck,EncodeTxAckPayload(aIn)),"write TxAck frame");
+
+    EngineMetadataPayload mIn{true,4096,"remote.bin"};
+    Require(WriteEngineFrame(pipe.write,EngineMsgType::Metadata,EncodeMetadataPayload(mIn)),"write Metadata frame");
+
+    EngineProgressPayload pIn{2048,4096};
+    Require(WriteEngineFrame(pipe.write,EngineMsgType::Progress,EncodeProgressPayload(pIn)),"write Progress frame");
+
+    Require(WriteEngineFrame(pipe.write,EngineMsgType::FinishRaw,EncodeFinishRawPayload(999)),"write FinishRaw frame");
+
+    EngineDonePayload dIn;
+    dIn.success=true;dIn.cancelled=false;dIn.peerAcknowledged=true;dIn.includesPadding=false;dIn.protocolDone=true;
+    dIn.bytes=4096;dIn.total=4096;dIn.partialPathUtf8="";dIn.noteUtf8="ok";
+    Require(WriteEngineFrame(pipe.write,EngineMsgType::Done,EncodeDonePayload(dIn)),"write Done frame");
+
+    EngineMsgType type{};
+    Bytes payload;
+    Require(ReadEngineFrame(pipe.read,type,payload)&&type==EngineMsgType::Start,"read Start frame");
+    EngineStartPayload sOut;
+    Require(DecodeStartPayload(payload,sOut)&&sOut.protocol==sIn.protocol&&sOut.direction==sIn.direction&&
+            sOut.timeoutMs==sIn.timeoutMs&&sOut.retries==sIn.retries&&sOut.receiveLimit==sIn.receiveLimit&&
+            sOut.expectedReceiveBytes==sIn.expectedReceiveBytes&&sOut.pathUtf8==sIn.pathUtf8&&
+            sOut.filenameUtf8==sIn.filenameUtf8,"decode Start");
+
+    Require(ReadEngineFrame(pipe.read,type,payload)&&type==EngineMsgType::Ready,"read Ready frame");
+    EngineReadyPayload rOut;
+    Require(DecodeReadyPayload(payload,rOut)&&rOut.totalBytes==4096&&rOut.partialPathUtf8==rIn.partialPathUtf8,"decode Ready");
+
+    Require(ReadEngineFrame(pipe.read,type,payload)&&type==EngineMsgType::TxAck,"read TxAck frame");
+    EngineTxAckPayload aOut;
+    Require(DecodeTxAckPayload(payload,aOut)&&!aOut.ok&&aOut.errorUtf8=="serial error","decode TxAck");
+
+    Require(ReadEngineFrame(pipe.read,type,payload)&&type==EngineMsgType::Metadata,"read Metadata frame");
+    EngineMetadataPayload mOut;
+    Require(DecodeMetadataPayload(payload,mOut)&&mOut.known&&mOut.size==4096&&mOut.peerNameUtf8=="remote.bin","decode Metadata");
+
+    Require(ReadEngineFrame(pipe.read,type,payload)&&type==EngineMsgType::Progress,"read Progress frame");
+    EngineProgressPayload pOut;
+    Require(DecodeProgressPayload(payload,pOut)&&pOut.bytes==2048&&pOut.total==4096,"decode Progress");
+
+    Require(ReadEngineFrame(pipe.read,type,payload)&&type==EngineMsgType::FinishRaw,"read FinishRaw frame");
+    std::uint64_t cutoff=0;
+    Require(DecodeFinishRawPayload(payload,cutoff)&&cutoff==999,"decode FinishRaw");
+
+    Require(ReadEngineFrame(pipe.read,type,payload)&&type==EngineMsgType::Done,"read Done frame");
+    EngineDonePayload dOut;
+    Require(DecodeDonePayload(payload,dOut)&&dOut.success&&dOut.peerAcknowledged&&dOut.protocolDone&&
+            dOut.bytes==4096&&dOut.total==4096&&dOut.noteUtf8=="ok","decode Done");
+
+    // Bad magic and oversized payload rejection
+    const std::uint8_t badMagic[12]={0x01,0x02,0x03,0x04,1,0,0,0,0,0,0,0};
+    DWORD written=0;
+    Require(WriteFile(pipe.write,badMagic,sizeof(badMagic),&written,nullptr)!=FALSE,"write bad magic");
+    Require(!ReadEngineFrame(pipe.read,type,payload),"bad magic must fail");
+
+    PipePair pipe2;
+    const std::uint8_t oversized[12]={0x53,0x58,0x46,0x52,3,0,0,0,0x01,0x00,0x40,0x00}; // 4 MiB + 1
+    Require(WriteFile(pipe2.write,oversized,sizeof(oversized),&written,nullptr)!=FALSE,"write oversized header");
+    Require(!ReadEngineFrame(pipe2.read,type,payload),"oversized frame must fail");
+    Require(!WriteEngineFrame(pipe2.write,EngineMsgType::WireRx,nullptr,EngineMaxFramePayload+1),"write oversized frame rejected");
+
+    pipe2.CloseWrite();
+    Require(!ReadEngineFrame(pipe2.read,type,payload),"EOF must return false");
+    std::cout<<"PASS: XferEngine binary frame round-trip, validation and bounds\n";
+}
+
+void EngineSessionPipeRoundTrip() {
+    namespace fs=std::filesystem;
+    const fs::path tempDir=fs::temp_directory_path()/
+        (L"serialctl_xfer_unit_"+std::to_wstring(GetCurrentProcessId())+L"_"+std::to_wstring(GetTickCount64()));
+    fs::create_directories(tempDir);
+    struct DirGuard {fs::path dir; ~DirGuard(){std::error_code ec;fs::remove_all(dir,ec);}} guard{tempDir};
+
+    const Bytes original = []{
+        Bytes b(4097);
+        for(std::size_t i=0;i<b.size();++i)b[i]=static_cast<std::uint8_t>((i*131+17)&255);
+        return b;
+    }();
+
+    for(auto protocol:{Protocol::Raw,Protocol::Xmodem,Protocol::Ymodem,Protocol::Zmodem}) {
+        for(auto direction:{Direction::Send,Direction::Receive}) {
+            const fs::path filePath=tempDir/(L"session_"+std::to_wstring(static_cast<int>(protocol))+L"_"+
+                std::to_wstring(static_cast<int>(direction))+L".bin");
+            if(direction==Direction::Send) {
+                std::ofstream out(filePath,std::ios::binary);
+                out.write(reinterpret_cast<const char*>(original.data()),static_cast<std::streamsize>(original.size()));
+            }
+
+            PipePair pToE, eToP;
+            std::thread engineThread([&]{
+                RunXferEngineSession(pToE.read,eToP.write);
+            });
+
+            EngineStartPayload start;
+            start.protocol=protocol;start.direction=direction;
+            start.timeoutMs=300;start.retries=8;
+            start.receiveLimit=1024*1024;
+            start.expectedReceiveBytes=direction==Direction::Receive?original.size():0;
+            start.pathUtf8=serialctl::WideToMultiByte(filePath.wstring(),CP_UTF8);
+            start.filenameUtf8="session.bin";
+            Require(WriteEngineFrame(pToE.write,EngineMsgType::Start,EncodeStartPayload(start)),"send Start");
+
+            EngineMsgType type{};
+            Bytes payload;
+            Require(ReadEngineFrame(eToP.read,type,payload)&&type==EngineMsgType::Ready,"expect Ready");
+            Require(WriteEngineFrame(pToE.write,EngineMsgType::BeginWire),"send BeginWire");
+
+            std::atomic_bool cancelled{false};
+            Pipe peerRx;peerRx.cancel=&cancelled;
+            Bytes peerReceived;
+            Io peerIo;
+            peerIo.cancelled=[&]{return cancelled.load();};
+            peerIo.readByte=[&](unsigned ms){return peerRx.Read(ms);};
+            peerIo.write=[&](const Bytes& b){WriteEngineFrame(pToE.write,EngineMsgType::WireRx,b);};
+            peerIo.readFile=[&](std::uint64_t off,std::uint8_t* out,std::size_t n){std::copy_n(original.data()+off,n,out);return n;};
+            peerIo.writeFile=[&](const std::uint8_t* in,std::size_t n){peerReceived.insert(peerReceived.end(),in,in+n);};
+
+            Options peerOpt;
+            peerOpt.protocol=protocol;
+            peerOpt.direction=(direction==Direction::Send)?Direction::Receive:Direction::Send;
+            peerOpt.filename="session.bin";
+            peerOpt.size=original.size();
+            peerOpt.expectedReceiveBytes=original.size();
+            peerOpt.timeoutMs=300;peerOpt.retries=8;
+            peerOpt.receiveLimit=1024*1024;
+
+            auto peerFuture=std::async(std::launch::async,[&]{
+                try{return Run(peerOpt,peerIo);}catch(...){cancelled=true;peerRx.wake.notify_all();throw;}
+            });
+
+            EngineDonePayload done;
+            bool gotDone=false;
+            std::uint64_t maxProgress=0;
+            while(ReadEngineFrame(eToP.read,type,payload)) {
+                if(type==EngineMsgType::WireTx) {
+                    peerRx.Write(payload);
+                    Require(WriteEngineFrame(pToE.write,EngineMsgType::TxAck,EncodeTxAckPayload({true,{}})),"send TxAck");
+                } else if(type==EngineMsgType::Progress) {
+                    EngineProgressPayload pr;
+                    Require(DecodeProgressPayload(payload,pr),"decode progress");
+                    maxProgress=std::max(maxProgress,pr.bytes);
+                } else if(type==EngineMsgType::Done) {
+                    Require(DecodeDonePayload(payload,done),"decode Done");
+                    gotDone=true;
+                    break;
+                }
+            }
+            engineThread.join();
+            const Result peerResult=peerFuture.get();
+            Require(gotDone&&done.success&&done.bytes==original.size()&&maxProgress==original.size(),"engine session done");
+            Require(peerResult.bytes==original.size(),"peer byte count");
+            if(direction==Direction::Send) {
+                Require(peerReceived==original,"peer received bytes match");
+            } else {
+                std::ifstream in(filePath,std::ios::binary);
+                Bytes actual((std::istreambuf_iterator<char>(in)),{});
+                Require(actual==original,"engine saved file bytes match");
+            }
+        }
+    }
+
+    // Raw manual finish cutoff + unread tail emission
+    {
+        const fs::path rawFile=tempDir/L"raw_cutoff.bin";
+        PipePair pToE, eToP;
+        std::thread engineThread([&]{RunXferEngineSession(pToE.read,eToP.write);});
+        EngineStartPayload start;
+        start.protocol=Protocol::Raw;start.direction=Direction::Receive;
+        start.timeoutMs=300;start.retries=4;start.expectedReceiveBytes=0;
+        start.pathUtf8=serialctl::WideToMultiByte(rawFile.wstring(),CP_UTF8);
+        Require(WriteEngineFrame(pToE.write,EngineMsgType::Start,EncodeStartPayload(start)),"raw start");
+        EngineMsgType type{};Bytes payload;
+        Require(ReadEngineFrame(eToP.read,type,payload)&&type==EngineMsgType::Ready,"raw ready");
+        Require(WriteEngineFrame(pToE.write,EngineMsgType::BeginWire),"raw begin");
+        const Bytes pre={'A','B','C','D','E'};
+        const Bytes post={'X','Y','Z'};
+        Require(WriteEngineFrame(pToE.write,EngineMsgType::WireRx,pre),"raw pre");
+        Require(WriteEngineFrame(pToE.write,EngineMsgType::FinishRaw,EncodeFinishRawPayload(pre.size())),"raw finish");
+        Require(WriteEngineFrame(pToE.write,EngineMsgType::WireRx,post),"raw post");
+
+        Bytes unreadTail;
+        EngineDonePayload done;
+        bool gotDone=false;
+        while(ReadEngineFrame(eToP.read,type,payload)) {
+            if(type==EngineMsgType::UnreadTail) unreadTail.insert(unreadTail.end(),payload.begin(),payload.end());
+            else if(type==EngineMsgType::Done) {Require(DecodeDonePayload(payload,done),"raw done");gotDone=true;break;}
+        }
+        engineThread.join();
+        Require(gotDone&&done.success&&done.bytes==pre.size(),"raw finish bytes");
+        Require(unreadTail==post,"raw unread tail preserved");
+        std::ifstream in(rawFile,std::ios::binary);
+        Bytes actual((std::istreambuf_iterator<char>(in)),{});
+        Require(actual==pre,"raw file cutoff exact");
+    }
+
+    std::cout<<"PASS: XferEngine pipe session across Raw/XMODEM/YMODEM/ZMODEM Send/Receive + Raw cutoff\n";
+}
 }
 int main() {
     try {
@@ -129,11 +351,12 @@ int main() {
         RejectMetadata(std::string("fixture.bin")+char(0)+"999999999999");
         FrameStartsAtWaitDeadline();
         MalformedStreams();
+        EngineFrameRoundTripAndBounds();
+        EngineSessionPipeRoundTrip();
         Io cancelled;cancelled.cancelled=[]{return true;};Options options;
         bool stopped=false;try {Run(options,cancelled);}catch(const Cancelled&){stopped=true;}
         Require(stopped,"cancellation before any wire/file operation");
-        std::cout<<"PASS: CRC vectors, binary boundaries, sequence wrap, corruption/lost ACK, receive limits and cancellation\n";
+        std::cout<<"PASS: CRC vectors, binary boundaries, sequence wrap, corruption/lost ACK, receive limits, engine pipes and cancellation\n";
         return 0;
     } catch(const std::exception& e) {std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}
 }
-
