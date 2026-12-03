@@ -393,6 +393,7 @@ bool PowerService::AuthorizeTest(const std::wstring& password) {
 void PowerService::DisableTest() {
     testEnabled_=false;++recoveryCancelEpoch_;
     std::lock_guard<std::mutex> lock(mutex_);
+    if (boardSmokeCancel_) *boardSmokeCancel_ = true;
     CancelKeywordCycle(L"电源 Test 已锁定");
     for(const auto& item:queue_)actions_[item.id]["state"]="canceled";
     queue_.clear();lockRequested_=true;wake_.notify_all();
@@ -503,8 +504,37 @@ void PowerService::CancelKeywordCycle(const wchar_t *reason) {
     if (auto cycle = keywordCycle_.lock()) cycle->Cancel(reason);
 }
 
+bool PowerService::ReserveBoardSmoke(const std::string& owner, const std::string& connectionId,
+                                     int channel, std::atomic_bool& cancel) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto task = state_.value("task", Json::object());
+    if (owner.empty() || channel < 1 || channel > 3 || cancel || stopping_ || !ConnectionAvailable() ||
+        !boardSmokeOwner_.empty() || !state_.value("connected", false) ||
+        state_.value("connectionId", std::string()) != connectionId ||
+        state_.value("mode", std::string()) != "independent" || state_.value("readbackStale", false) ||
+        (task.is_object() && task.value("running", false)) ||
+        std::any_of(actions_.begin(), actions_.end(), [](const auto& entry) {
+            const auto state = entry.second.value("state", std::string());
+            return state == "queued" || state == "running";
+        }))
+        return false;
+    const auto& output = state_.at("channels").at(channel - 1).at("output");
+    if (!output.is_boolean() || output.get<bool>()) return false;
+    boardSmokeOwner_ = owner;
+    boardSmokeCancel_ = &cancel;
+    return true;
+}
+
+void PowerService::ReleaseBoardSmoke(const std::string& owner) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (boardSmokeOwner_ == owner) {
+        boardSmokeOwner_.clear();
+        boardSmokeCancel_ = nullptr;
+    }
+}
+
 Json PowerService::Submit(const Json &command, const std::string &connectionId, const std::string &expectedMode,
-                          std::shared_ptr<PowerCycleObserver> cycle) {
+                          std::shared_ptr<PowerCycleObserver> cycle, const std::string& boardSmokeOwner) {
     try {
         const std::string type = command.at("type").get<std::string>();
         Require(!cycle || (type == "task" && connectionId.empty()), "Keyword rules require a local power cycle");
@@ -593,6 +623,15 @@ Json PowerService::Submit(const Json &command, const std::string &connectionId, 
             bounded("milliseconds", 1000, 10000);
         std::lock_guard<std::mutex> lock(mutex_);
         Require(!stopping_, "Power service is shutting down");
+        const bool emergency = type == "stop" || type == "disconnect" ||
+            (type == "output" && !command.at("enabled").get<bool>());
+        if (!boardSmokeOwner.empty()) {
+            Require(boardSmokeOwner == boardSmokeOwner_, "Board smoke power reservation was released");
+            Require(emergency || (boardSmokeCancel_ && !*boardSmokeCancel_), "Board smoke test was stopped");
+        } else if (boardSmokeCancel_) {
+            Require(emergency, u8"电源通道正在进行板卡测试");
+            *boardSmokeCancel_ = true;
+        }
         if (!connectionId.empty()) {
             Require(state_.value("connected", false) && state_.value("connectionId", std::string()) == connectionId,
                     u8"远端电源连接已变化");
@@ -644,6 +683,7 @@ Json PowerService::Submit(const Json &command, const std::string &connectionId, 
         if (priority) CancelKeywordCycle(L"电源测试已停止或断开");
         if (cycle) keywordCycle_ = cycle;
         auto queued = command;
+        if (!boardSmokeOwner.empty() && !emergency) queued["_boardSmokeOwner"] = boardSmokeOwner;
         if (!connectionId.empty()) {
             queued["_connectionId"] = connectionId;
             if (type != "stop") queued["_connectionMode"] = expectedMode;
@@ -993,6 +1033,11 @@ void PowerService::Execute(const std::string &id, const Json &command,
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (actions_[id]["state"] == "canceled") return;
+        if (command.contains("_boardSmokeOwner") &&
+            (command["_boardSmokeOwner"] != boardSmokeOwner_ || !boardSmokeCancel_ || *boardSmokeCancel_)) {
+            actions_[id]["state"] = "canceled";
+            return;
+        }
         if (command.contains("_connectionId") &&
             (!state_.value("connected", false) || state_.value("connectionId", std::string()) != command["_connectionId"])) {
             actions_[id]["state"] = "canceled";
@@ -1524,6 +1569,7 @@ void PowerService::Run() {
 void PowerService::RequestShutdown() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (boardSmokeCancel_) *boardSmokeCancel_ = true;
         if (!stopping_) {
             stopping_ = true;
             ++recoveryCancelEpoch_;

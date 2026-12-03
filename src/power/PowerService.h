@@ -23,7 +23,10 @@ class PowerService {
     }
     Json State();
     Json Submit(const Json &command, const std::string &connectionId = {}, const std::string &expectedMode = {},
-                std::shared_ptr<PowerCycleObserver> cycle = {});
+                std::shared_ptr<PowerCycleObserver> cycle = {}, const std::string& boardSmokeOwner = {});
+    bool ReserveBoardSmoke(const std::string& owner, const std::string& connectionId,
+                           int channel, std::atomic_bool& cancel);
+    void ReleaseBoardSmoke(const std::string& owner);
     void LogKeywordEvent(const std::wstring &event) { log_.WriteStatus(event); }
     Json Action(const std::string &id);
     void CancelRemotePending(const std::string &source);
@@ -78,6 +81,8 @@ class PowerService {
     std::weak_ptr<PowerCycleObserver> keywordCycle_;  // Submission and cancellation, mutex_ held.
     std::shared_ptr<PowerCycleObserver> activeCycle_; // Power worker only.
     std::map<std::string, Json> actions_;
+    std::string boardSmokeOwner_;
+    std::atomic_bool* boardSmokeCancel_ = nullptr;
     Json state_, task_;
     Json owned_ = Json::array();
     std::unique_ptr<Transport> transport_;

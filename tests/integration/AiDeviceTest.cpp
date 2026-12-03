@@ -625,6 +625,42 @@ struct AiDeviceTestAccess {
         std::cout << "[PASS] Native notebook geometry, comment pixels in both palettes, plain text, scroll and undo/redo state\n";
     }
 
+    static void RunBoardSmokeLayout(HWND parent) {
+        BoardSmokeTest test;
+        BoardSmokePane pane;
+        std::wstring repo, ref;
+        Require(pane.Create(parent, test, [&](const auto& url, const auto& revision) {
+            repo = url;
+            ref = revision;
+        }), "Create native board smoke workspace");
+        const auto font = reinterpret_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+        for (const auto dpi : {96, 144}) {
+            pane.Theme(dpi == 144, dpi, font, font);
+            MoveWindow(pane.Handle(), 0, 0, MulDiv(770, dpi, 96), MulDiv(508, dpi, 96), TRUE);
+            const auto edit = FindWindowExW(pane.Handle(), nullptr, L"Edit", nullptr);
+            const auto action = FindWindowExW(pane.Handle(), nullptr, L"Button", L"开始测试");
+            const auto report = FindWindowExW(pane.Handle(), nullptr, L"Button", L"测试报告");
+            Require(edit && action && report && !IsWindowEnabled(report), "Native test inputs and report tab exist");
+            pane.Targets(L"build-fixture", L"COM3", L"未选择", L"192.0.2.2", false);
+            Require(!IsWindowEnabled(action), "No start until both existing device cards are bound");
+            pane.Targets(L"build-fixture", L"COM3", L"IT6332A · CH1", L"192.0.2.2", true);
+            RECT left{}, right{};
+            GetWindowRect(action, &left);
+            GetWindowRect(report, &right);
+            Require(IsWindowEnabled(action) && left.right < right.left && left.bottom > right.bottom,
+                    "Configuration and output controls fit in separate columns");
+            SetWindowTextW(edit, L"https://gitlab.example.invalid/board/test");
+            SendMessageW(action, BM_CLICK, 0, 0);
+            Require(repo == L"https://gitlab.example.invalid/board/test" && ref == L"main",
+                    "Start submits the selected workspace inputs");
+        }
+        Require(BoardSmokeTest::ValidSource("https://gitlab.example.invalid/board/test", "topic/test") &&
+                !BoardSmokeTest::ValidSource("https://token@gitlab.example.invalid/board/test", "main") &&
+                !BoardSmokeTest::ValidSource("https://gitlab.example.invalid/board/test", "--upload-pack"),
+                "Board smoke rejects embedded credentials and argument-like revisions");
+        std::cout << "[PASS] Board smoke native inputs and layout at 96 and 144 DPI.\n";
+    }
+
     static void RunTransferPaneLayout(HWND parent) {
         constexpr int dpi = 120;
         const auto font = CreateFontW(-MulDiv(13, dpi, 96), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
@@ -2801,6 +2837,7 @@ int main(int argc, char **argv) {
         else if (mode == "--command-notebook-ui") serialctl::AiDeviceTestAccess::RunCommandNotebookUi(parent);
         else if (mode == "--settings-shortcuts") serialctl::AiDeviceTestAccess::RunSettingsShortcuts(parent);
         else if (mode == "--transfer-layout") serialctl::AiDeviceTestAccess::RunTransferPaneLayout(parent);
+        else if (mode == "--board-smoke-layout") serialctl::AiDeviceTestAccess::RunBoardSmokeLayout(parent);
         else if (mode == "--ssh-save-layout") serialctl::AiDeviceTestAccess::RunSshSaveLayout(parent);
         else if (mode == "--serial-card-title") serialctl::AiDeviceTestAccess::RunSerialCardTitle();
         else if (mode == "--terminal-register") serialctl::AiDeviceTestAccess::RunTerminalRegisterUi(parent);

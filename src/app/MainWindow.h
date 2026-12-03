@@ -8,6 +8,7 @@
 #include "CmdLineEditor.h"
 #include "Connection.h"
 #include "PowerPane.h"
+#include "BoardSmokePane.h"
 #include "SerialPorts.h"
 #include "SessionLogger.h"
 #include "SessionService.h"
@@ -221,6 +222,10 @@ private:
     void TouchPowerTestActivity();
     void SwitchSession(size_t index, SessionFocus focus = SessionFocus::Terminal);
     void ShowPowerPage();
+    void ShowBoardSmokePage();
+    void SelectBoardSmokeTarget(const NavItem&);
+    void RefreshBoardSmokeTargets();
+    void StartBoardSmokeTest(const std::wstring&, const std::wstring&);
     void ShowAiPage(bool connect = true);
     Json AiDeviceRequest(const std::string&, const Json&);
     Json AiDeviceRequestForCard(std::uint64_t cardId, const std::string&, const Json&);
@@ -449,6 +454,8 @@ private:
     PowerService powerService_;
     AiDeviceBridge aiDeviceBridge_{powerService_, sessionService_};
     PowerPane powerPane_;
+    BoardSmokeTest boardSmokeTest_;
+    BoardSmokePane boardSmokePane_;
     AiPetPane aiPet_;
     pet::Settings petSettings_;
     std::wstring uiSettingsPath_;
@@ -531,6 +538,10 @@ private:
     void ShowAiCardContextMenu(std::uint64_t cardId, POINT screenPoint);
     void ShutdownAllAiCards();
     bool powerVisible_ = false;
+    bool boardSmokeVisible_ = false;
+    std::uint64_t boardSmokeSerialId_ = 0, boardSmokeAiId_ = 0;
+    std::string boardSmokePowerId_;
+    int boardSmokeChannel_ = 0;
     bool powerPageOpened_ = false;
     bool powerMonitorCollapsed_ = false, powerMonitorWrap_ = false;
     int powerMonitorRatio_ = 500;
