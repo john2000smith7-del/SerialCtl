@@ -198,7 +198,7 @@ void CloseHiddenTftpDesktop(HDESK desk) {
 
 } // namespace
 
-TftpServer::TftpServer() {
+TftpServer::TftpServer(bool readOnly) : readOnly_(readOnly) {
     WSADATA wsa{};
     if (WSAStartup(MAKEWORD(2, 2), &wsa) == 0) {
         wsaInitialized_ = true;
@@ -429,7 +429,7 @@ bool TftpServer::WriteIniLocked(const std::wstring& baseDir, const std::string& 
         << "ShowProgressBar=0\r\n"
         << "Timeout=2\r\n"
         << "MaxRetransmit=5\r\n"
-        << "SecurityLevel=1\r\n"
+        << "SecurityLevel=" << (readOnly_ ? 3 : 1) << "\r\n"
         << "UnixStrings=1\r\n"
         << "Beep=0\r\n"
         << "VirtualRoot=0\r\n"

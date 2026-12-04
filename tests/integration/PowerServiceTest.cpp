@@ -23,6 +23,9 @@ struct PowerServiceTestAccess {
         std::lock_guard<std::mutex> lock(power.mutex_);
         return power.queue_.size();
     }
+    static void SetBoardSmokeTestAuthorization(bool authorized) {
+        PowerService::testEnabled_ = authorized;
+    }
     static void FailNextOutputReadback(PowerService &power) {
         power.FailNextOutputReadbackForTest();
     }
@@ -735,7 +738,32 @@ void TestConnectZeroingAndFailures() {
     }
 }
 
+void TestBoardSmokeReservation() {
+    std::atomic_bool cancel{false};
+    PowerService power;
+    const auto connected = Wait(power, power.Submit({{"type", "connect"}, {"backend", "simulation"}}));
+    Expect(connected.value("state", "") == "completed", "Connect board smoke power fixture");
+    const auto id = power.State().value("connectionId", std::string());
+    const Json on{{"type", "output"}, {"channels", {1}}, {"enabled", true}};
+    const Json off{{"type", "output"}, {"channels", {1}}, {"enabled", false}};
+    Expect(!power.ReserveBoardSmoke("locked", id, 1, cancel), "Board smoke respects the local authorization gate");
+    PowerServiceTestAccess::SetBoardSmokeTestAuthorization(true);
+    Expect(!power.ReserveBoardSmoke("stale", "old connection", 1, cancel), "Reject stale power binding");
+    Expect(power.ReserveBoardSmoke("smoke", id, 1, cancel), "Reserve observed OFF channel");
+    Expect(power.Submit(on).contains("error"), "Independent ON cannot race a board smoke run");
+    Expect(Wait(power, power.Submit(on, id, "independent", {}, "smoke")).value("state", "") == "completed",
+           "Board smoke owner can turn on the selected output");
+    Expect(Wait(power, power.Submit(off)).value("state", "") == "completed" && cancel,
+           "Emergency OFF overrides a board smoke run and signals cancellation");
+    Expect(power.Submit(on, id, "independent", {}, "smoke").contains("error"), "Canceled owner cannot turn power back on");
+    power.ReleaseBoardSmoke("smoke");
+    Expect(Wait(power, power.Submit(on)).value("state", "") == "completed", "Normal controls resume after release");
+    Expect(Wait(power, power.Submit(off)).value("state", "") == "completed", "Restore fixture output to OFF");
+    PowerServiceTestAccess::SetBoardSmokeTestAuthorization(false);
+}
+
 int main() {
+    TestBoardSmokeReservation();
     TestConnectZeroingAndFailures();
     TestKeywordCycle();
     TestBoundRemoteCommands();

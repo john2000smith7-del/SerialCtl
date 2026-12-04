@@ -180,7 +180,7 @@ bool SftpClient::Upload(
 bool SftpClient::Download(
     const std::wstring& remotePath, const std::wstring& localPath, std::uint64_t expectedSize,
     bool replaceExisting, std::wstring& error, const SftpProgressCallback& progress,
-    const std::atomic_bool* cancel) const {
+    const std::atomic_bool* cancel, std::uint64_t deadline) const {
     const std::wstring remote = QuotePsftpBatchWord(remotePath);
     std::wstring partialPath;
     if (!CreateDownloadTemporaryPath(localPath, partialPath, error)) return false;
@@ -193,7 +193,7 @@ bool SftpClient::Download(
     std::wstring output;
     if (!RunBatch(L"get -- " + remote + L" " + local + L"\nquit\n",
             10 * 60 * 1000, output, error, TransferKind::Download,
-            expectedSize, progress, cancel)) {
+            expectedSize, progress, cancel, nullptr, deadline)) {
         DeleteFileW(partialPath.c_str());
         return false;
     }

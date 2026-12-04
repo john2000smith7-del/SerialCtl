@@ -234,6 +234,8 @@ add_executable(serialctl WIN32
     src/app/CommandNotebook.cpp
     src/app/XferPane.cpp
     src/app/TftpPane.cpp
+    src/app/BoardSmokePane.cpp
+    src/app/BoardSmokeTest.cpp
     src/tftp/TftpServer.cpp
     src/tftp/TftpFileSource.cpp
     src/xfer/TransferController.cpp
@@ -488,6 +490,8 @@ if(BUILD_TESTING)
     add_test(NAME terminal_register_ui COMMAND ai_device_test --terminal-register)
     add_test(NAME serial_card_title COMMAND ai_device_test --serial-card-title)
     add_test(NAME transfer_pane_layout COMMAND ai_device_test --transfer-layout)
+    add_test(NAME board_smoke_layout COMMAND ai_device_test --board-smoke-layout)
+    set_tests_properties(board_smoke_layout PROPERTIES TIMEOUT 15 RUN_SERIAL TRUE LABELS "tier:integration;mod:ui")
     add_test(NAME ssh_save_layout COMMAND ai_device_test --ssh-save-layout)
     add_test(NAME log_command_ui COMMAND ai_device_test --log-command-ui)
     add_test(NAME settings_shortcuts_ui COMMAND ai_device_test --settings-shortcuts)

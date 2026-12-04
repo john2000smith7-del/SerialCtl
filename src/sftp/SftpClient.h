@@ -55,7 +55,8 @@ public:
         const std::atomic_bool* cancel = nullptr) const;
     bool Download(const std::wstring& remotePath, const std::wstring& localPath,
         std::uint64_t expectedSize, bool replaceExisting, std::wstring& error,
-        const SftpProgressCallback& progress = {}, const std::atomic_bool* cancel = nullptr) const;
+        const SftpProgressCallback& progress = {}, const std::atomic_bool* cancel = nullptr,
+        std::uint64_t deadline = 0) const;
     bool CreateDirectory(const std::wstring& path, std::wstring& error,
         const std::atomic_bool* cancel = nullptr) const;
     bool Rename(const std::wstring& source, const std::wstring& destination,

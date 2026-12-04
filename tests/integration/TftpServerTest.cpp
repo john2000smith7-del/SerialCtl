@@ -81,6 +81,18 @@ public:
         return recvd;
     }
 
+    bool RejectsWrite(uint16_t port) {
+        sockaddr_in destination{};
+        destination.sin_family = AF_INET;
+        destination.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        destination.sin_port = htons(port);
+        const char request[] = "\0\2firmware.bin\0octet";
+        if (sendto(sock_, request, sizeof(request), 0, reinterpret_cast<const sockaddr*>(&destination),
+                   sizeof(destination)) != sizeof(request)) return false;
+        std::vector<uint8_t> reply;
+        return RecvPacket(reply, destination) >= 4 && reply[0] == 0 && reply[1] == 5;
+    }
+
     void SendAck(const sockaddr_in& to, uint16_t blockNum) {
         uint8_t pkt[4]{};
         pkt[0] = 0; pkt[1] = 4; // ACK
@@ -397,7 +409,15 @@ void TestLiveDirectorySwitchAndPublishLocal(uint16_t testPort) {
     Require(client.DownloadFile(testPort, "staged.bin", 512, downloaded, false) && downloaded == stagedData,
             "Download staged.bin published via PublishLocal");
     server.Stop();
-    std::cout << "[PASS] Live directory switch and PublishLocal verified." << std::endl;
+
+    TftpServer smokeServer(true);
+    Require(smokeServer.PublishLocal("firmware.bin", (base / L"source.bin").wstring(), false, err), "Stage test image");
+    Require(smokeServer.Start("127.0.0.1", testPort, err), "Start read-only board smoke server");
+    Require(client.RejectsWrite(testPort), "Board smoke server rejects an image write request");
+    Require(client.DownloadFile(testPort, "firmware.bin", 512, downloaded, false) && downloaded == stagedData,
+            "Board smoke server delivers the original verified bytes");
+    smokeServer.Stop();
+    std::cout << "[PASS] Live directory switch, PublishLocal and board smoke read-only mode verified." << std::endl;
 }
 
 } // namespace
