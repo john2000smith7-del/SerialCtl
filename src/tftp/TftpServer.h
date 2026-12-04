@@ -47,7 +47,7 @@ struct TftpRootConfig {
 
 class TftpServer {
 public:
-    TftpServer();
+    explicit TftpServer(bool readOnly = false);
     ~TftpServer();
 
     TftpServer(const TftpServer&) = delete;
@@ -96,6 +96,7 @@ private:
     mutable std::mutex lifecycleMutex_;
     mutable std::mutex mutex_;
     bool wsaInitialized_ = false;
+    const bool readOnly_;
     std::atomic<bool> running_{false};
 
     HANDLE jobHandle_ = nullptr;

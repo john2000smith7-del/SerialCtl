@@ -625,6 +625,172 @@ struct AiDeviceTestAccess {
         std::cout << "[PASS] Native notebook geometry, comment pixels in both palettes, plain text, scroll and undo/redo state\n";
     }
 
+    static void RunBoardSmokeLayout(HWND parent) {
+        BoardSmokeTest test;
+        BoardSmokePane pane;
+        std::wstring repo, ref;
+        Require(pane.Create(parent, test, [&](const auto& url, const auto& revision) {
+            repo = url;
+            ref = revision;
+        }), "Create native board smoke workspace");
+        const auto font = reinterpret_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+        for (const auto dpi : {96, 144}) {
+            pane.Theme(dpi == 144, dpi, font, font);
+            MoveWindow(pane.Handle(), 0, 0, MulDiv(770, dpi, 96), MulDiv(508, dpi, 96), TRUE);
+            const auto edit = FindWindowExW(pane.Handle(), nullptr, L"Edit", nullptr);
+            const auto action = FindWindowExW(pane.Handle(), nullptr, L"Button", L"开始测试");
+            const auto report = FindWindowExW(pane.Handle(), nullptr, L"Button", L"测试项");
+            Require(edit && action && report && IsWindowEnabled(report), "Native test inputs and early test tab exist");
+            pane.Targets(L"build-fixture", L"COM3", L"未选择", L"192.0.2.2", L"请选择电源");
+            Require(!IsWindowEnabled(action), "No start until both existing device cards are bound");
+            pane.Targets(L"build-fixture", L"COM3", L"IT6332A · CH1", L"192.0.2.2", L"");
+            SetWindowTextW(edit, L"https://gitlab.example.invalid/board/test");
+            RECT left{}, right{};
+            GetWindowRect(action, &left);
+            GetWindowRect(report, &right);
+            Require(IsWindowEnabled(action) && left.right < right.left && left.bottom > right.bottom,
+                    "Configuration and output controls fit in separate columns");
+            SendMessageW(action, BM_CLICK, 0, 0);
+            Require(repo == L"https://gitlab.example.invalid/board/test" && ref == L"main",
+                    "Start submits the selected workspace inputs");
+        }
+        {
+            using State = BoardSmokeTest::State;
+            using Phase = BoardSmokeTest::Phase;
+            std::lock_guard<std::mutex> lock(test.viewMutex_);
+            test.view_.stage = L"等待板卡命令提示符";
+            test.view_.startedAt = GetTickCount64() - 402000;
+            test.view_.phases[static_cast<size_t>(Phase::Ready)] = {State::Running, L"等待 board>"};
+            test.view_.results.push_back({L"读取版本", L"version", L"commit=本轮提交", {}, State::Waiting, L"src/cli.c:42"});
+            ++test.view_.revision;
+            ++test.view_.resultsRevision;
+        }
+        pane.Refresh();
+        SendMessageW(pane.tabs_[1], BM_CLICK, 0, 0);
+        Require(!pane.TerminalSelected() && GetWindowLongPtrW(pane.report_, GWL_STYLE) & WS_VISIBLE,
+                "Cases are available before execution and terminal is deselected");
+        std::wstring reportText(GetWindowTextLengthW(pane.report_) + 1, L'\0');
+        GetWindowTextW(pane.report_, reportText.data(), static_cast<int>(reportText.size()));
+        Require(reportText.find(L"src/cli.c:42") != std::wstring::npos && reportText.find(L"version") != std::wstring::npos,
+                "Cases preserve source evidence and command");
+        SendMessageW(pane.tabs_[2], BM_CLICK, 0, 0);
+        Require(!pane.TerminalSelected() && GetWindowLongPtrW(pane.log_, GWL_STYLE) & WS_VISIBLE,
+                "Server logs have an independent view");
+        SendMessageW(pane.tabs_[0], BM_CLICK, 0, 0);
+        Require(pane.TerminalSelected(), "Return to the shared terminal");
+        {
+            BoardSmokeTest worker;
+            PowerService power;
+            auto wire = std::make_unique<Transport>();
+            auto* transport = wire.get();
+            auto serial = std::make_shared<QueuedConnection>(std::move(wire));
+            std::wstring error;
+            Require(serial->Start({}, {}, error), "Start isolated serial transport");
+            BoardSmokeTest::Input input;
+            input.repo = "https://gitlab.example.invalid/board/test";
+            input.ref = "main";
+            input.serial = serial;
+            input.serialId = 1;
+            input.powerId = "fixture-power";
+            input.channel = 1;
+            input.remote = [](const std::wstring& command, DWORD, std::string&, std::wstring&,
+                              const std::atomic_bool& cancel, const BoardSmokeTest::Output& output) {
+                if (command.rfind(L"bash -lc", 0) != 0) return true;
+                output("Git: checked out 0123456789012345678901234567890123456789\n");
+                const Json step{{"command", "version"}, {"expect", "commit={commit}"}, {"source", "src/cli.c:42"}};
+                auto plan = Json{{"version", step}, {"buildTime", {{"command", "built"}, {"expect", "built={build_time}"}}},
+                                 {"checks", Json::array({{{"name", "GPIO"}, {"command", "gpio read"}, {"expect", "GPIO=1"}}})}};
+                output("SERIALCTL_SMOKE_PLAN " + plan.dump() + "\nDocker: selected fixture\n");
+                const auto until = GetTickCount64() + 3000;
+                while (!cancel && GetTickCount64() < until) Sleep(10);
+                return false;
+            };
+            Require(worker.Start(std::move(input), power), "Start controlled pipeline");
+            BoardSmokeTest::View snapshot;
+            const auto until = GetTickCount64() + 3000;
+            do { worker.Snapshot(snapshot); if (snapshot.results.size() == 3) break; Sleep(10); }
+            while (GetTickCount64() < until);
+            const bool earlyPlan = snapshot.results.size() == 3 && snapshot.results.front().source == L"src/cli.c:42";
+            worker.Cancel();
+            worker.Join();
+            worker.Snapshot(snapshot);
+            Require(earlyPlan && snapshot.finished, "Plan is published during compilation and cancellation completes");
+            Require(snapshot.phases[static_cast<size_t>(BoardSmokeTest::Phase::Shutdown)].state == BoardSmokeTest::State::Skipped,
+                    "No output action is claimed when the run never powered a board");
+            Require(std::all_of(snapshot.results.begin(), snapshot.results.end(), [](const auto& row) {
+                return row.state == BoardSmokeTest::State::Skipped;
+            }) && transport->writes == 0, "Canceled pre-deploy cases stay unexecuted and no physical command is sent");
+            serial->Stop();
+        }
+        MainWindow main;
+        Require(main.Create(GetModuleHandleW(nullptr), SW_SHOWNOACTIVATE), "Create real workstation window");
+        auto session = std::make_unique<MainWindow::SessionState>();
+        session->id = 900;
+        session->mode = 1;
+        session->name = L"受控串口 COM4";
+        session->connection = std::make_shared<Transport>();
+        session->logger = std::make_shared<SessionLogger>();
+        main.sessions_.push_back(std::move(session));
+        main.SwitchSession(0);
+        main.boardSmokeVisible_ = true;
+        main.boardSmokeSerialId_ = 900;
+        main.boardSmokeTest_.view_ = test.view_;
+        main.boardSmokeTest_.view_.elapsedMs = 402000;
+        main.boardSmokeTest_.view_.log = L"[受控数据]\r\nGit: checked out fixture-commit\r\nDocker: build passed\r\n镜像写入完成，等待新固件命令入口\r\n";
+        for (size_t i = 0; i < 3; ++i)
+            main.boardSmokeTest_.view_.phases[i] = {BoardSmokeTest::State::Passed, L"受控证据已确认"};
+        ++main.boardSmokeTest_.view_.revision;
+        main.RefreshConnectionList();
+        SetWindowPos(main.window_, nullptr, 0, 0, Ui::Scale(1280), Ui::Scale(900), SWP_NOZORDER | SWP_NOACTIVATE);
+        main.boardSmokePane_.Targets(L"受控服务器", L"受控 COM4", L"受控 CH1", L"192.0.2.2", L"受控界面回归数据");
+        main.SyncTerminalVisibility();
+        const Bytes boot{'B','o','o','t','i','n','g',' ', 'a','p','p','l','i','c','a','t','i','o','n','\r','\n'};
+        main.PostData(900, boot, CP_UTF8);
+        auto pump = [] {
+            MSG message{};
+            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+                if (message.message == WM_QUIT) continue;
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        };
+        const auto ready = GetTickCount64() + 1500;
+        while (GetTickCount64() < ready) {
+            pump();
+            if (main.sessions_.front()->terminal.PlainText(false).find(L"Booting application") != std::wstring::npos) break;
+            Sleep(1);
+        }
+        Require(main.sessions_.front()->terminal.PlainText(false).find(L"Booting application") != std::wstring::npos,
+                "Real receive dispatcher and parser deliver live board output to the workstation");
+        Require(IsWindowVisible(main.terminal_) && main.ActiveTerminalViewState() == main.sessions_.front().get(),
+                "Workstation displays the selected live session through the shared terminal");
+        ui_test::SaveUiEvidence(main.window_, L"board-workstation-controlled-light.png");
+        ui_test::SaveUiEvidence(main.terminal_, L"board-workstation-terminal-control.png");
+        main.darkMode_ = true;
+        main.ApplyTheme();
+        main.boardSmokePane_.SelectTab(1);
+        Require(!IsWindowVisible(main.terminal_), "Cases hide the shared terminal");
+        ui_test::SaveUiEvidence(main.window_, L"board-workstation-controlled-dark-cases.png");
+        main.boardSmokePane_.SelectTab(2);
+        ui_test::SaveUiEvidence(main.window_, L"board-workstation-controlled-dark-commands.png");
+        SetWindowPos(main.window_, nullptr, 0, 0, Ui::Scale(1024), Ui::Scale(660), SWP_NOZORDER | SWP_NOACTIVATE);
+        main.boardSmokePane_.SelectTab(0);
+        Require(IsWindowVisible(main.terminal_), "Terminal restores after tab and window size changes");
+        ui_test::SaveUiEvidence(main.window_, L"board-workstation-controlled-narrow.png");
+        main.SwitchSession(0);
+        Require(GetParent(main.terminal_) == main.window_ && IsWindowVisible(main.terminal_),
+                "Normal serial page restores the shared terminal parent and visibility");
+        SendMessageW(main.window_, WM_CLOSE, 0, 0);
+        const auto closed = GetTickCount64() + 4000;
+        while (IsWindow(main.window_) && GetTickCount64() < closed) { pump(); Sleep(1); }
+        Require(!IsWindow(main.window_), "Close controlled workstation without hardware work");
+        Require(BoardSmokeTest::ValidSource("https://gitlab.example.invalid/board/test", "topic/test") &&
+                !BoardSmokeTest::ValidSource("https://token@gitlab.example.invalid/board/test", "main") &&
+                !BoardSmokeTest::ValidSource("https://gitlab.example.invalid/board/test", "--upload-pack"),
+                "Board smoke rejects embedded credentials and argument-like revisions");
+        std::cout << "[PASS] Board smoke native inputs and layout at 96 and 144 DPI.\n";
+    }
+
     static void RunTransferPaneLayout(HWND parent) {
         constexpr int dpi = 120;
         const auto font = CreateFontW(-MulDiv(13, dpi, 96), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
@@ -2801,6 +2967,7 @@ int main(int argc, char **argv) {
         else if (mode == "--command-notebook-ui") serialctl::AiDeviceTestAccess::RunCommandNotebookUi(parent);
         else if (mode == "--settings-shortcuts") serialctl::AiDeviceTestAccess::RunSettingsShortcuts(parent);
         else if (mode == "--transfer-layout") serialctl::AiDeviceTestAccess::RunTransferPaneLayout(parent);
+        else if (mode == "--board-smoke-layout") serialctl::AiDeviceTestAccess::RunBoardSmokeLayout(parent);
         else if (mode == "--ssh-save-layout") serialctl::AiDeviceTestAccess::RunSshSaveLayout(parent);
         else if (mode == "--serial-card-title") serialctl::AiDeviceTestAccess::RunSerialCardTitle();
         else if (mode == "--terminal-register") serialctl::AiDeviceTestAccess::RunTerminalRegisterUi(parent);
