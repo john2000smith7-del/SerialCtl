@@ -6,7 +6,7 @@
 - Settings Keyboard Shortcuts rows display `[Label] [Read-only shortcut box] [修改/取消] [清除]`; clicking the read-only shortcut box never triggers recording or clearing.
 - Power Management uses in-card read-only voltage/current fields unlocked via `设置` (blocked while outputs are active), locked and confirmed on `保存` (`paramsConfirmed = true`), reset via `清空`, and controlled by explicit `上电` (primary, requires confirmed parameters) and `下电` (danger, always available) actions; remote power replicates all local controls 1:1.
 - SSH/SFTP connections auto-accept and persist host keys without showing a modal fingerprint dialog, surfacing clear credential/connection failure messages for retry.
-- AI defaults to `API 网关直连` (OpenAI-compatible WinHTTP + CredManager), allows in-conversation model/mode switching via the header model capsule, and executes Function Calling tools through `AiDeviceBridge`/`LocalWorkspace`.
+- AI defaults to `API 网关直连` (OpenAI-compatible WinHTTP + CredManager), offers model/mode configuration in the connection dialog, and executes Function Calling tools through `AiDeviceBridge`/`LocalWorkspace`. The later integrated UI removes the duplicate header model capsule.
 
 ## V2.0.25 Settings and local shortcuts
 
