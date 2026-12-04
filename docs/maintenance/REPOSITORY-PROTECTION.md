@@ -1,56 +1,27 @@
 # 仓库保护与开发发布流程
 
-本页区分服务器实际限制、仓库内可执行流程和待拥有者启用的配置。文件存在不代表 GitHub 已执行对应规则。当前机器版本仍为 V2.0.18，本次不发布新版、不覆盖正式资产，也不改变 Win7 或原身份更新兼容。
+## 当前 GitHub 设置
 
-用户已明确选择保持当前套餐，先按PR／CI规范运行，不购买Pro。本文Rulesets配置为未来可选预案，不是当前必须升级的待办，也不反复索要付费确认。免费方案的流程约定不能阻止拥有者直接推送或手动绕过，不能把它描述为服务器已强制保护。
-
-## 当前基础保护状态（2026-11-01 检查快照）
-
-- 仓库实际 private，默认分支 main；正式标签和历史 Release 保留。
-- 当前集成修改仓库设置返回403 Resource not accessible by integration；关闭fork、开启PR合并后删分支、限制合并方式等尚未实际应用。
-- Rulesets 接口明确返回需要 GitHub Pro（不能以改公开来绕过）。main／标签规则 JSON 已准备，但不宣称服务器保护已经开启，也不自动购买套餐。
-- Actions 默认令牌、动作允许列表、跨仓库共享等管理接口亦受权限限制。所有仓库内工作流保持显式最小权限；发布作业才取得 contents:write。
-- 拥有者审查 Apps、OAuth、Webhooks、Deploy keys 和待处理邀请的管理权限未由当前集成取得。没有读取结果时不删除未知授权，也不声称授权已清理。
-
-要核对最新状态而不修改设置：
+- 仓库公开，默认分支为 `main`。PR 合并后自动删除源分支已开启。
+- `main` 使用 GitHub 分支保护，必须通过 PR 合并。保护适用于管理员，禁止直接推送、强推和删除。
+- 当前服务端没有要求固定的额外批准人数或特定状态检查。维护者仍按仓库约定审核本地测试证据、远端生产打包和适用的自动更新结果，使用 squash 合并。
+- 设置变更后重新读取 GitHub。仓库和主线管理入口见 [General](https://github.com/john2000smith7-del/SerialCtl/settings) 和 [Branches](https://github.com/john2000smith7-del/SerialCtl/settings/branches)。
 
 ```bash
-python tools/configure_repository.py --output /path/to/settings-check.json
+gh repo view john2000smith7-del/SerialCtl --json visibility,defaultBranchRef,deleteBranchOnMerge
+gh api repos/john2000smith7-del/SerialCtl/branches/main/protection
 ```
 
-拥有者具备相应管理权限，审查下列 JSON 后可应用免费的仓库／Actions设置（默认跳过Rulesets，使用其现有gh登录，不向AI或聊天发送令牌）：
-
-```bash
-python tools/configure_repository.py --apply --output /path/to/settings-application.json
-```
-
-每项修改后重新读取 GitHub 验证，全部匹配才标为 ENFORCED；403、套餐限制或配置不同返回非零状态。脚本不改变其他仓库、不改标签、不上传私钥。
-
-付费规则在默认报告中明确为DEFERRED_CURRENT_PLAN，表示本次未纳入检查或应用，不能据此断言未来服务端实际状态；其他设置须真实匹配才为ENFORCED。未来若拥有者主动改变套餐选择并有管理权限，才显式加--include-rulesets检查／应用这两份规则，不从本次授权推断购买服务。
-
-## 精确配置与拥有者设置入口
-
-| 项目 | 已准备的配置 | GitHub入口 |
-| --- | --- | --- |
-| 私有、关闭fork、PR合并后删分支、仅squash | [.github/repository-settings.json](../../.github/repository-settings.json) | [General](https://github.com/john2000smith7-del/SerialCtl/settings) |
-| main：禁止删除／强推，线性历史，PR与检查 | [main.json](../../.github/rulesets/main.json) | [Rules](https://github.com/john2000smith7-del/SerialCtl/settings/rules) |
-| v*标签禁止删除和改指向 | [release-tags.json](../../.github/rulesets/release-tags.json) | [Rules](https://github.com/john2000smith7-del/SerialCtl/settings/rules) |
-| GITHUB_TOKEN默认只读，禁止自动批准PR | [workflow-token-permissions.json](../../.github/workflow-token-permissions.json) | [Actions](https://github.com/john2000smith7-del/SerialCtl/settings/actions) |
-| 禁止其他仓库复用私有动作／工作流 | [actions-sharing.json](../../.github/actions-sharing.json) | [Actions](https://github.com/john2000smith7-del/SerialCtl/settings/actions) |
-| 允许GitHub官方动作及固定的MSVC初始化动作 | [actions-permissions.json](../../.github/actions-permissions.json)、[allowed-actions.json](../../.github/allowed-actions.json) | [Actions](https://github.com/john2000smith7-del/SerialCtl/settings/actions) |
-
-main 规则模板要求 GitHub Actions 的 package 检查（app ID 15368）。仓库策略、Windows 回归和桌面验证由开发机执行，结果写入 PR。升级与发布仍校验精确 main 生产包和升级收据。
-
-当前只有拥有者一位维护者，PR规则要求PR和讨论解决，但不设置必须由另一人批准，以免无法自批而锁死。CODEOWNERS负责归属和通知，不等于审批已发生；将来增加维护者后再明确所需批准人数和代码所有者审查。
+`tools/configure_repository.py` 及 `.github/repository-settings.json` 属于早期私有仓库配置方案，当前公开仓库以以上 GitHub 查询为准。`.github/rulesets/` 中的主线及标签模板需独立审查和授权后启用。工作流继续以各自显式权限运行。
 
 ## 日常开发与PR
 
 1. 按 [AGENTS.md](../../AGENTS.md) 阅读规则、获取最新main，检查工作区，使用 feat/topic_vx.y.z_YYYYMMDD_HHMM 临时分支（北京时间）。
 2. commit与PR标题为 类型(Vx.y.z): 修改摘要；正文有“修改内容、验证情况、兼容性”三节。PR模板支持Markdown标题。
-3. 推送触发现有 Windows 生产编译打包。本地运行仓库策略，核对版本、分支、提交格式、固定 Actions SHA 和基本秘密模式。
+3. 在任务 worktree 本地完成仓库策略和适用回归，记录测试对应的提交及结果，再推送触发现有 Windows 生产编译打包。云端测试项限于自动更新。
 4. 查看全部适用验证及真实截图，保留失败和未执行记录。按 AGENTS.md 的现行性能门槛验收，禁止跳过检查、删除断言或临时改用宽松阈值来制造通过。只读诊断不构成产品修复授权。
-5. 所需检查成功、差异审查及用户授权满足后，通过PR squash合并；PR标题／正文生成结构化main提交。新 main 执行生产编译打包和旧版升级测试；合并后实际删除远端和对应可安全删除的本地分支。
-6. 若CI或审查未通过，保留未合并PR和临时分支供修复；“只保留main”指唯一长期主线，不授权删除未合并工作或绕过失败检查。未启用服务器规则时仍按同样规范操作，并如实报告其限制。
+5. 合并前确认最新 `main`。主线变化时，在本地复验受影响的组合场景并核对对应提交的生产包。所需检查、审核和授权满足后通过 PR squash 合并。合并后核对远端源分支已删除，再清理可安全删除的本地分支和 worktree。
+6. CI 或审查未通过时，保留 PR 和分支供修复。
 
 模板位于 [.github/pull_request_template.md](../../.github/pull_request_template.md) 与 [.github/ISSUE_TEMPLATE](../../.github/ISSUE_TEMPLATE)。发现疑似秘密问题按 [SECURITY.md](../../SECURITY.md) 私下处理，不在反馈中粘贴正文。
 
@@ -58,19 +29,19 @@ main 规则模板要求 GitHub Actions 的 package 检查（app ID 15368）。�
 
 发布仅保留 main 的 workflow_dispatch 入口，拥有者身份明确触发；不再通过 release/** 分支中的请求文件自动发版。触发是一次明确发布操作，不等于购买服务或换钥授权；AI仍须有本次正式发布授权。
 
-1. 正式版本必须高于最新Release；保持原签名身份、原客户端兼容、Win7 SP1／x64／MT／6.01和双文件交付。此维护提交的V2.0.18不能再次作为新版本发布。
+1. 正式版本必须高于最新 Release。保持原签名身份、原客户端兼容、Win7 SP1／x64／MT／6.01 和双文件交付。
 2. windows-build.yml 的 package 作业须在精确当前 main 成功，保留生产 PE 检查和完整 ZIP 白名单。
-3. 桌面交互、性能、CTest 等验证在开发分支执行。main 的唯一测试为原身份旧客户端升级。
+3. 桌面交互、性能、CTest 等验证在本地执行。发布候选的原身份旧客户端升级在云端验证。
 4. 在仓库外用原私钥签署最终ZIP。verify-release-upgrade.yml自动选择最新正式Release为previous，也允许显式previous_tag但必须与最新一致；较老原身份客户端仍为V2.0.6。测试从实际归档VERSION读取版本，要求older < previous < candidate。
 5. 两个真实旧客户端各执行无效签名、损坏ZIP、有效安装／健康重启／配置和用户数据保留，共六种情形。全部通过才生成SerialCtl-release-upgrade-receipt，记录ZIP SHA-256、原始update.json字节SHA-256、来源构建及真实版本。
 6. publish-release.yml 使用 upgrade_run_id 恢复签名升级收据，与build_run_id、精确main、ZIP哈希和JSON字节哈希共同核对。任一失败、跳过、过期、缺收据或不匹配都拒绝发布。现有签名工具再验证原公钥与完整ZIP，最后才创建新的Release。
 7. 发布后重新下载两个资产，核对签名、文件、版本、标签与构建来源，并向用户说明未运行的Win7实机、现场SSH／AI网关、板卡、电源及长时间测试。客户端更新协议及信任头未作修改。
 
-发布在同一并发组串行执行；不覆盖旧标签和资产。GitHub Environment人工审批的可用性受私有仓库套餐限制，本次没有建立一个无人审批的Environment来冒充批准门槛。当前控制为拥有者从main手动触发、用户授权和真实证据校验；不宣称GitHub已强制第三人审批。
+发布在同一并发组串行执行，保留旧标签和资产。由拥有者在取得本次发布授权后从 `main` 手动触发，工作流核对验收证据。
 
-## 产物保留与已有失败
+## 产物保留与历史验证记录
 
-新上传的普通诊断资料保留14天；可运行候选ZIP与桌面原始资料保留30天；正式桌面／升级收据保留90天。收据不是用户应用交付文件，正式Release仍只有ZIP与update.json。旧959个产物不在本轮自动删除；正式交付必要证据须另行持久保存，Actions不是永久档案。
+新上传的普通诊断资料保留 14 天，可运行候选 ZIP 与桌面原始资料保留 30 天，正式桌面和升级收据保留 90 天。正式 Release 交付 ZIP 与 `update.json` 两个文件。正式交付的必要证据须另行持久保存。
 
 已有50f5fbb分支run41292894215在native编译／47项CTest／ZIP验证之后，因dark/serial responsive warm P95=109ms超过100ms失败。相关失败及原始样本保留，未声明修复，也未调整门槛。新流程不能把这次构建当作成功正式发版来源。当前实际CI结果必须重新查询，历史失败不是未来代码自动失败的证明，历史通过也不是未来代码验收凭证。
 
@@ -82,7 +53,7 @@ main 规则模板要求 GitHub Actions 的 package 检查（app ID 15368）。�
 
 耐久夹具同时使用独立录像采样和点击循环内的全屏截图，后者会占用本应测试200ms动画反转的输入间隔。受控250ms截图延迟可复现这一误报路径；仅在已有独立录像的耐久调用处取消逐次重复截图，保留真实鼠标、逐次标题／固定位置检查、200ms反转和90%响应门槛，并要求录像实际采样了该阶段。普通桌面检查仍默认逐次截图。三项受控回归还验证丢失点击和按钮移动仍会失败，不把受控时钟当作Windows产品性能证据；新的实际耐久与完整CI结果仍须另查。
 
-windows-native-diagnostics.yml的ui_endurance输入可针对原生已验证且生产／包输入相同的历史ZIP执行当前耐久夹具，记录程序与测试各自提交。这只是定位工具，不生成正式发布收据，也不能替代精确main的完整验收。历史UI比对基线40631971674的portable artifact当前到期时间为2026-11-27T04:36:37Z，过期前须持久保留同一基线；本轮不擅自用另一版本替换接受基线。
+历史工作流 `windows-native-diagnostics.yml` 曾使用 `ui_endurance` 针对已验证的历史 ZIP 定位问题，同时记录程序和测试提交。比对基线 `40631971674` 的 portable artifact 当时标记的到期时间为 2026-11-27T04:36:37Z。需要复查时查询档案的实际留存状态。
 
 ## 2026-11-02配额清理与重试记录
 
