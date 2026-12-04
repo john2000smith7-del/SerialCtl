@@ -11797,12 +11797,15 @@ void MainWindow::RefreshBoardSmokeTargets() {
                             !boardSmokePowerId_.empty() && power.value("connectionId", std::string()) == boardSmokePowerId_ &&
                             power.value("mode", std::string()) == "independent" &&
                             powerPane_.SelectedChannels() == Json::array({boardSmokeChannel_});
+    const bool parametersReady = powerReady && boardSmokeChannel_ >= 1 && boardSmokeChannel_ <= 3 &&
+        power.at("channels").at(boardSmokeChannel_ - 1).value("paramsConfirmed", false);
     const std::wstring address = tftpPane_.SelectedBindIp();
     const bool nic = !address.empty() && address != L"0.0.0.0" && address.rfind(L"127.", 0) != 0;
     std::wstring blocker;
     if (!remote) blocker = L"请连接远程 AI 服务器";
     else if (!serialReady) blocker = L"请选择左侧已连接的串口卡片";
     else if (!powerReady) blocker = L"请选择已连接电源的独立输出通道";
+    else if (!parametersReady) blocker = L"请先在电源页设置并保存所选通道的电压和限流";
     else if (!nic) blocker = L"请在 TFTP 页选择板卡可达网卡";
     else if (tftpServer_ && tftpServer_->IsListening()) blocker = L"请先停止普通 TFTP 服务";
     boardSmokePane_.Targets(remote ? host : aiConnected ? L"需要远程 AI 服务器" : L"未连接",
@@ -11835,6 +11838,13 @@ void MainWindow::StartBoardSmokeTest(const std::wstring& repo, const std::wstrin
     if (!PowerService::ConnectionAvailable() || boardSmokePowerId_.empty() ||
         powerPane_.SelectedChannels() != Json::array({boardSmokeChannel_})) {
         boardSmokePane_.Notice(L"请确认本机电源 Test 已解锁，并重新选择电源卡片。");
+        return;
+    }
+    const auto power = powerService_.State();
+    if (!power.value("connected", false) || power.value("connectionId", std::string()) != boardSmokePowerId_ ||
+        power.value("mode", std::string()) != "independent" || boardSmokeChannel_ < 1 || boardSmokeChannel_ > 3 ||
+        !power.at("channels").at(boardSmokeChannel_ - 1).value("paramsConfirmed", false)) {
+        boardSmokePane_.Notice(L"请先在电源页设置并保存所选通道的电压和限流，再开始测试。");
         return;
     }
     if (tftpServer_ && tftpServer_->IsListening()) {

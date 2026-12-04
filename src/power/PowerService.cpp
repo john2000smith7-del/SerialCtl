@@ -518,7 +518,9 @@ bool PowerService::ReserveBoardSmoke(const std::string& owner, const std::string
             return state == "queued" || state == "running";
         }))
         return false;
-    const auto& output = state_.at("channels").at(channel - 1).at("output");
+    const auto& selected = state_.at("channels").at(channel - 1);
+    if (!selected.value("paramsConfirmed", false)) return false;
+    const auto& output = selected.at("output");
     if (!output.is_boolean() || output.get<bool>()) return false;
     boardSmokeOwner_ = owner;
     boardSmokeCancel_ = &cancel;

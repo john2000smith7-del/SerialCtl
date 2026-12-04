@@ -98,6 +98,23 @@ int main() {
         WNDCLASSW wc{};wc.lpfnWndProc=DefWindowProcW;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"SerialCtlPopupRegression";RegisterClassW(&wc);
         const auto owner=CreateWindowExW(0,wc.lpszClassName,L"Actual native menu regression",WS_OVERLAPPEDWINDOW|WS_VISIBLE,40,40,700,500,nullptr,nullptr,wc.hInstance,nullptr);
         Check(owner!=nullptr,"menu owner");SetForegroundWindow(owner);UpdateWindow(owner);
+        if(GetForegroundWindow()!=owner) {
+            POINT cursor{};Check(GetCursorPos(&cursor)!=FALSE,"menu setup cursor");
+            RECT bounds{};Check(GetWindowRect(owner,&bounds)!=FALSE,"menu setup owner bounds");
+            Check(SetCursorPos(bounds.left+120,bounds.top+12)!=FALSE,"menu setup title position");
+            INPUT clicks[2]{};
+            for(auto& click:clicks)click.type=INPUT_MOUSE;
+            clicks[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;clicks[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
+            const auto sent=SendInput(2,clicks,sizeof(INPUT));
+            const auto until=GetTickCount64()+150;
+            MSG message{};
+            while(GetTickCount64()<until) {
+                while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){TranslateMessage(&message);DispatchMessageW(&message);}
+                Sleep(10);
+            }
+            SetCursorPos(cursor.x,cursor.y);
+            Check(sent==2&&GetForegroundWindow()==owner,"menu setup could not acquire foreground input");
+        }
         unsigned samples=0;
         for(bool dark:{false,true})for(int dpi:{96,144,192})for(bool accept:{true,false}) {
             const auto font=CreateFontW(-MulDiv(14,dpi,96),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");

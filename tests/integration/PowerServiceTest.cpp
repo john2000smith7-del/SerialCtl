@@ -749,6 +749,10 @@ void TestBoardSmokeReservation() {
     Expect(!power.ReserveBoardSmoke("locked", id, 1, cancel), "Board smoke respects the local authorization gate");
     PowerServiceTestAccess::SetBoardSmokeTestAuthorization(true);
     Expect(!power.ReserveBoardSmoke("stale", "old connection", 1, cancel), "Reject stale power binding");
+    Expect(!power.ReserveBoardSmoke("unsaved", id, 1, cancel), "Board smoke rejects unconfirmed power parameters");
+    Expect(Wait(power, power.Submit({{"type", "parameters"}, {"channels", {1}},
+                                     {"voltage", 3.3}, {"current", 1.0}})).value("state", "") == "completed",
+           "Save board smoke channel parameters before reserving power");
     Expect(power.ReserveBoardSmoke("smoke", id, 1, cancel), "Reserve observed OFF channel");
     Expect(power.Submit(on).contains("error"), "Independent ON cannot race a board smoke run");
     Expect(Wait(power, power.Submit(on, id, "independent", {}, "smoke")).value("state", "") == "completed",
