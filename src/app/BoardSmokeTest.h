@@ -17,6 +17,7 @@ public:
     struct Progress {
         State state = State::Waiting;
         std::wstring detail;
+        std::uint64_t startedAt = 0, elapsedMs = 0;
     };
     using Output = std::function<void(const std::string&)>;
     using Remote = std::function<bool(const std::wstring&, DWORD, std::string&, std::wstring&,
@@ -48,6 +49,10 @@ public:
     ~BoardSmokeTest();
     bool Start(Input, PowerService&);
     void Cancel();
+    void RequestCancel();
+    enum class Control { Running, PauseRequested, Paused, CancelRequested, Finishing };
+    void TogglePause();
+    Control RunControl() const { return control_.load(); }
     void Join();
     bool Running() const { return running_.load(); }
     void Observe(std::uint64_t id, const Bytes&);
@@ -68,6 +73,7 @@ private:
     void ResultAt(size_t, State, const std::wstring& actual = {});
     bool WaitForOutput(bool enabled, PowerService&, const Input&, std::wstring& message);
     void CheckActive(const Input&);
+    void PauseAtBoundary(const Input&);
     std::string WaitText(const Input&, const std::string& expect, const std::vector<std::string>& fatal,
                          DWORD timeout, bool exactLine = false);
     std::string RunSerial(const Input&, const std::string& command, const std::string& expect,
@@ -75,6 +81,8 @@ private:
     void ResetCapture();
 
     std::atomic_bool running_{false}, canceled_{false};
+    std::atomic<Control> control_{Control::Running};
+    bool writingFirmware_ = false; // Guarded by rxMutex_.
     std::atomic<std::uint64_t> serialId_{0};
     std::thread worker_;
     mutable std::mutex viewMutex_;

@@ -541,6 +541,8 @@ private:
     bool boardSmokeVisible_ = false;
     std::uint64_t boardSmokeSerialId_ = 0, boardSmokeAiId_ = 0;
     std::string boardSmokePowerId_;
+    std::vector<std::string> boardSmokeAddresses_;
+    std::string boardSmokeAddress_;
     int boardSmokeChannel_ = 0;
     bool powerPageOpened_ = false;
     bool powerMonitorCollapsed_ = false, powerMonitorWrap_ = false;

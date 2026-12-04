@@ -171,6 +171,7 @@ bool BoardSmokeTest::Start(Input input, PowerService& power) {
         view_ = std::move(next);
     }
     canceled_ = false;
+    control_ = Control::Running;
     deadline_ = GetTickCount64() + RunLimit;
     running_ = true;
     try {
@@ -184,8 +185,45 @@ bool BoardSmokeTest::Start(Input input, PowerService& power) {
 }
 
 void BoardSmokeTest::Cancel() {
+    RequestCancel();
     canceled_ = true;
     rxReady_.notify_all();
+}
+
+void BoardSmokeTest::RequestCancel() {
+    if (!Running()) return;
+    std::lock_guard<std::mutex> lock(rxMutex_);
+    auto state = control_.load();
+    while (state != Control::Finishing && state != Control::CancelRequested &&
+           !control_.compare_exchange_weak(state, Control::CancelRequested)) {}
+    if (state != Control::Finishing && !writingFirmware_) canceled_ = true;
+    rxReady_.notify_all();
+}
+
+void BoardSmokeTest::TogglePause() {
+    if (!Running()) return;
+    auto state = control_.load();
+    if (state == Control::Running)
+        control_.compare_exchange_strong(state, Control::PauseRequested);
+    else if (state == Control::Paused || state == Control::PauseRequested)
+        control_.compare_exchange_strong(state, Control::Running);
+    rxReady_.notify_all();
+}
+
+void BoardSmokeTest::PauseAtBoundary(const Input& input) {
+    CheckActive(input);
+    auto requested = Control::PauseRequested;
+    if (control_.compare_exchange_strong(requested, Control::Paused)) {
+        Log(L"已在工序边界暂停\r\n");
+        std::unique_lock<std::mutex> lock(rxMutex_);
+        while (control_ == Control::Paused && !canceled_) {
+            CheckActive(input);
+            rxReady_.wait_for(lock, std::chrono::milliseconds(100));
+        }
+        lock.unlock();
+        CheckActive(input);
+        Log(L"继续测试\r\n");
+    }
 }
 
 void BoardSmokeTest::Join() {
@@ -251,7 +289,13 @@ void BoardSmokeTest::Stage(const std::wstring& text) {
 
 void BoardSmokeTest::ChangePhase(Phase phase, State state, const std::wstring& detail) {
     std::lock_guard<std::mutex> lock(viewMutex_);
-    view_.phases.at(static_cast<size_t>(phase)) = {state, detail};
+    auto& progress = view_.phases.at(static_cast<size_t>(phase));
+    const auto now = GetTickCount64();
+    if (state == State::Running && !progress.startedAt) progress.startedAt = now;
+    if (progress.state == State::Running && state != State::Running && progress.startedAt)
+        progress.elapsedMs = now - progress.startedAt;
+    progress.state = state;
+    progress.detail = detail;
     ++view_.revision;
 }
 
@@ -278,7 +322,7 @@ void BoardSmokeTest::ResultAt(size_t row, State state, const std::wstring& actua
 }
 
 void BoardSmokeTest::CheckActive(const Input& input) {
-    Require(!canceled_, u8"测试已停止");
+    Require(!canceled_, u8"测试已取消");
     Require(GetTickCount64() < deadline_, u8"单轮冒烟超过 30 分钟");
     Require(input.serial->IsConnected(), u8"所选串口已经断开");
 }
@@ -474,8 +518,9 @@ void BoardSmokeTest::Run(Input input, PowerService& power) {
         SetPlan(Cases(checks));
         PrepareWork(false, State::Passed, std::to_wstring(checks.size()) + L" 项已就绪");
 
-        enter(Phase::Deploy, L"下载并核验编译产物");
         ChangePhase(Phase::Prepare, State::Passed, L"编译和测试项准备完成");
+        PauseAtBoundary(input);
+        enter(Phase::Deploy, L"下载并核验编译产物");
         local.Create(job);
         const SftpClient sftp(input.sshHost, input.sshPort, input.sshUser, input.sshPassword);
         const bool downloaded = sftp.Download(root + L"/firmware.bin", local.file, size, false, error, {}, &canceled_, deadline_);
@@ -496,7 +541,7 @@ void BoardSmokeTest::Run(Input input, PowerService& power) {
                 state.value("mode", "") == std::string("independent"), u8"所选电源连接或工作模式已变化");
         const auto& initial = state.at("channels").at(input.channel - 1).at("output");
         Require(initial.is_boolean() && !initial.get<bool>(), u8"开始测试前，所选通道必须确认处于关闭状态");
-        CheckActive(input);
+        PauseAtBoundary(input);
         ResetCapture();
         serialId_ = input.serialId;
         input.serialOwner = WideToMultiByte(job, CP_UTF8);
@@ -521,17 +566,29 @@ void BoardSmokeTest::Run(Input input, PowerService& power) {
         }
         WaitText(input, bootloader, {}, 30000);
         std::string flashResult;
+        {
+            std::lock_guard<std::mutex> lock(rxMutex_);
+            Require(!canceled_ && control_ != Control::CancelRequested, u8"测试已取消");
+            writingFirmware_ = true;
+        }
         for (const auto& step : steps)
             flashResult = RunSerial(input, step.command, step.expect, fatal, step.timeout, step.exactLine);
+        {
+            std::lock_guard<std::mutex> lock(rxMutex_);
+            if (control_ == Control::CancelRequested) canceled_ = true;
+            writingFirmware_ = false;
+        }
         ChangePhase(Phase::Deploy, State::Passed, Wide(flashResult));
 
         enter(Phase::Ready, L"断电重启并等待串口就绪回显");
+        CheckActive(input);
         Require(WaitForOutput(false, power, input, error), error);
         const auto bootAt = GetTickCount64() + 2000;
         while (GetTickCount64() < bootAt) {
             CheckActive(input);
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
+        PauseAtBoundary(input);
         ResetCapture();
         Require(WaitForOutput(true, power, input, error), error);
         ChangePhase(Phase::Ready, State::Running, L"等待新固件启动标志：" + Wide(ready));
@@ -553,6 +610,10 @@ void BoardSmokeTest::Run(Input input, PowerService& power) {
         ChangePhase(Phase::Check, State::Passed, std::to_wstring(checks.size()) + L" 项通过");
         passed = true;
     } catch (const std::exception& failure) {
+        {
+            std::lock_guard<std::mutex> lock(rxMutex_);
+            writingFirmware_ = false;
+        }
         const auto reason = Wide(failure.what());
         const auto state = canceled_ ? State::Stopped : State::Failed;
         Log(reason + L"\r\n");
@@ -568,6 +629,7 @@ void BoardSmokeTest::Run(Input input, PowerService& power) {
         }
     }
 
+    control_ = Control::Finishing;
     serialId_ = 0;
     bool down = !powerMayBeOn;
     if (powerMayBeOn) {
@@ -593,7 +655,7 @@ void BoardSmokeTest::Run(Input input, PowerService& power) {
     }
     {
         std::lock_guard<std::mutex> lock(viewMutex_);
-        view_.stage = canceled_ ? L"已停止" : (passed && down ? L"测试通过" : L"测试未通过");
+        view_.stage = canceled_ ? L"已取消" : (passed && down ? L"测试通过" : L"测试未通过");
         if (powerMayBeOn) view_.stage += down ? L" · 已下电" : L" · 下电未确认";
         for (auto& phase : view_.phases) if (phase.state == State::Waiting) phase.state = State::Skipped;
         for (auto& result : view_.results) if (result.state == State::Waiting) result.state = State::Skipped;

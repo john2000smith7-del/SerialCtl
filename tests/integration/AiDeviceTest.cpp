@@ -695,9 +695,21 @@ struct AiDeviceTestAccess {
             const auto action = FindWindowExW(pane.Handle(), nullptr, L"Button", L"开始测试");
             const auto report = FindWindowExW(pane.Handle(), nullptr, L"Button", L"测试项");
             Require(edit && action && report && IsWindowEnabled(report), "Native test inputs and early test tab exist");
-            pane.Targets(L"build-fixture", L"COM3", L"未选择", L"192.0.2.2", L"请选择电源");
+            pane.Targets(L"COM3", L"请选择电源");
             Require(!IsWindowEnabled(action), "No start until both existing device cards are bound");
-            pane.Targets(L"build-fixture", L"COM3", L"IT6332A · CH1", L"192.0.2.2", L"");
+            pane.Targets(L"COM3", L"");
+            pane.Choices(1, {{3, L"COM3"}, {4, L"COM4"}}, 3);
+            std::uint64_t selected = 0;
+            pane.selectionChanged = [&](size_t field, std::uint64_t id) { if (field == 1) selected = id; };
+            SendMessageW(pane.selectors_[1], CB_SETCURSEL, 2, 0);
+            SendMessageW(pane.Handle(), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(pane.selectors_[1]), CBN_SELCHANGE),
+                         reinterpret_cast<LPARAM>(pane.selectors_[1]));
+            Require(selected == 4, "Native selector submits stable session ID");
+            pane.selectionChanged = {};
+            const auto previousDivider = pane.divider_;
+            SendMessageW(pane.splitter_, WM_KEYDOWN, VK_RIGHT, 0);
+            Require(pane.divider_ > previousDivider, "Divider resizes the live columns with keyboard input");
+            SendMessageW(pane.splitter_, WM_KEYDOWN, VK_HOME, 0);
             SetWindowTextW(edit, L"https://gitlab.example.invalid/board/test");
             RECT left{}, right{};
             GetWindowRect(action, &left);
@@ -727,6 +739,9 @@ struct AiDeviceTestAccess {
         GetWindowTextW(pane.report_, reportText.data(), static_cast<int>(reportText.size()));
         Require(reportText.find(L"src/cli.c:42") != std::wstring::npos && reportText.find(L"version") != std::wstring::npos,
                 "Cases preserve source evidence and command");
+        const auto exported = BoardSmokePane::FormatLog(test.view_);
+        Require(exported.find(L"[串口记录]") != std::wstring::npos && exported.find(L"src/cli.c:42") != std::wstring::npos,
+                "Saved log includes serial evidence and test sources");
         SendMessageW(pane.tabs_[2], BM_CLICK, 0, 0);
         Require(!pane.TerminalSelected() && GetWindowLongPtrW(pane.log_, GWL_STYLE) & WS_VISIBLE,
                 "Server logs have an independent view");
@@ -776,6 +791,42 @@ struct AiDeviceTestAccess {
             }) && transport->writes == 0, "Canceled pre-deploy cases stay unexecuted and no physical command is sent");
             serial->Stop();
         }
+        {
+            using Control = BoardSmokeTest::Control;
+            BoardSmokeTest worker;
+            BoardSmokeTest::Input input;
+            auto serial = std::make_shared<QueuedConnection>(std::make_unique<Transport>());
+            std::wstring error;
+            Require(serial->Start({}, {}, error), "Start serial fixture for boundary controls");
+            input.serial = serial;
+            worker.deadline_ = GetTickCount64() + 5000;
+            worker.running_ = true;
+            worker.TogglePause();
+            Require(worker.RunControl() == Control::PauseRequested, "Pause request waits for the worker boundary");
+            std::atomic_int outcomes{0};
+            const auto boundary = [&] {
+                try { worker.PauseAtBoundary(input); outcomes += 1; }
+                catch (const std::exception&) { outcomes += 10; }
+            };
+            const auto waitPaused = [&] {
+                const auto until = GetTickCount64() + 1500;
+                while (worker.RunControl() != Control::Paused && GetTickCount64() < until) Sleep(1);
+                return worker.RunControl() == Control::Paused;
+            };
+            std::thread first(boundary);
+            const bool paused = waitPaused();
+            const bool stayedAtBoundary = outcomes.load() == 0;
+            if (paused) worker.TogglePause(); else worker.Cancel();
+            first.join();
+            Require(paused && stayedAtBoundary && outcomes == 1, "Resume releases a paused worker");
+            worker.TogglePause();
+            std::thread second(boundary);
+            const bool pausedAgain = waitPaused();
+            worker.RequestCancel();
+            second.join();
+            Require(pausedAgain && outcomes == 11, "Cancel wakes a paused worker");
+            serial->Stop();
+        }
         MainWindow main;
         Require(main.Create(GetModuleHandleW(nullptr), SW_SHOWNOACTIVATE), "Create real workstation window");
         auto session = std::make_unique<MainWindow::SessionState>();
@@ -796,7 +847,10 @@ struct AiDeviceTestAccess {
         ++main.boardSmokeTest_.view_.revision;
         main.RefreshConnectionList();
         SetWindowPos(main.window_, nullptr, 0, 0, Ui::Scale(1280), Ui::Scale(900), SWP_NOZORDER | SWP_NOACTIVATE);
-        main.boardSmokePane_.Targets(L"受控服务器", L"受控 COM4", L"受控 CH1", L"192.0.2.2", L"受控界面回归数据");
+        main.boardSmokePane_.Targets(L"受控 COM4", L"受控界面回归数据");
+        main.boardSmokePane_.Choices(0, {{1, L"build-fixture"}}, 1);
+        main.boardSmokePane_.Choices(2, {{1, L"IT6332A · CH1"}}, 1);
+        main.boardSmokePane_.Choices(3, {{1, L"192.0.2.2"}}, 1);
         main.SyncTerminalVisibility();
         const Bytes boot{'B','o','o','t','i','n','g',' ', 'a','p','p','l','i','c','a','t','i','o','n','\r','\n'};
         main.PostData(900, boot, CP_UTF8);

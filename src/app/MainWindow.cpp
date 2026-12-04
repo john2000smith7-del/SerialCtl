@@ -3325,6 +3325,25 @@ void MainWindow::CreateControls() {
             SyncTerminalVisibility();
         }))
         boardSmokePane_.Theme(darkMode_, Ui::Dpi, uiFont_, terminalFont_);
+    boardSmokePane_.selectionChanged = [this](size_t field, std::uint64_t id) {
+        if (!boardSmokeVisible_ || boardSmokeTest_.Running()) return;
+        switch (field) {
+        case 0: boardSmokeAiId_ = id; break;
+        case 1: boardSmokeSerialId_ = id; break;
+        case 2:
+            boardSmokeChannel_ = id <= 3 ? static_cast<int>(id) : 0;
+            boardSmokePowerId_ = boardSmokeChannel_ ? powerService_.State().value("connectionId", std::string()) : std::string();
+            break;
+        case 3:
+            boardSmokeAddress_ = id && id <= boardSmokeAddresses_.size() ? boardSmokeAddresses_[id - 1] : std::string();
+            break;
+        }
+        boardSmokePane_.Notice(L"");
+        RefreshBoardSmokeTargets();
+        SyncTerminalVisibility();
+        InvalidateRect(terminal_, nullptr, FALSE);
+        InvalidateRect(connectionList_, nullptr, FALSE);
+    };
     powerPane_.SetKeywordTarget([this](const PowerKeywordConfig &config) { return CreatePowerKeywordRun(config); });
     powerPane_.SetLogExportHandler([this](bool csv, const std::wstring &path, SessionLogger::ExportPoint point) {
         const auto slash = point.root.find_last_of(L"\\/");
@@ -3764,7 +3783,7 @@ void MainWindow::LayoutControls(int width, int height) {
         MapWindowPoints(HWND_DESKTOP, boardSmokePane_.Handle(), reinterpret_cast<POINT*>(&pane), 2);
         SetWindowPos(terminal_, HWND_TOP, header.left, boardSmokePane_.TerminalTop(),
                      header.right - header.left,
-                     std::max(1L, pane.bottom - Ui::PanelPadding - pane.top - boardSmokePane_.TerminalTop()),
+                     std::max(1L, pane.bottom - pane.top - boardSmokePane_.TerminalTop() - boardSmokePane_.TerminalBottomInset()),
                      SWP_NOACTIVATE);
         ShowWindow(terminal_, boardSmokePane_.TerminalSelected() ? SW_SHOW : SW_HIDE);
     }
@@ -4493,10 +4512,9 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
         RECT dot{textLeft, subtitle.top + Ui::Scale(6), textLeft + Ui::Scale(5), subtitle.top + Ui::Scale(11)};
         const bool powerWarning = power && !connected && (powerPane_.ViewState().value("unconfirmedPowerOff", false) || !powerAlert_.empty());
         const bool unreadError = (session && session->unreadStatus && session->lastStatusIsError) || powerWarning || aiErrorNotice;
-        const COLORREF dotColor = active ? RGB(255, 255, 255)
-                                : unreadError ? colors.danger
-                                : (aiRunning || aiUnreadNotice) ? colors.accent
-                                : colors.muted;
+        const bool linkConnected = power ? powerPane_.ViewState().value("connected", false) : connected;
+        const COLORREF dotColor = linkConnected ? (active || darkMode_ ? RGB(102, 231, 160) : RGB(25, 124, 72))
+                                                : (active || darkMode_ ? RGB(255, 145, 145) : RGB(206, 44, 57));
         const COLORREF subColor = active ? RGB(255, 255, 255)
                                 : unreadError ? colors.danger
                                 : (aiRunning || aiUnreadNotice) ? colors.accent
@@ -11696,19 +11714,6 @@ bool CaptureRemoteSshCommand(SshRemoteSnapshotConfig config, const std::wstring&
 
 void MainWindow::ShowBoardSmokePage() {
     if (!boardSmokePane_.Handle()) return;
-    if (boardSmokeVisible_ && !boardSmokeTest_.Running()) {
-        const auto* card = FindAiCard(boardSmokeAiId_);
-        if (card && card->pane && card->pane->Connected()) {
-            boardSmokeVisible_ = false;
-            RefreshConnectionList();
-            RECT bounds{};
-            GetClientRect(window_, &bounds);
-            LayoutControls(bounds.right, bounds.bottom);
-            SyncTerminalVisibility();
-            InvalidateRect(window_, nullptr, FALSE);
-            return;
-        }
-    }
     if (macro_.Running()) StopCommandSequence(CommandSequenceEnd::Interrupted, L"切换到测试工作栏");
     if (leftPanelCollapsed_) SetLeftPanelCollapsed(false);
     boardSmokeVisible_ = true;
@@ -11717,19 +11722,11 @@ void MainWindow::ShowBoardSmokePage() {
     rightPanelAnimating_ = false;
     rightPanelAnimatedWidth_ = -1;
     if (!boardSmokeTest_.Running()) {
-        auto* card = FindAiCard(boardSmokeAiId_);
-        if (!card || !card->pane || !card->pane->Connected()) {
-            if (auto* active = ActiveAiCard(); active && active->pane && active->pane->Connected()) card = active;
-            else {
-                const auto found = std::find_if(aiCards_.begin(), aiCards_.end(), [](const auto& candidate) {
-                    return candidate && candidate->pane && candidate->pane->Connected();
-                });
-                if (found != aiCards_.end()) card = found->get();
-            }
-        }
-        if (!card) card = ActiveAiCard();
-        if (!card && aiCards_.size() < 12) card = CreateAiCard();
-        if (card) boardSmokeAiId_ = card->id;
+        boardSmokeAddresses_ = TftpServer::EnumerateLocalIps();
+        boardSmokeAddresses_.erase(std::remove_if(boardSmokeAddresses_.begin(), boardSmokeAddresses_.end(),
+            [](const auto& address) { return address.empty() || address == "0.0.0.0" || address.rfind("127.", 0) == 0; }),
+            boardSmokeAddresses_.end());
+        if (boardSmokeAddress_.empty()) boardSmokeAddress_ = WideToMultiByte(tftpPane_.SelectedBindIp(), CP_UTF8);
     }
     SendMessageW(connectionList_, LB_SETCURSEL, static_cast<WPARAM>(-1), 0);
     RefreshConnectionList();
@@ -11738,12 +11735,6 @@ void MainWindow::ShowBoardSmokePage() {
     LayoutControls(bounds.right, bounds.bottom);
     SyncTerminalVisibility();
     InvalidateRect(window_, nullptr, FALSE);
-    if (!boardSmokeTest_.Running()) {
-        auto* card = FindAiCard(boardSmokeAiId_);
-        if (card && card->pane && !card->pane->Connected() && !card->pane->Busy())
-            card->pane->ShowConnection();
-        RefreshBoardSmokeTargets();
-    }
 }
 
 void MainWindow::SelectBoardSmokeTarget(const NavItem& item) {
@@ -11778,13 +11769,25 @@ void MainWindow::SelectBoardSmokeTarget(const NavItem& item) {
         });
         SwitchSession(static_cast<size_t>(std::distance(sessions_.begin(), selected)), SessionFocus::AiPreview);
     }
-    boardSmokePane_.Notice(L"点击左侧的串口和电源卡片选择本轮测试目标。");
+    boardSmokePane_.Notice(L"");
     RefreshBoardSmokeTargets();
     InvalidateRect(connectionList_, nullptr, TRUE);
 }
 
 void MainWindow::RefreshBoardSmokeTargets() {
     if (!boardSmokePane_.Handle()) return;
+    std::vector<BoardSmokePane::Choice> servers, serials, powers, interfaces;
+    for (const auto& candidate : aiCards_) {
+        if (!candidate || !candidate->pane || !candidate->pane->Connected()) continue;
+        std::wstring host, user, password;
+        std::uint16_t port = 0;
+        if (candidate->pane->RemoteAiSshEndpoint(host, port, user, password))
+            servers.emplace_back(candidate->id, user + L"@" + host + (port == 22 ? L"" : L":" + std::to_wstring(port)));
+    }
+    for (const auto& session : sessions_)
+        if (session && (session->mode == 1 || session->mode == 3) && !session->disconnecting && !session->disconnected &&
+            session->connection && session->connection->IsConnected())
+            serials.emplace_back(session->id, ConnectionCardTitle(*session));
     const auto* card = FindAiCard(boardSmokeAiId_);
     std::wstring host, username, password;
     std::uint16_t port = 0;
@@ -11793,25 +11796,41 @@ void MainWindow::RefreshBoardSmokeTargets() {
     auto* serial = FindSession(boardSmokeSerialId_);
     const bool serialReady = serial && !serial->disconnecting && serial->connection && serial->connection->IsConnected();
     const auto power = powerService_.State();
-    const bool powerReady = PowerService::ConnectionAvailable() && power.value("connected", false) &&
+    const bool powerAvailable = PowerService::ConnectionAvailable() && power.value("connected", false) &&
+                                power.value("mode", std::string()) == "independent";
+    if (powerAvailable) {
+        for (int channel = 1; channel <= 3; ++channel) {
+            const auto& item = power.at("channels").at(channel - 1);
+            auto label = L"IT6332A · CH" + std::to_wstring(channel);
+            if (!item.value("paramsConfirmed", false)) label += L" · 未保存";
+            powers.emplace_back(channel, std::move(label));
+        }
+    }
+    const bool powerReady = powerAvailable && boardSmokeChannel_ >= 1 && boardSmokeChannel_ <= 3 &&
                             !boardSmokePowerId_.empty() && power.value("connectionId", std::string()) == boardSmokePowerId_ &&
-                            power.value("mode", std::string()) == "independent" &&
-                            powerPane_.SelectedChannels() == Json::array({boardSmokeChannel_});
+                            !power.value("readbackStale", false);
     const bool parametersReady = powerReady && boardSmokeChannel_ >= 1 && boardSmokeChannel_ <= 3 &&
         power.at("channels").at(boardSmokeChannel_ - 1).value("paramsConfirmed", false);
-    const std::wstring address = tftpPane_.SelectedBindIp();
-    const bool nic = !address.empty() && address != L"0.0.0.0" && address.rfind(L"127.", 0) != 0;
+    std::uint64_t selectedInterface = 0;
+    for (size_t i = 0; i < boardSmokeAddresses_.size(); ++i) {
+        const auto& address = boardSmokeAddresses_[i];
+        interfaces.emplace_back(i + 1, std::wstring(address.begin(), address.end()));
+        if (address == boardSmokeAddress_) selectedInterface = i + 1;
+    }
+    boardSmokePane_.Choices(0, servers, boardSmokeAiId_);
+    boardSmokePane_.Choices(1, serials, boardSmokeSerialId_);
+    boardSmokePane_.Choices(2, powers, powerReady ? boardSmokeChannel_ : 0);
+    boardSmokePane_.Choices(3, interfaces, selectedInterface);
     std::wstring blocker;
-    if (!remote) blocker = L"请连接远程 AI 服务器";
-    else if (!serialReady) blocker = L"请选择左侧已连接的串口卡片";
-    else if (!powerReady) blocker = L"请选择已连接电源的独立输出通道";
+    if (!remote) blocker = servers.empty() ? L"无可用构建服务器，请在 AI 页连接 SSH" : L"选择构建服务器";
+    else if (!serialReady) blocker = L"选择已连接的串口";
+    else if (!powerReady) blocker = L"选择本机电源的独立通道";
     else if (!parametersReady) blocker = L"请先在电源页设置并保存所选通道的电压和限流";
-    else if (!nic) blocker = L"请在 TFTP 页选择板卡可达网卡";
+    else if (const auto& output = power.at("channels").at(boardSmokeChannel_ - 1).at("output");
+             !output.is_boolean() || output.get<bool>()) blocker = L"所选通道须确认关闭";
+    else if (!selectedInterface) blocker = L"选择传输网卡";
     else if (tftpServer_ && tftpServer_->IsListening()) blocker = L"请先停止普通 TFTP 服务";
-    boardSmokePane_.Targets(remote ? host : aiConnected ? L"需要远程 AI 服务器" : L"未连接",
-        serialReady ? ConnectionCardTitle(*serial) : L"未选择",
-        powerReady ? L"IT6332A · CH" + std::to_wstring(boardSmokeChannel_) : L"未选择",
-        nic ? address : L"未选择网卡", blocker);
+    boardSmokePane_.Targets(serialReady ? ConnectionCardTitle(*serial) : L"", blocker);
 }
 
 void MainWindow::StartBoardSmokeTest(const std::wstring& repo, const std::wstring& ref) {
@@ -11835,8 +11854,7 @@ void MainWindow::StartBoardSmokeTest(const std::wstring& repo, const std::wstrin
         boardSmokePane_.Notice(L"所选串口已断开或正在传输。");
         return;
     }
-    if (!PowerService::ConnectionAvailable() || boardSmokePowerId_.empty() ||
-        powerPane_.SelectedChannels() != Json::array({boardSmokeChannel_})) {
+    if (!PowerService::ConnectionAvailable() || boardSmokePowerId_.empty()) {
         boardSmokePane_.Notice(L"请确认本机电源 Test 已解锁，并重新选择电源卡片。");
         return;
     }
@@ -11851,11 +11869,11 @@ void MainWindow::StartBoardSmokeTest(const std::wstring& repo, const std::wstrin
         boardSmokePane_.Notice(L"请先停止普通 TFTP 服务，测试将临时使用 UDP 69。");
         return;
     }
-    input.tftpAddress = WideToMultiByte(tftpPane_.SelectedBindIp(), CP_UTF8);
+    input.tftpAddress = boardSmokeAddress_;
     const auto addresses = TftpServer::EnumerateLocalIps();
     if (input.tftpAddress.rfind("127.", 0) == 0 ||
         std::find(addresses.begin(), addresses.end(), input.tftpAddress) == addresses.end()) {
-        boardSmokePane_.Notice(L"请在 TFTP 页选择一个板卡可达的本机 IPv4 网卡。");
+        boardSmokePane_.Notice(L"请选择板卡可访问的本机网卡。");
         return;
     }
     input.serialLabel = ConnectionCardTitle(*serial);
@@ -11871,9 +11889,7 @@ void MainWindow::StartBoardSmokeTest(const std::wstring& repo, const std::wstrin
         return CaptureRemoteSshCommand(ssh, command, 8 * 1024 * 1024, timeout, output, error, &cancel, progress);
     };
     TouchPowerTestActivity();
-    if (boardSmokeTest_.Start(std::move(input), powerService_))
-        boardSmokePane_.Notice(L"P1 冒烟测试 · 30 分钟超时");
-    else
+    if (!boardSmokeTest_.Start(std::move(input), powerService_))
         boardSmokePane_.Notice(L"无法启动测试，请检查当前连接。");
 }
 

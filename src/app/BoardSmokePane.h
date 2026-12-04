@@ -11,11 +11,13 @@ public:
     bool Create(HWND parent, BoardSmokeTest& test, Start start, std::function<void()> changed = {});
     HWND Handle() const { return window_; }
     void Theme(bool dark, int dpi, HFONT font, HFONT terminalFont);
-    void Targets(const std::wstring& ai, const std::wstring& serial, const std::wstring& power,
-                 const std::wstring& address, const std::wstring& blocker);
-    void SetSplit(int centerWidth) { centerWidth_ = centerWidth; Layout(); }
+    void Targets(const std::wstring& serial, const std::wstring& blocker);
+    using Choice = std::pair<std::uint64_t, std::wstring>;
+    void Choices(size_t field, const std::vector<Choice>& options, std::uint64_t selected);
+    std::function<void(size_t, std::uint64_t)> selectionChanged;
     bool TerminalSelected() const { return tab_ == 0; }
     int TerminalTop() const;
+    int TerminalBottomInset() const { return D(20); }
     HWND EvidenceHandle() const;
     void Notice(const std::wstring&);
     void Refresh();
@@ -33,23 +35,32 @@ private:
     void DrawStages(const DRAWITEMSTRUCT&);
     void SelectTab(int tab);
     void FillReport();
+    void SaveLog();
+    static std::wstring FormatLog(const BoardSmokeTest::View&);
+    void MoveDivider(int pixels);
     int D(int value) const { return MulDiv(value, dpi_, 96); }
 
     HWND window_ = nullptr, repo_ = nullptr, ref_ = nullptr, ai_ = nullptr, serial_ = nullptr, power_ = nullptr;
     HWND title_ = nullptr, repoLabel_ = nullptr, refLabel_ = nullptr, address_ = nullptr, hint_ = nullptr;
     HWND action_ = nullptr, status_ = nullptr, stages_ = nullptr, log_ = nullptr, report_ = nullptr, evidenceHint_ = nullptr;
     std::array<HWND, 3> tabs_{};
-    HBRUSH configBrush_ = nullptr, outputBrush_ = nullptr, editBrush_ = nullptr;
+    std::array<HWND, 4> selectors_{};
+    std::array<std::vector<Choice>, 4> choices_{};
+    HWND cancel_ = nullptr, save_ = nullptr, splitter_ = nullptr;
+    RECT configFrame_{}, flowFrame_{}, toolsFrame_{}, terminalFrame_{};
+    int splitPermille_ = 500;
+    HBRUSH configBrush_ = nullptr, outputBrush_ = nullptr, editBrush_ = nullptr, dividerBrush_ = nullptr;
     BoardSmokeTest* test_ = nullptr;
     Start start_;
     std::function<void()> changed_;
     UiFieldStyle fields_{&dark_, nullptr, 96};
     HFONT font_ = nullptr, terminalFont_ = nullptr;
-    bool dark_ = false, wasRunning_ = false;
-    int dpi_ = 96, divider_ = 0, centerWidth_ = 0, tab_ = 0;
+    bool dark_ = false;
+    BoardSmokeTest::Control previousControl_ = BoardSmokeTest::Control::Running;
+    int dpi_ = 96, divider_ = 0, tab_ = 0;
     int stageScroll_ = 0;
     size_t visiblePhase_ = SIZE_MAX;
-    std::wstring blocker_, notice_;
+    std::wstring blocker_, notice_, evidenceSerial_;
     BoardSmokeTest::View view_;
 };
 
