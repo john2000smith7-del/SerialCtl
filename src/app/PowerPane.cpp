@@ -882,6 +882,8 @@ void PowerPane::DetailsLayout(int width, int top) {
     const auto d = [this](int n) { return MulDiv(n, dpi_, 96); };
     const int w = MulDiv(width, 96, dpi_);
     detailLabels_.clear();
+    keywordCard_ = {};
+    taskCard_ = {};
     auto label = [&](const std::wstring &text, int x, int y, int size, int height = 24) {
         detailLabels_.push_back({text, {detailsInset_ + d(x), top + d(y), detailsInset_ + d(x + size), top + d(y + height)}});
     };
@@ -947,15 +949,23 @@ void PowerPane::DetailsLayout(int width, int top) {
                               : flow({KeywordConfigId}, optionY + 34);
         }
         if (keywordEnabled_ || run) {
-            move(KeywordStatusId, 0, y, w, 56);
-            label(L"关键字统计", 0, y + 60, w);
-            move(KeywordStatsId, 0, y + 88, w, 156);
-            LayoutKeywords(w);
-            y += 256;
+            const int tableWidth = w - 24;
+            const int tableHeight = keywordConfig_.rules.empty() ? 44 : 132;
+            const int cardHeight = 84 + tableHeight;
+            keywordCard_ = {detailsInset_, top + d(y), detailsInset_ + width, top + d(y + cardHeight)};
+            label(L"关键字统计", 12, y + 4, tableWidth);
+            move(KeywordStatusId, 12, y + 29, tableWidth, 44);
+            move(KeywordStatsId, 12, y + 72, tableWidth, tableHeight);
+            LayoutKeywords(tableWidth);
+            y += cardHeight + 12;
         }
-        label(L"任务状态", 0, y + 12, w);
-        detailStatusTop_ = top + d(y + 44);
-        contentHeight_ = detailStatusTop_ + d(120);
+        const auto task = state_.value("task", Json::object());
+        const bool recovering = task.value("running", false) && task.value("type", std::string()) == "recover";
+        const int taskHeight = recovering ? 152 : state_.contains("error") ? 96 : 68;
+        taskCard_ = {detailsInset_, top + d(y), detailsInset_ + width, top + d(y + taskHeight)};
+        label(L"任务状态", 12, y + 4, w - 24);
+        detailStatusTop_ = top + d(y + 30);
+        contentHeight_ = taskCard_.bottom;
     } else {
         y = flow({240, 241}, 0);
         label(L"操作记录", 0, y + 12, w);
@@ -1101,6 +1111,10 @@ void PowerPane::PaintDetails(HDC dc,int width,int) {
         const auto old=SelectObject(dc,font?font:smallFont_);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,color);
         DrawTextW(dc,value.c_str(),-1,&box,flags|DT_NOPREFIX);SelectObject(dc,old);
     };
+    if (tab_ == 1) {
+        for (const auto& card : {keywordCard_, taskCard_})
+            if (!IsRectEmpty(&card)) UiBox(dc, card, c.surface, c.border, d(8));
+    }
     for(const auto &label:detailLabels_) text(label.first,label.second,c.muted);
     if(tab_==0){
         const bool stack=width<d(360);
@@ -1135,11 +1149,11 @@ void PowerPane::PaintDetails(HDC dc,int width,int) {
         else if(running)status = (task.value("paused",false)?L"已暂停":L"运行中")+std::wstring(L" · 第 ")+std::to_wstring(task.value("completed",0)+1)+L" / "+std::to_wstring(task.value("count",1))+L" 轮";
         if(state_.contains("error"))status=Wide(state_["error"]);
         const bool recoverRunning = task.value("type", std::string()) == "recover" && running;
-        text(status,{detailsInset_,detailStatusTop_,detailsInset_+width,detailStatusTop_+d(recoverRunning ? 56 : 84)},
+        text(status,{taskCard_.left+d(12),detailStatusTop_,taskCard_.right-d(12),taskCard_.bottom-d(8)},
             state_.contains("error")?c.danger:c.text,font_,DT_LEFT|DT_WORDBREAK);
         if(recoverRunning){
             text(L"确认断电后等待满 10 秒，再上电并读取设备启动日志。",
-                {detailsInset_,detailStatusTop_+d(64),detailsInset_+width,detailStatusTop_+d(112)},c.muted,nullptr,DT_LEFT|DT_WORDBREAK);
+                {taskCard_.left+d(12),detailStatusTop_+d(56),taskCard_.right-d(12),taskCard_.bottom-d(8)},c.muted,nullptr,DT_LEFT|DT_WORDBREAK);
         }
     }else if(tab_==2){
         const auto records=state_.value("records",Json::array());

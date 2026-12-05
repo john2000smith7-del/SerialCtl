@@ -1262,6 +1262,14 @@ LRESULT CALLBACK MainWindow::TerminalSubclassProc(HWND window, UINT message, WPA
         EndPaint(window, &paint);
         return 0;
     }
+    if (self->powerVisible_ && !self->ActiveTerminalViewState()) {
+        switch (message) {
+        case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_CHAR: case WM_SYSCHAR:
+        case WM_PASTE: case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_CONTEXTMENU:
+        case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL:
+            return 0;
+        }
+    }
     if (message == WM_KILLFOCUS || message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL ||
         message == WM_RBUTTONUP || message == WM_PASTE || message == WM_CHAR || message == WM_SYSCHAR ||
         (message == WM_SHOWWINDOW && !wParam))
@@ -3690,7 +3698,7 @@ void MainWindow::LayoutControls(int width, int height) {
         ? true
         : (monitor && (aiVisible_
             ? (aiSidebarTab_ == AiSidebarTab::Compile || aiSidebarTab_ == AiSidebarTab::Terminal)
-            : (activeSession_ && powerMonitorSession_ == "session-" + std::to_string(activeSession_->id))));
+            : powerVisible_));
     if (!boardSmokeVisible_) batch.Show(terminal_, showTerminal ? SW_SHOW : SW_HIDE);
     if (boardSmokePane_.Handle()) {
         if (boardSmokeVisible_)
@@ -3850,14 +3858,6 @@ void MainWindow::PaintWindow(HDC dc) {
         } else {
             UiSeparator(dc, rightCard.left + Ui::PanelPadding, rightCard.right - Ui::PanelPadding,
                         cardTop + Ui::PanelPadding + Ui::StandardHeight + Ui::Scale(2), colors.border);
-        }
-        if (powerVisible_ || (aiVisible_ && aiSidebarTab_ == AiSidebarTab::Terminal)) {
-            RECT content{};
-            GetWindowRect(terminal_, &content);
-            MapWindowPoints(nullptr, window_, reinterpret_cast<POINT*>(&content), 2);
-            InflateRect(&content, Ui::Scale(1), Ui::Scale(1));
-            if (content.right > content.left && content.bottom > content.top && visible(content))
-                DrawRoundedBox(dc, content, Ui::Scale(8), colors.terminal, colors.border);
         }
     } else if (!LiveMonitorPage() && !SidebarCollapsed() && sftpPanelVisible_ && sftpList_ && IsWindowVisible(sftpList_)) {
         RECT sftpFrame{};
@@ -5088,7 +5088,6 @@ void MainWindow::ConfigureConnectionDialog(HWND dialog, bool initialize) {
     const bool ssh = pendingMode_ == 0;
     const bool share = pendingMode_ == 3;
     const bool serialLocation = (serial || share) && !aiRemoteConnect_;
-    const int serialTop = serialLocation ? 34 : 0;
     // Hide retired controls before layout and reveal newly active controls only
     // after geometry and centering settle, so a cross-process observer or live
     // paint never sees controls (or reads IDCANCEL rects) at stale coordinates.
@@ -5124,17 +5123,17 @@ void MainWindow::ConfigureConnectionDialog(HWND dialog, bool initialize) {
     constexpr int rightColumn = 125;
     constexpr int fullWidth = dialogWidth - margin * 2;
     if (serialLocation) {
-        MoveDialogItemDlu(dialog, IDC_SERIAL_LOCATION_LABEL, margin, 10, fullWidth, 10);
-        MoveDialogItemDlu(dialog, IDC_SERIAL_LOCATION, margin, 22, columnWidth, 70);
+        MoveDialogItemDlu(dialog, IDC_SERIAL_LOCATION_LABEL, margin, 10, 58, 10);
+        MoveDialogItemDlu(dialog, IDC_SERIAL_LOCATION, margin, 22, 58, 70);
         if (initialize) AddComboItems(GetDlgItem(dialog, IDC_SERIAL_LOCATION), {L"本地", L"远程"}, share ? 1 : 0);
     }
     const auto moveSerial = [&](int id, int x, int y, int width, int height) {
-        MoveDialogItemDlu(dialog, id, x, y + serialTop, width, height);
+        MoveDialogItemDlu(dialog, id, x, y, width, height);
     };
     if (serial) {
         SetDlgItemTextW(dialog, IDC_SERIAL_LABEL, L"串口");
-        moveSerial(IDC_SERIAL_LABEL, margin, 10, 64, 10);
-        moveSerial(IDC_SERIAL, margin, 22, 174, 154);
+        moveSerial(IDC_SERIAL_LABEL, 78, 10, 108, 10);
+        moveSerial(IDC_SERIAL, 78, 22, 108, 154);
         moveSerial(IDC_SERIAL_REFRESH, 194, 22, 32, 14);
         moveSerial(IDC_BAUD_LABEL, margin, 44, 64, 10);
         moveSerial(IDC_BAUD, margin, 56, columnWidth, 140);
@@ -5158,8 +5157,9 @@ void MainWindow::ConfigureConnectionDialog(HWND dialog, bool initialize) {
             MoveDialogItemDlu(dialog, IDC_PASSWORD, rightColumn, 56, columnWidth, 14);
         } else if (share) {
             SetDlgItemTextW(dialog, IDC_HOST_LABEL, L"远端 IP");
-            moveSerial(IDC_HOST_LABEL, margin, 10, columnWidth, 10);
-            moveSerial(IDC_HOST, margin, 22, 174, 14);
+            const int hostLeft = serialLocation ? 78 : margin;
+            moveSerial(IDC_HOST_LABEL, hostLeft, 10, 186 - hostLeft, 10);
+            moveSerial(IDC_HOST, hostLeft, 22, 186 - hostLeft, 14);
             SetDlgItemTextW(dialog, IDC_SERIAL_LABEL, L"远端串口");
             moveSerial(IDC_SERIAL_LABEL, margin, 44, columnWidth, 10);
             moveSerial(IDC_SERIAL, margin, 56, fullWidth, 154);
@@ -5190,13 +5190,10 @@ void MainWindow::ConfigureConnectionDialog(HWND dialog, bool initialize) {
         MoveDialogItemDlu(dialog,IDC_PASSWORD,rightColumn,90,columnWidth,14);
         MoveDialogItemDlu(dialog,IDC_SSH_SAVE,margin,112,fullWidth,14);
         if (initialize) CheckDlgButton(dialog, IDC_SSH_SAVE, BST_CHECKED);
-        MoveDialogItemDlu(dialog,IDC_SSH_CREDENTIAL_NOTE,margin,130,fullWidth,20);
-        MoveDialogItemDlu(dialog, IDC_HOST_IDENTITY, margin, 156, 120, 14);
-        MoveDialogItemDlu(dialog, IDC_HOST_REVERIFY, 144, 152, 82, 18);
-        errorY = 174;
+        errorY = 130;
         errorHeight = 20;
-        buttonY = 196;
-        dialogHeight = 222;
+        buttonY = 152;
+        dialogHeight = 178;
     } else if (share) {
         errorY = 74;
         errorHeight = serialLocation ? 24 : 20;
@@ -5211,7 +5208,7 @@ void MainWindow::ConfigureConnectionDialog(HWND dialog, bool initialize) {
     moveSerial(IDC_DIALOG_ERROR, margin, errorY, fullWidth, errorHeight);
     moveSerial(IDCANCEL, dialogWidth - 156, buttonY, 68, 18);
     moveSerial(IDOK, dialogWidth - 80, buttonY, 68, 18);
-    ResizeDialogClientDlu(dialog, dialogWidth, dialogHeight + serialTop);
+    ResizeDialogClientDlu(dialog, dialogWidth, dialogHeight);
     if (serial || share) UiSetButtonGlyph(GetDlgItem(dialog, IDC_SERIAL_REFRESH), UiGlyph::Refresh, L"刷新串口列表");
 
     const wchar_t* titles[] = {L"新建 SSH 连接", L"新建串口连接", L"新建 Telnet 连接", L"连接共享串口"};
@@ -8689,7 +8686,7 @@ void MainWindow::UpdateTerminalDimensions() {
 
 TerminalViewport::Options MainWindow::TerminalViewportOptions() const {
     TerminalViewport::Options options{
-        darkMode_, timestampEnabled_, LiveMonitorPage(), measurePaint_,
+        darkMode_, timestampEnabled_, LiveMonitorPage() || boardSmokeVisible_, measurePaint_,
         ShowingAiExecTerminal() ? -1 : (activeSession_ ? activeSession_->mode : -1),
         terminalFont_, smallFont_, &performanceMetrics_};
     if (ShowingAiExecTerminal()) {
@@ -13185,6 +13182,8 @@ TerminalViewport::State* MainWindow::ActiveTerminalViewState() {
         return (activeSession_ && "session-" + std::to_string(activeSession_->id) == aiPreviewSessionId_)
             ? activeSession_ : nullptr;
     }
+    if (powerVisible_ && (!activeSession_ || powerMonitorSession_ != "session-" + std::to_string(activeSession_->id)))
+        return nullptr;
     return activeSession_;
 }
 

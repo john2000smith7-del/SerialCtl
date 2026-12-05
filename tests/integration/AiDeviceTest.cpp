@@ -1661,6 +1661,10 @@ struct AiDeviceTestAccess {
         Require(hostFrame != nullptr, "Remote IP field frame missing");
         GetWindowRect(hostFrame, &hostField);
         GetWindowRect(GetDlgItem(remote, IDC_SERIAL_REFRESH), &remoteRefresh);
+        RECT remoteLocation{};
+        GetWindowRect(GetDlgItem(remote, IDC_SERIAL_LOCATION), &remoteLocation);
+        Require(remoteLocation.top == hostField.top && remoteLocation.right < hostField.left,
+                "Remote connection mode and IP field share the first row");
         std::cout << "[REMOTE GEOMETRY] IP=" << hostField.left << ',' << hostField.top << ',' << hostField.right << ','
                   << hostField.bottom << " refresh=" << remoteRefresh.left << ',' << remoteRefresh.top << ','
                   << remoteRefresh.right << ',' << remoteRefresh.bottom << '\n';
@@ -1719,14 +1723,16 @@ struct AiDeviceTestAccess {
                 SendDlgItemMessageW(local, IDC_FLOW, CB_GETCURSEL, 0, 0) == 0,
                 "Local serial form lost its 115200/8N1/no-flow defaults");
         for (const auto dialog : {local}) {
-            RECT bounds{}, refresh{}, selector{};
+            RECT bounds{}, refresh{}, selector{}, location{};
             GetClientRect(dialog, &bounds);
             GetWindowRect(GetDlgItem(dialog, IDC_SERIAL_REFRESH), &refresh);
             GetWindowRect(GetDlgItem(dialog, IDC_SERIAL), &selector);
             Require(refresh.top == selector.top && refresh.bottom == selector.bottom,
                     "Serial Refresh must match final dropdown height");
-            Require(selector.right - selector.left > refresh.right - refresh.left + 180,
-                    "Hardware selector is still squeezed by Refresh");
+            GetWindowRect(GetDlgItem(dialog, IDC_SERIAL_LOCATION), &location);
+            Require(selector.top == location.top && location.right < selector.left && selector.right < refresh.left &&
+                        selector.right - selector.left > location.right - location.left,
+                    "Local mode selector, port selector and Refresh share one compact row");
             for (const int id : {IDC_SERIAL_LOCATION, IDC_SERIAL, IDC_BAUD, IDC_DATABITS, IDC_PARITY, IDC_STOPBITS, IDC_FLOW}) {
                 RECT field{};
                 GetWindowRect(GetDlgItem(dialog, id), &field);
@@ -2518,6 +2524,15 @@ struct AiDeviceTestAccess {
         RECT powerRect{},liveRect{};
         GetWindowRect(main.powerPane_.Handle(),&powerRect);GetWindowRect(main.terminal_,&liveRect);
         Require(std::abs((powerRect.right-powerRect.left)-(liveRect.right-liveRect.left))<=1,"Power monitor must start at independent 50:50 ratio");
+        const auto previousMonitor = main.powerMonitorSession_;
+        main.powerMonitorSession_.clear();
+        main.LayoutControls(viewport.right, viewport.bottom);
+        RECT emptyMonitor{};
+        GetWindowRect(main.terminal_, &emptyMonitor);
+        Require(IsWindowVisible(main.terminal_) && !main.ActiveTerminalViewState() && EqualRect(&liveRect, &emptyMonitor),
+                "Empty power monitor keeps the same terminal frame without binding to the active session");
+        main.powerMonitorSession_ = previousMonitor;
+        main.LayoutControls(viewport.right, viewport.bottom);
         for(bool dark : {false,true}) {
             main.darkMode_=dark; main.ApplyTheme();
             for(int tab : {90,91,92,93}) {

@@ -102,7 +102,8 @@ bool BoardSmokePane::Create(HWND parent, BoardSmokeTest &test, Start start, std:
     for (auto *item : {&log_, &report_}) {
         *item = Child(L"EDIT", L"", 0, WS_TABSTOP | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL);
         SendMessageW(*item, EM_SETLIMITTEXT, 160 * 1024, 0);
-        UiStyleField(*item, &fields_);
+        if (item == &log_) UiStyleField(*item, &fields_);
+        else SendMessageW(*item, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(D(8), D(8)));
     }
     UiStyleField(repo_, &fields_);
     UiStyleField(ref_, &fields_);
@@ -186,7 +187,7 @@ HWND BoardSmokePane::EvidenceHandle() const {
 void BoardSmokePane::SelectTab(int tab) {
     tab_ = tab;
     ShowWindow(log_, tab == 2 ? SW_SHOW : SW_HIDE);
-    ShowWindow(report_, tab == 1 ? SW_SHOW : SW_HIDE);
+    ShowWindow(report_, tab == 1 && !view_.results.empty() ? SW_SHOW : SW_HIDE);
     ShowWindow(caseList_, tab == 1 ? SW_SHOW : SW_HIDE);
     for (auto summary : caseSummary_) ShowWindow(summary, tab == 1 ? SW_SHOW : SW_HIDE);
     // Keep the header anchor available to the shared terminal layout.
@@ -247,6 +248,8 @@ void BoardSmokePane::FillReport() {
                 L"\r\n实际回显  " + (row.actual.empty() ? L"尚无回显" : row.actual) + L"\r\n\r\n";
     }
     SetText(report_, text);
+    ShowWindow(report_, tab_ == 1 && !view_.results.empty() ? SW_SHOW : SW_HIDE);
+    if (tab_ == 1) Layout();
     InvalidateRect(caseList_, nullptr, FALSE);
 }
 
@@ -285,8 +288,7 @@ void BoardSmokePane::Refresh() {
                          running && control == Control::Paused ? L"已暂停" :
                          running && control == Control::CancelRequested ? L"正在取消，等待当前操作收尾" :
                          running && control == Control::Finishing ? L"正在收尾" :
-                         !notice_.empty() ? notice_ : running ? progress : view_.finished ? view_.stage :
-                         !blocker_.empty() ? blocker_ : !valid ? L"填写 HTTPS 仓库地址和分支或提交" : L"";
+                         !notice_.empty() ? notice_ : running ? progress : view_.finished ? view_.stage : L"";
     SetText(hint_, message);
     if (tab_ == 0)
         SetText(evidenceHint_, evidenceSerial_);
@@ -389,10 +391,11 @@ void BoardSmokePane::Layout() {
     for (size_t i = 0; i < caseSummary_.size(); ++i)
         place(caseSummary_[i], right + static_cast<int>(i) * D(74), D(54), D(68), D(20));
     const int bodyHeight = (std::max)(1, static_cast<int>(r.bottom) - TerminalTop() - TerminalBottomInset());
-    const int listHeight = bodyHeight * 3 / 5;
+    const int listHeight = view_.results.empty() ? bodyHeight :
+        (std::min)(bodyHeight * 3 / 5, static_cast<int>(view_.results.size()) * D(40) + D(8));
     place(log_, right, TerminalTop(), output, bodyHeight);
-    place(caseList_, right, TerminalTop(), output, listHeight);
-    place(report_, right, TerminalTop() + listHeight + D(8), output, bodyHeight - listHeight - D(8));
+    place(caseList_, right + D(4), TerminalTop() + D(4), output - D(8), listHeight - D(4));
+    place(report_, right + D(4), TerminalTop() + listHeight + D(8), output - D(8), bodyHeight - listHeight - D(12));
     InvalidateRect(window_, nullptr, FALSE);
 }
 
@@ -406,9 +409,14 @@ void BoardSmokePane::Draw(HDC dc) {
     DeleteObject(brush);
     UiCardBox(paint.Dc(), {0, 0, divider_, r.bottom}, UiAiTheme(dark_).surface, UiPanelBorder(dark_), D(12), dark_);
     UiCardBox(paint.Dc(), {divider_ + D(12), 0, r.right, r.bottom}, UiAiTheme(dark_).surface, UiPanelBorder(dark_), D(12), dark_);
-    for (const auto& frame : {configFrame_, flowFrame_, toolsFrame_, terminalFrame_})
+    for (const auto& frame : {configFrame_, flowFrame_, toolsFrame_})
         if (frame.bottom > frame.top && frame.right > frame.left)
             UiCardBox(paint.Dc(), frame, colors.surface, UiPanelBorder(dark_), D(8), dark_);
+    if (tab_ == 1) {
+        RECT cases{terminalFrame_.left + D(8), TerminalTop(),
+                   terminalFrame_.right - D(8), r.bottom - TerminalBottomInset()};
+        UiBox(paint.Dc(), cases, colors.field, colors.border, D(8));
+    }
     const auto previous = SelectObject(paint.Dc(), font_);
     SetBkMode(paint.Dc(), TRANSPARENT);
     SetTextColor(paint.Dc(), colors.text);
@@ -487,12 +495,17 @@ void BoardSmokePane::DrawButton(const DRAWITEMSTRUCT &item) {
     const bool action = item.CtlID == StartOrStop;
     const bool selected = item.CtlID == static_cast<UINT>(TerminalTab + tab_);
     const bool primary = action || selected;
-    auto visual = UiButtonVisual(colors, IsWindowEnabled(item.hwndItem) != FALSE, (item.itemState & ODS_SELECTED) != 0,
-                                 GetPropW(item.hwndItem, Ui::HoverProperty) != nullptr, primary);
+    const bool enabled = IsWindowEnabled(item.hwndItem) != FALSE;
+    const bool pressed = (item.itemState & ODS_SELECTED) != 0;
+    const bool hovered = GetPropW(item.hwndItem, Ui::HoverProperty) != nullptr;
+    const bool save = item.CtlID == Save;
+    const auto visual = save ? UiFlatIconVisual(colors, colors.surface, enabled, pressed, hovered)
+                             : UiButtonVisual(colors, enabled, pressed, hovered, primary);
     UiBufferedPaint paint(item.hDC, item.rcItem);
     auto dc = paint.Dc();
     FillRect(dc, &item.rcItem, outputBrush_);
-    UiBox(dc, item.rcItem, visual.fill, visual.border, UiCapsuleRadius(item.rcItem));
+    if (!save || visual.fill != colors.surface)
+        UiBox(dc, item.rcItem, visual.fill, save ? visual.fill : visual.border, UiCapsuleRadius(item.rcItem));
     const auto oldFont = SelectObject(dc, font_);
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, item.CtlID == Cancel && IsWindowEnabled(item.hwndItem) ? colors.danger : visual.ink);
