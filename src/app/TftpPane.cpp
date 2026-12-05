@@ -207,7 +207,8 @@ void TftpPane::Theme(bool dark, int dpi, HFONT font) {
     if (surface_) DeleteObject(surface_);
     if (field_) DeleteObject(field_);
     const auto c = UiTheme(dark_);
-    surface_ = CreateSolidBrush(c.surface);
+    const COLORREF backdrop = sharedProgress_ ? c.window : c.surface;
+    surface_ = CreateSolidBrush(backdrop);
     field_ = CreateSolidBrush(c.field);
 
     if (!window_) return;
@@ -221,6 +222,7 @@ void TftpPane::Theme(bool dark, int dpi, HFONT font) {
         if (_wcsicmp(cls, L"EDIT") == 0 || _wcsicmp(cls, L"COMBOBOX") == 0) {
             UiStyleField(h, &style_);
             SetPropW(h, L"SerialCtl.FieldSurface", reinterpret_cast<HANDLE>(1));
+            UiSetControlBackdrop(h, backdrop);
         }
     }
 
@@ -277,9 +279,9 @@ void TftpPane::Layout() {
     y += hField + gap + gap / 2;
 
     place(DirFilesLabel, sharedProgress_ ? D(18) : hLabel);
-    const int bottomPad = D(12);
+    const int bottomPad = D(sharedProgress_ ? 8 : 12);
     const int remainingHeight = bodyHeight_ - y - bottomPad;
-    const int listHeight = sharedProgress_ ? std::clamp(remainingHeight, D(54), D(94)) : std::max(D(140), remainingHeight);
+    const int listHeight = sharedProgress_ ? std::clamp(remainingHeight, D(54), D(120)) : std::max(D(140), remainingHeight);
     positions.push_back({DirFilesList, 0, y, contentWidth, listHeight, 0});
     y += listHeight + bottomPad;
 
@@ -849,9 +851,10 @@ LRESULT CALLBACK TftpPane::BodyProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             const bool isListening = self->server_ && self->server_->IsListening();
             const bool isPrimary = (item->CtlID == ToggleService && !isListening);
             const bool isDanger = (item->CtlID == ToggleService && isListening);
-            const auto v = flat ? UiFlatIconVisual(c, c.surface, enabled, pressed, hovered)
+            const COLORREF backdrop = self->sharedProgress_ ? c.window : c.surface;
+            const auto v = flat ? UiFlatIconVisual(c, backdrop, enabled, pressed, hovered)
                                 : UiButtonVisual(c, enabled, pressed, hovered, isPrimary);
-            if (!flat || v.fill != c.surface)
+            if (!flat || v.fill != backdrop)
                 UiBox(dc, item->rcItem, v.fill, flat ? v.fill : v.border, UiCapsuleRadius(item->rcItem));
             UiButtonKeyboardFocus(dc, item->rcItem, item->itemState, self->dpi_, flat ? UiFocusInk(self->dark_) : v.ink);
             const COLORREF inkColor = isDanger && enabled ? c.danger : v.ink;

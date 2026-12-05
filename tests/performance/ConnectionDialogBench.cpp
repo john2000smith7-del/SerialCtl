@@ -130,7 +130,7 @@ int wmain(int argc,wchar_t **argv) {
           if (switchToRemote) {
               if (click(GetDlgItem(main, 101))) dialog = await(pi.dwProcessId, true, 10000);
               const HWND location = dialog ? GetDlgItem(dialog, IDC_SERIAL_LOCATION) : nullptr;
-              if (!location || IsWindowVisible(GetDlgItem(dialog, IDC_HOST)) || !click(location) ||
+              if (!location || IsWindowVisible(GetDlgItem(dialog, IDC_REMOTE_SERIAL_IP)) || !click(location) ||
                   !awaitComboValue(location, CB_GETDROPPEDSTATE, TRUE) ||
                   !key(VK_HOME) || !key(VK_DOWN)) {
                   printf("%s,%d,remote_location_setup_failed\n", spec.name, rep);
@@ -152,7 +152,7 @@ int wmain(int argc,wchar_t **argv) {
           const auto deadline = start + 12000;
           while(GetTickCount64()<deadline) {
             if(!dialog){dialog=find(pi.dwProcessId,true,false,false);if(dialog)created=GetTickCount64();}
-            if (switchToRemote && IsWindowVisible(GetDlgItem(dialog, IDC_HOST)) && !created)
+            if (switchToRemote && IsWindowVisible(GetDlgItem(dialog, IDC_REMOTE_SERIAL_IP)) && !created)
                 created = GetTickCount64();
             if (created && !visible && IsWindowVisible(dialog)) visible = GetTickCount64();
             if (visible) {

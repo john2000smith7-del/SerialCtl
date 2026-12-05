@@ -3487,8 +3487,7 @@ void AiPane::ProcessAsyncWork() {
                 if (combo) SendMessageW(combo, CB_SHOWDROPDOWN, TRUE, 0);
             }
             if (!workspaceIsLocal_ && verifiedDirectory_ == remoteWorkspaceDirectory_) workspaceVerified_ = true;
-            const auto note = L"已通过 SSH/SFTP 读取 " + std::to_wstring(directoryChildren_.size()) + L" 个子目录；可下拉选择或填写完整路径";
-            if (workspaceDialog_) SetDlgItemTextW(workspaceDialog_, Note, note.c_str());
+            if (workspaceDialog_) SetDlgItemTextW(workspaceDialog_, Note, L"");
             if (workspaceDialog_ && workspaceAccept_) {
                 workspaceAccept_ = false;
                 CommitWorkspaceDialogSelection(workspaceDialog_);
@@ -5084,8 +5083,7 @@ void AiPane::DirectoryResult(const Json &result, bool fallback) {
         SaveWorkspaceDefault(verifiedDirectory_);
     }
     if (!workspaceIsLocal_ && verifiedDirectory_ == remoteWorkspaceDirectory_) workspaceVerified_ = true;
-    const auto note = L"已读取 " + std::to_wstring(directoryChildren_.size()) + L" 个子目录；可下拉选择或填写完整路径";
-    if (workspaceDialog_) SetDlgItemTextW(workspaceDialog_, Note, note.c_str());
+    if (workspaceDialog_) SetDlgItemTextW(workspaceDialog_, Note, L"");
     if (workspaceDialog_ && workspaceAccept_) {
         workspaceAccept_ = false;
         CommitWorkspaceDialogSelection(workspaceDialog_);
@@ -5169,7 +5167,7 @@ void AiPane::PopulateLocalDirectoryListing(HWND h, const std::wstring &path, boo
     if (!acceptIfValid && keepDirectoryDropdownOpen_) {
         if (auto combo = GetDlgItem(h, Directory)) SendMessageW(combo, CB_SHOWDROPDOWN, TRUE, 0);
     }
-    SetDlgItemTextW(h, Note, (L"本地目录已就绪（" + std::to_wstring(children.size()) + L" 个子目录）。切换不断开当前 AI 连接。").c_str());
+    SetDlgItemTextW(h, Note, L"");
     if (acceptIfValid) {
         workspaceAccept_ = false;
         CommitWorkspaceDialogSelection(h);
@@ -5223,7 +5221,11 @@ void AiPane::RefreshWorkspaceDialogControls(HWND h) {
     const bool browseBusy = directoryPending_;
     const bool remoteReady = CanBrowseRemoteWorkspaceInDialog();
     const int pathW = local ? D(336) : D(424);
-    MoveWindow(GetDlgItem(h, PathDisplay), D(16), D(74), pathW, D(28), TRUE);
+    const HWND pathField = GetDlgItem(h, PathDisplay);
+    RECT pathBounds{};
+    GetWindowRect(pathField, &pathBounds);
+    if (pathBounds.right - pathBounds.left != pathW)
+        SetWindowPos(pathField, nullptr, 0, 0, pathW, D(28), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(GetDlgItem(h, WsBrowseLocal), local ? SW_SHOW : SW_HIDE);
     ShowWindow(GetDlgItem(h, WsLocalReadOnly), local ? SW_SHOW : SW_HIDE);
     ShowWindow(GetDlgItem(h, WsSshLabel), local ? SW_HIDE : SW_SHOW);
@@ -5238,9 +5240,6 @@ void AiPane::RefreshWorkspaceDialogControls(HWND h) {
     EnableWindow(GetDlgItem(h, DirectoryUp), !browseBusy);
     EnableWindow(GetDlgItem(h, DirectoryRefresh), !browseBusy && (local || remoteReady));
     EnableWindow(GetDlgItem(h, IDOK), !browseBusy);
-    SetDlgItemTextW(h, WsSourceHint, local
-        ? L"Windows 本地工作空间根目录 · 单击查看，双击或“浏览…”选择"
-        : L"远程 Linux 项目目录 · 单击查看，双击或下拉选择");
     InvalidateRect(GetDlgItem(h, WsModeRemote), nullptr, FALSE);
     InvalidateRect(GetDlgItem(h, WsModeLocal), nullptr, FALSE);
 }
@@ -5301,9 +5300,7 @@ void AiPane::BrowseWorkspaceDialogPath(HWND h, const std::wstring &path, bool in
     directoryChildren_ = Json::array();
     verifiedDirectory_ = allowDotHomeProbe ? std::wstring() : path;
     PopulateDirectories(false);
-    SetDlgItemTextW(h, Note, !usesRemoteSsh
-        ? L"当前未检测到已连接的 SSH 终端会话；可先连接 SSH 终端浏览，或手动填写远程 Linux 路径后切换。"
-        : L"当前未配置远程 AI 的 SSH 凭据且未选择 SSH 终端；已记录手动填写的远程路径。");
+    SetDlgItemTextW(h, Note, L"");
     RefreshWorkspaceDialogControls(h);
     if (workspaceAccept_) {
         workspaceAccept_ = false;
@@ -5583,7 +5580,7 @@ INT_PTR CALLBACK AiPane::WorkspaceProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         self->workspaceDialogSshSessionId_ = self->remoteSshSessionId_;
         self->workspaceDialogSshSessions_.clear();
         SetWindowTextW(h, L"切换 AI 工作空间（本地 / 远程）");
-        UiResizeDialog(h, self->dpi_, 456, 332);
+        UiResizeDialog(h, self->dpi_, 456, 256);
         auto add = [&](const wchar_t *type, const wchar_t *text, int id, int x, int y, int width, int height, DWORD extra) {
             auto c = CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | extra, self->D(x), self->D(y), self->D(width), self->D(height),
                 h, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
@@ -5597,16 +5594,18 @@ INT_PTR CALLBACK AiPane::WorkspaceProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         };
         add(L"BUTTON", L"远程工作空间 (SSH)", WsModeRemote, 16, 14, 208, 28, BS_OWNERDRAW | WS_TABSTOP);
         add(L"BUTTON", L"本地工作空间 (Windows)", WsModeLocal, 232, 14, 208, 28, BS_OWNERDRAW | WS_TABSTOP);
-        add(L"STATIC", L"", WsSourceHint, 16, 48, 424, 22, 0);
-        UiPathField::Create(h, PathDisplay, self->D(16), self->D(74), self->D(348), self->D(28), &self->style_);
-        UiSetButtonGlyph(add(L"BUTTON", L"浏览…", WsBrowseLocal, 372, 74, 68, 28, BS_OWNERDRAW | WS_TABSTOP), UiGlyph::Folder, L"浏览本地文件夹");
-        auto combo = add(L"COMBOBOX", L"", Directory, 16, 112, 260, 240, CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP);
-        UiSetButtonGlyph(add(L"BUTTON", L"上一级", DirectoryUp, 284, 112, 76, 28, BS_OWNERDRAW | WS_TABSTOP), UiGlyph::ParentFolder, L"返回上一级目录");
-        UiSetButtonGlyph(add(L"BUTTON", L"刷新", DirectoryRefresh, 368, 112, 72, 28, BS_OWNERDRAW | WS_TABSTOP), UiGlyph::Refresh, L"刷新目录");
-        add(L"BUTTON", L"仅只读浏览（禁止 AI 修改本地文件及执行命令）", WsLocalReadOnly, 16, 152, 424, 28, BS_AUTOCHECKBOX | WS_TABSTOP);
+        HWND pathEdit = add(L"EDIT", L"", PathDisplay, 16, 52, 348, 28, ES_AUTOHSCROLL | WS_TABSTOP);
+        UiStyleField(pathEdit, &self->style_);
+        UiSetControlTooltip(pathEdit, L"工作空间路径");
+        SendMessageW(pathEdit, EM_SETLIMITTEXT, 4096, 0);
+        UiSetButtonGlyph(add(L"BUTTON", L"浏览…", WsBrowseLocal, 372, 52, 68, 28, BS_OWNERDRAW | WS_TABSTOP), UiGlyph::Folder, L"浏览本地文件夹");
+        auto combo = add(L"COMBOBOX", L"", Directory, 16, 90, 260, 240, CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP);
+        UiSetButtonGlyph(add(L"BUTTON", L"上一级", DirectoryUp, 284, 90, 76, 28, BS_OWNERDRAW | WS_TABSTOP), UiGlyph::ParentFolder, L"返回上一级目录");
+        UiSetButtonGlyph(add(L"BUTTON", L"刷新", DirectoryRefresh, 368, 90, 72, 28, BS_OWNERDRAW | WS_TABSTOP), UiGlyph::Refresh, L"刷新目录");
+        add(L"BUTTON", L"只读浏览", WsLocalReadOnly, 16, 128, 424, 28, BS_AUTOCHECKBOX | WS_TABSTOP);
         CheckDlgButton(h, WsLocalReadOnly, self->workspaceDialogReadOnly_ ? BST_CHECKED : BST_UNCHECKED);
-        add(L"STATIC", L"关联 SSH 会话", WsSshLabel, 16, 152, 124, 28, SS_CENTERIMAGE);
-        auto sshCombo = add(L"COMBOBOX", L"", WsSshCombo, 144, 152, 296, 180, CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP);
+        add(L"STATIC", L"关联 SSH 会话", WsSshLabel, 16, 128, 124, 28, SS_CENTERIMAGE);
+        auto sshCombo = add(L"COMBOBOX", L"", WsSshCombo, 144, 128, 296, 180, CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP);
         {
             UiLayoutBatch fields;
             fields.ComboVisibleHeight(combo, self->D(28));
@@ -5635,7 +5634,7 @@ INT_PTR CALLBACK AiPane::WorkspaceProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         const wchar_t *defaultSshLabel = ai::UsesRemoteSsh(self->settings_)
             ? L"使用当前远程 AI 连接 (默认)"
             : (self->workspaceDialogSshSessions_.empty()
-                   ? L"选择已连接的 SSH 终端（当前无已连接 SSH 会话）"
+                   ? L"选择 SSH 会话"
                    : L"自动使用当前活动 SSH 终端 (默认)");
         SendMessageW(sshCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(defaultSshLabel));
         for (const auto &opt : self->workspaceDialogSshSessions_) {
@@ -5643,9 +5642,9 @@ INT_PTR CALLBACK AiPane::WorkspaceProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         if (sshSel == 0) self->workspaceDialogSshSessionId_.clear();
         SendMessageW(sshCombo, CB_SETCURSEL, sshSel, 0);
-        add(L"STATIC", L"本地/远程工作空间与 AI 连接方式完全独立解耦；切换将隔离新建会话，不断开当前 AI。", Note, 16, 192, 424, 72, 0);
-        add(L"BUTTON", L"取消", IDCANCEL, 236, 280, 96, 36, BS_OWNERDRAW | WS_TABSTOP);
-        add(L"BUTTON", L"切换", IDOK, 344, 280, 96, 36, BS_OWNERDRAW | WS_TABSTOP);
+        add(L"STATIC", L"", Note, 16, 160, 424, 40, 0);
+        add(L"BUTTON", L"取消", IDCANCEL, 236, 204, 96, 36, BS_OWNERDRAW | WS_TABSTOP);
+        add(L"BUTTON", L"切换", IDOK, 344, 204, 96, 36, BS_OWNERDRAW | WS_TABSTOP);
         const auto initPath = self->workspaceDialogIsLocal_ ? self->workspaceDialogLocalPath_ : self->workspaceDialogRemotePath_;
         SetDlgItemTextW(h, PathDisplay, initPath.c_str());
         self->ResetWorkspaceDirectoryListing();
@@ -5873,7 +5872,7 @@ INT_PTR CALLBACK AiPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 SendMessageW(gatewayModelCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(defaultModel.c_str()));
         }
         SetWindowTextW(gatewayModelCombo, defaultModel.c_str());
-        add(L"BUTTON", L"记住密钥（Windows 安全存储）", GatewayRemember, 16, 272, 260, 28, BS_AUTOCHECKBOX | WS_TABSTOP);
+        add(L"BUTTON", L"记住密钥", GatewayRemember, 16, 272, 260, 28, BS_AUTOCHECKBOX | WS_TABSTOP);
         CheckDlgButton(h, GatewayRemember, self->settings_.rememberGatewayKey ? BST_CHECKED : BST_UNCHECKED);
 
         // 远程 SSH 表单 (y=78..304)

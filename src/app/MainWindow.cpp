@@ -69,6 +69,7 @@ constexpr UINT MessageSessionCleanup = WM_APP + 25;
 constexpr UINT MessageMcpDispatch = WM_APP + 26;
 constexpr UINT MessageTerminalParse = WM_APP + 27;
 constexpr UINT MessageTerminalSearchReady = WM_APP + 28;
+constexpr UINT MessageTransferLayout = WM_APP + 29;
 constexpr std::uint64_t kAiExecSessionId = 0x7FFFFFFFFFFFFFFEULL;
 
 struct McpDispatchContext {
@@ -952,7 +953,7 @@ bool MainWindow::Create(HINSTANCE instance, int showCommand) {
 
     RECT work{}; SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0);
     HDC desktop = GetDC(nullptr); int dpi=GetDeviceCaps(desktop,LOGPIXELSX);ReleaseDC(nullptr,desktop);
-    int width = std::min(MulDiv(1180,dpi,96),static_cast<int>(work.right-work.left));
+    int width = std::min(MulDiv(1300,dpi,96),static_cast<int>(work.right-work.left));
     int height = std::min(MulDiv(760,dpi,96),static_cast<int>(work.bottom-work.top));
     window_ = CreateWindowExW(0, WindowClassName, L"SerialCtl", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         work.left+(work.right-work.left-width)/2,work.top+(work.bottom-work.top-height)/2,width,height,
@@ -1960,8 +1961,16 @@ LRESULT CALLBACK MainWindow::OverlayListSubclassProc(HWND window, UINT message, 
             }
         }
         if (itemIndex >= 0 && static_cast<size_t>(itemIndex) < self->connectionListItems_.size() &&
-            self->connectionListItems_[static_cast<size_t>(itemIndex)].kind == NavItemKind::AiCard) {
-            self->ShowAiCardContextMenu(self->connectionListItems_[static_cast<size_t>(itemIndex)].id, screenPoint);
+            itemIndex < SendMessageW(window, LB_GETCOUNT, 0, 0)) {
+            RECT row{};
+            POINT hit = screenPoint;
+            ScreenToClient(window, &hit);
+            if (SendMessageW(window, LB_GETITEMRECT, itemIndex, reinterpret_cast<LPARAM>(&row)) != LB_ERR &&
+                PtInRect(&row, hit)) {
+                const auto item = self->connectionListItems_[itemIndex];
+                if (item.kind == NavItemKind::AiCard) self->ShowAiCardContextMenu(item.id, screenPoint);
+                else if (item.kind == NavItemKind::Session) self->ShowSessionCardContextMenu(item.id, screenPoint);
+            }
         }
         return 0;
     }
@@ -2037,10 +2046,32 @@ LRESULT CALLBACK MainWindow::SftpListSubclassProc(HWND window, UINT message, WPA
 LRESULT CALLBACK MainWindow::SftpPathSubclassProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam,
     UINT_PTR subclassId, DWORD_PTR referenceData) {
     auto* self = reinterpret_cast<MainWindow*>(referenceData);
-    if (message == WM_LBUTTONDBLCLK) { self->EditSftpPath(); return 0; }
+    constexpr UINT_PTR breadcrumbTimer = 1;
+    if (message == WM_LBUTTONDBLCLK) {
+        KillTimer(window, breadcrumbTimer);
+        self->EditSftpPath();
+        return 0;
+    }
+    if (message == WM_CTLCOLOREDIT)
+        return SendMessageW(self->window_, message, wParam, lParam);
+    if (message == WM_SIZE && self->sftpPathEdit_)
+        MoveWindow(self->sftpPathEdit_, 0, 0, LOWORD(lParam), HIWORD(lParam), FALSE);
+    if (message == WM_SHOWWINDOW && !wParam) {
+        KillTimer(window, breadcrumbTimer);
+        self->FinishSftpPathEdit(false);
+    }
+    if (message == WM_TIMER && wParam == breadcrumbTimer) {
+        KillTimer(window, breadcrumbTimer);
+        if (IsWindowVisible(window) && !self->sftpPathEditSession_)
+            self->NavigateSftpBreadcrumb(self->sftpPathClick_);
+        return 0;
+    }
     if (message == WM_CONTEXTMENU) { self->ShowSftpContextMenu({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)}); return 0; }
     if (message == WM_LBUTTONUP) {
-        self->NavigateSftpBreadcrumb({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
+        if (!self->sftpPathEditSession_) {
+            self->sftpPathClick_ = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            SetTimer(window, breadcrumbTimer, GetDoubleClickTime(), nullptr);
+        }
         return 0;
     }
     if (message == WM_MOUSEMOVE) {
@@ -2682,8 +2713,8 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     case WM_GETMINMAXINFO: {
         auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
         MONITORINFO monitor{sizeof(monitor)}; GetMonitorInfoW(MonitorFromWindow(window_,MONITOR_DEFAULTTONEAREST),&monitor);
-        info->ptMinTrackSize.x = std::min(Ui::Scale(980),static_cast<int>(monitor.rcWork.right-monitor.rcWork.left));
-        info->ptMinTrackSize.y = std::min(Ui::Scale(620),static_cast<int>(monitor.rcWork.bottom-monitor.rcWork.top));
+        info->ptMinTrackSize.x = std::min(Ui::Scale(1300),static_cast<int>(monitor.rcWork.right-monitor.rcWork.left));
+        info->ptMinTrackSize.y = std::min(Ui::Scale(736),static_cast<int>(monitor.rcWork.bottom-monitor.rcWork.top));
         return 0;
     }
     case WM_ERASEBKGND:
@@ -3095,6 +3126,15 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         }
         return 0;
     }
+    case MessageTransferLayout: {
+        if (!closing_ && IsWindowVisible(xferPane_.Handle())) {
+            RECT client{};
+            GetClientRect(window_, &client);
+            LayoutControls(client.right, client.bottom);
+            InvalidateRect(window_, nullptr, FALSE);
+        }
+        return 0;
+    }
     case MessageDiscovery: {
         std::unique_ptr<DiscoveryMessage> result(reinterpret_cast<DiscoveryMessage*>(lParam));
         if (closing_ || pendingMode_ != 3 || !result || result->dialog != discoveryDialog_ ||
@@ -3102,14 +3142,17 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         HWND ports = GetDlgItem(result->dialog, IDC_SERIAL);
         SendMessageW(ports, CB_RESETCONTENT, 0, 0);
         for (const auto& name : result->names) SendMessageW(ports, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name.c_str()));
+        discoveredRemoteSerialCount_ = result->success ? result->names.size() : 0;
         if (!result->success) SendMessageW(ports, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"未发现可连接的串口"));
         SendMessageW(ports, CB_SETCURSEL, 0, 0);
         pendingRemoteInstance_ = result->success ? result->instance : std::string();
         discoveredSerialPort_ = result->success ? result->port : 0;
         SetDlgItemTextW(result->dialog, IDC_DIALOG_ERROR,
-                        result->success ? L"已发现远端串口，请选择后连接。"
+                        result->success ? L""
                                           : result->error.c_str());
         EnableWindow(GetDlgItem(result->dialog, IDOK), result->success);
+        EnableWindow(GetDlgItem(result->dialog, IDC_REMOTE_SERIAL_CONNECT_ALL),
+                     !aiRemoteConnect_ && discoveredRemoteSerialCount_ > 0);
         InvalidateRect(result->dialog, nullptr, TRUE); return 0;
     }
     case MessageConnection: {
@@ -3430,6 +3473,9 @@ void MainWindow::CreateControls() {
     if(!xferPane_.Create(window_,xfer_,[this]{return XferTarget();},smallFont_,darkMode_,Ui::Dpi))
         throw std::runtime_error("Cannot create serial transfer pane");
     xferPane_.stateChanged=[this]{if(!closing_)UpdateCommandActions();};
+    xferPane_.sharedLayoutChanged = [this] {
+        if (!closing_) PostMessageW(window_, MessageTransferLayout, 0, 0);
+    };
     sharedTransferProgress_ = CreateChild(L"BUTTON", L"传输进度", BS_OWNERDRAW | WS_TABSTOP, IdSharedTransferProgress);
     {TOOLINFOW tip{sizeof(tip)};tip.uFlags=TTF_IDISHWND|TTF_SUBCLASS;tip.hwnd=window_;
      tip.uId=reinterpret_cast<UINT_PTR>(sharedTransferProgress_);tip.lpszText=const_cast<wchar_t*>(L"点击切换正在传输的任务");
@@ -3471,7 +3517,7 @@ void MainWindow::CreateControls() {
     SendMessageW(commandHint_, WM_SETFONT, reinterpret_cast<WPARAM>(smallFont_), FALSE);
     notebook_.SetDoubleClick(GetPrivateProfileIntW(L"Commands", L"DoubleClickRun", 1, uiSettingsPath_.c_str()) != 0);
     notebook_.SetInterval(GetPrivateProfileIntW(L"Commands", L"IntervalMs", 500, uiSettingsPath_.c_str()));
-    sftpPath_ = CreateChild(L"STATIC", L".", SS_OWNERDRAW | SS_NOTIFY, IdSftpPath);
+    sftpPath_ = CreateChild(L"STATIC", L".", SS_OWNERDRAW | SS_NOTIFY | WS_CLIPCHILDREN, IdSftpPath);
     SendMessageW(sftpPath_, WM_SETFONT, reinterpret_cast<WPARAM>(smallFont_), TRUE);
     SetWindowSubclass(sftpPath_, SftpPathSubclassProc, 3, reinterpret_cast<DWORD_PTR>(this));
     sftpNameHeader_ = CreateChild(L"BUTTON", L"名称", BS_OWNERDRAW, IdSftpNameHeader);
@@ -3780,16 +3826,19 @@ void MainWindow::LayoutControls(int width, int height) {
                std::max(Ui::Scale(160), sideCardBottom - Ui::PanelPadding - rightListTop), TRUE);
     const int transferBottom = sideCardBottom - Ui::PanelPadding;
     const int progressHeight = Ui::Scale(38);
-    const int transferGap = Ui::Scale(8);
-    const int transferInset = Ui::Scale(8);
-    const int sectionHeader = Ui::Scale(24);
-    const int sectionSpace = std::max(2, transferBottom - rightListTop - progressHeight - 2 * transferGap);
-    const int tftpHeight = std::min(Ui::Scale(304), sectionSpace * 55 / 100);
-    transferTftpFrame_ = {rightInnerLeft, rightListTop, rightInnerRight, rightListTop + tftpHeight};
+    const int transferGap = tabGap;
+    const int transferInset = Ui::Scale(12);
+    const int sectionHeader = transferInset + Ui::Scale(18);
+    const int transferTop = headerTop + Ui::Scale(2) + Ui::SegmentHeight + transferGap;
+    const int sectionSpace = std::max(2, transferBottom - transferTop - progressHeight - 2 * transferGap);
+    const int serialHeight = std::min(xferPane_.SharedContentHeight() + sectionHeader + transferInset,
+                                      std::max(1, sectionSpace - Ui::Scale(95)));
+    const int tftpHeight = std::min(Ui::Scale(328), sectionSpace - serialHeight);
+    transferTftpFrame_ = {rightInnerLeft, transferTop, rightInnerRight, transferTop + tftpHeight};
     transferSerialFrame_ = {rightInnerLeft, transferTftpFrame_.bottom + transferGap, rightInnerRight,
-                            transferBottom - progressHeight - transferGap};
+                            transferTftpFrame_.bottom + transferGap + serialHeight};
     const int paneWidth = std::max(1, rightInnerRight - rightInnerLeft - 2 * transferInset);
-    batch.Move(tftpPane_.Handle(), rightInnerLeft + transferInset, rightListTop + sectionHeader,
+    batch.Move(tftpPane_.Handle(), rightInnerLeft + transferInset, transferTop + sectionHeader,
                paneWidth, std::max(1, tftpHeight - sectionHeader - transferInset), TRUE);
     batch.Move(xferPane_.Handle(), rightInnerLeft + transferInset, transferSerialFrame_.top + sectionHeader,
                paneWidth, std::max(1, static_cast<int>(transferSerialFrame_.bottom - transferSerialFrame_.top) - sectionHeader - transferInset), TRUE);
@@ -3887,11 +3936,12 @@ void MainWindow::PaintWindow(HDC dc) {
         (tftpPanelVisible_ || xferPanelVisible_)) {
         const auto drawSection = [&](RECT frame, const wchar_t* title) {
             if (IsRectEmpty(&frame) || !visible(frame)) return;
-            UiBox(dc, frame, colors.panel, colors.border, Ui::Scale(8));
-            frame.left += Ui::Scale(8);
-            frame.right -= Ui::Scale(8);
-            frame.bottom = frame.top + Ui::Scale(24);
-            DrawTextSimple(dc, title, frame, colors.text, smallFont_, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            UiCardBox(dc, frame, UiTheme(darkMode_).window, colors.border, Ui::CardRadius, darkMode_);
+            frame.left += Ui::Scale(12);
+            frame.right -= Ui::Scale(12);
+            frame.top += Ui::Scale(12);
+            frame.bottom = frame.top + Ui::Scale(18);
+            DrawTextSimple(dc, title, frame, colors.text, smallFont_, DT_LEFT | DT_SINGLELINE);
         };
         drawSection(transferTftpFrame_, L"TFTP");
         drawSection(transferSerialFrame_, L"串口传输");
@@ -4626,7 +4676,7 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
             const auto notice = session->lastStatusIsError ? L"新错误" : L"新状态";
             state = sharedSerial ? state + L" · " + notice : std::wstring(notice) + L" · " + state;
         }
-        RECT dot{textLeft, subtitle.top + Ui::Scale(6), textLeft + Ui::Scale(5), subtitle.top + Ui::Scale(11)};
+        RECT dot{textLeft, subtitle.top + Ui::Scale(5), textLeft + Ui::Scale(7), subtitle.top + Ui::Scale(12)};
         const bool powerWarning = power && !connected && (powerPane_.ViewState().value("unconfirmedPowerOff", false) || !powerAlert_.empty());
         const bool unreadError = (session && session->unreadStatus && session->lastStatusIsError) || powerWarning || aiErrorNotice;
         const bool linkConnected = power ? powerPane_.ViewState().value("connected", false) : connected;
@@ -4637,7 +4687,7 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
                                 : (aiRunning || aiUnreadNotice) ? colors.accent
                                 : colors.muted;
         DrawStatusDot(dc, dot, dotColor);
-        subtitle.left += Ui::Scale(12);
+        subtitle.left += Ui::Scale(14);
         DrawTextSimple(dc, state, subtitle, subColor, smallFont_,
                        DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
     } else if (item.CtlID == IdCommandList && item.itemID < macro_.Items().size()) {
@@ -4868,10 +4918,12 @@ void MainWindow::OpenConnectionDialog(int mode) {
         return;
     }
     pendingMode_ = mode;
+    remoteSerialBatch_.clear();
     pendingHostKeyReverify_ = false;
     if (UiDialogBoxOwned(instance_, MAKEINTRESOURCEW(IDD_CONNECTION), window_, ConnectionDialogProc,
                          reinterpret_cast<LPARAM>(this)) == IDOK) {
-        ConnectFromDialog();
+        if (remoteSerialBatch_.empty()) ConnectFromDialog();
+        else ConnectNextRemoteSerial();
     }
     discoveryCancel_ = true;
     discoveryDialog_ = nullptr;
@@ -4883,7 +4935,7 @@ void MainWindow::OpenConnectionDialog(int mode) {
 static bool IsConnectionControlUsed(int mode, int id) {
     switch (id) {
     case IDC_SERIAL_LOCATION_LABEL: case IDC_SERIAL_LOCATION:
-    case IDC_SERIAL_LABEL: case IDC_SERIAL: case IDC_SERIAL_REFRESH:
+    case IDC_SERIAL_LABEL: case IDC_SERIAL: case IDC_REMOTE_SERIAL_IP: case IDC_REMOTE_SERIAL_CONNECT_ALL:
     case IDC_BAUD_LABEL: case IDC_BAUD: case IDC_DATABITS_LABEL: case IDC_DATABITS:
     case IDC_PARITY_LABEL: case IDC_PARITY: case IDC_STOPBITS_LABEL: case IDC_STOPBITS:
     case IDC_FLOW_LABEL: case IDC_FLOW:
@@ -5107,28 +5159,31 @@ INT_PTR CALLBACK MainWindow::ConnectionDialogProc(HWND dialog, UINT message, WPA
             if (!self->initializingConnectionDialog_)
                 self->RefreshConnectionHostIdentity(dialog);
         }
-        if (self->pendingMode_ == 3 && LOWORD(wParam) == IDC_HOST && HIWORD(wParam) == EN_CHANGE) {
+        const int id = LOWORD(wParam), notification = HIWORD(wParam);
+        const bool remoteIpChanged = self->aiRemoteConnect_
+            ? id == IDC_HOST && notification == EN_CHANGE
+            : id == IDC_REMOTE_SERIAL_IP && (notification == CBN_EDITCHANGE || notification == CBN_SELENDOK ||
+                (notification == CBN_SELCHANGE && !SendDlgItemMessageW(dialog, id, CB_GETDROPPEDSTATE, 0, 0)));
+        if (self->pendingMode_ == 3 && remoteIpChanged) {
             if (self->initializingConnectionDialog_) return TRUE;
             ++self->discoveryGeneration_; self->discoveryCancel_ = true;
             self->pendingRemoteInstance_.clear();
             self->discoveredSerialPort_ = 0;
+            self->discoveredRemoteSerialCount_ = 0;
             HWND ports = GetDlgItem(dialog, IDC_SERIAL);
             SendMessageW(ports, CB_RESETCONTENT, 0, 0);
             AddComboItems(ports, {L"输入 IP 后自动查找"}, 0);
             SetDlgItemTextW(dialog, IDC_DIALOG_ERROR, L"");
             EnableWindow(GetDlgItem(dialog, IDOK), FALSE);
+            EnableWindow(GetDlgItem(dialog, IDC_REMOTE_SERIAL_CONNECT_ALL), FALSE);
             SetTimer(dialog, DiscoveryTimerId, 500, nullptr); return TRUE;
         }
-        if (LOWORD(wParam) == IDC_SERIAL_REFRESH && HIWORD(wParam) == BN_CLICKED) {
-            if (self->pendingMode_ == 3)
-                self->DiscoverSharedSerialPorts(dialog);
-            else
-                self->RefreshSerialPorts(dialog);
-            return TRUE;
-        }
-        if (LOWORD(wParam) == IDOK || LOWORD(wParam) == IDC_HOST_REVERIFY) {
+        const bool connectAll = id == IDC_REMOTE_SERIAL_CONNECT_ALL && notification == BN_CLICKED;
+        if (connectAll && (self->pendingMode_ != 3 || self->aiRemoteConnect_ ||
+                          !IsWindowEnabled(GetDlgItem(dialog, id)))) return TRUE;
+        if (id == IDOK || id == IDC_HOST_REVERIFY || connectAll) {
             std::wstring error;
-            if (!self->ReadConnectionDialog(dialog, error)) {
+            if (!self->ReadConnectionDialog(dialog, error, connectAll)) {
                 SetDlgItemTextW(dialog, IDC_DIALOG_ERROR, error.c_str());
                 InvalidateRect(GetDlgItem(dialog, IDC_DIALOG_ERROR), nullptr, TRUE);
                 return TRUE;
@@ -5195,12 +5250,13 @@ void MainWindow::ConfigureConnectionDialog(HWND dialog, bool initialize) {
         {IDC_PARITY_LABEL, serial}, {IDC_PARITY, serial},
         {IDC_STOPBITS_LABEL, serial}, {IDC_STOPBITS, serial},
         {IDC_FLOW_LABEL, serial}, {IDC_FLOW, serial},
-        {IDC_HOST_LABEL, !serial}, {IDC_HOST, !serial},
+        {IDC_HOST_LABEL, !serial}, {IDC_HOST, !serial && !(share && serialLocation)},
         {IDC_PORT_LABEL, !serial && !share}, {IDC_PORT, !serial && !share},
         {IDC_USER_LABEL, ssh}, {IDC_USER, ssh},
         {IDC_PASSWORD_LABEL, ssh}, {IDC_PASSWORD, ssh},
         {IDC_SHARE_LABEL, false}, {IDC_SHARE_PORT, false},
-        {IDC_SERIAL_REFRESH, serial || share},
+        {IDC_REMOTE_SERIAL_IP, share && serialLocation},
+        {IDC_REMOTE_SERIAL_CONNECT_ALL, share && serialLocation},
         {IDC_DIALOG_NOTE, false},
     };
     for (const auto& [id, show] : visibility) {
@@ -5208,6 +5264,13 @@ void MainWindow::ConfigureConnectionDialog(HWND dialog, bool initialize) {
     }
     pendingRemoteInstance_.clear();
     discoveredSerialPort_ = 0;
+    discoveredRemoteSerialCount_ = 0;
+    if (initialize && serialLocation) {
+        const auto history = GetDlgItem(dialog, IDC_REMOTE_SERIAL_IP);
+        for (const auto& ip : remoteSerialHistory_)
+            SendMessageW(history, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(ip.c_str()));
+        SendMessageW(history, CB_LIMITTEXT, 63, 0);
+    }
 
     constexpr int dialogWidth = 238;
     constexpr int margin = 12;
@@ -5215,8 +5278,8 @@ void MainWindow::ConfigureConnectionDialog(HWND dialog, bool initialize) {
     constexpr int rightColumn = 125;
     constexpr int fullWidth = dialogWidth - margin * 2;
     if (serialLocation) {
-        MoveDialogItemDlu(dialog, IDC_SERIAL_LOCATION_LABEL, margin, 10, 58, 10);
-        MoveDialogItemDlu(dialog, IDC_SERIAL_LOCATION, margin, 22, 58, 70);
+        MoveDialogItemDlu(dialog, IDC_SERIAL_LOCATION_LABEL, margin, 10, columnWidth, 10);
+        MoveDialogItemDlu(dialog, IDC_SERIAL_LOCATION, margin, 22, columnWidth, 70);
         if (initialize) AddComboItems(GetDlgItem(dialog, IDC_SERIAL_LOCATION), {L"本地", L"远程"}, share ? 1 : 0);
     }
     const auto moveSerial = [&](int id, int x, int y, int width, int height) {
@@ -5224,9 +5287,8 @@ void MainWindow::ConfigureConnectionDialog(HWND dialog, bool initialize) {
     };
     if (serial) {
         SetDlgItemTextW(dialog, IDC_SERIAL_LABEL, L"串口");
-        moveSerial(IDC_SERIAL_LABEL, 78, 10, 108, 10);
-        moveSerial(IDC_SERIAL, 78, 22, 108, 154);
-        moveSerial(IDC_SERIAL_REFRESH, 194, 22, 32, 14);
+        moveSerial(IDC_SERIAL_LABEL, rightColumn, 10, columnWidth, 10);
+        moveSerial(IDC_SERIAL, rightColumn, 22, columnWidth, 154);
         moveSerial(IDC_BAUD_LABEL, margin, 44, 64, 10);
         moveSerial(IDC_BAUD, margin, 56, columnWidth, 140);
         moveSerial(IDC_DATABITS_LABEL, rightColumn, 44, 64, 10);
@@ -5249,13 +5311,13 @@ void MainWindow::ConfigureConnectionDialog(HWND dialog, bool initialize) {
             MoveDialogItemDlu(dialog, IDC_PASSWORD, rightColumn, 56, columnWidth, 14);
         } else if (share) {
             SetDlgItemTextW(dialog, IDC_HOST_LABEL, L"远端 IP");
-            const int hostLeft = serialLocation ? 78 : margin;
-            moveSerial(IDC_HOST_LABEL, hostLeft, 10, 186 - hostLeft, 10);
-            moveSerial(IDC_HOST, hostLeft, 22, 186 - hostLeft, 14);
+            const int hostLeft = serialLocation ? rightColumn : margin;
+            moveSerial(IDC_HOST_LABEL, hostLeft, 10, columnWidth, 10);
+            moveSerial(IDC_HOST, hostLeft, 22, columnWidth, 14);
+            if (serialLocation) moveSerial(IDC_REMOTE_SERIAL_IP, hostLeft, 22, columnWidth, 120);
             SetDlgItemTextW(dialog, IDC_SERIAL_LABEL, L"远端串口");
             moveSerial(IDC_SERIAL_LABEL, margin, 44, columnWidth, 10);
-            moveSerial(IDC_SERIAL, margin, 56, fullWidth, 154);
-            moveSerial(IDC_SERIAL_REFRESH, 194, 22, 32, 14);
+            moveSerial(IDC_SERIAL, margin, 56, columnWidth, 154);
         }
     }
 
@@ -5300,8 +5362,9 @@ void MainWindow::ConfigureConnectionDialog(HWND dialog, bool initialize) {
     moveSerial(IDC_DIALOG_ERROR, margin, errorY, fullWidth, errorHeight);
     moveSerial(IDCANCEL, dialogWidth - 156, buttonY, 68, 18);
     moveSerial(IDOK, dialogWidth - 80, buttonY, 68, 18);
+    moveSerial(IDC_REMOTE_SERIAL_CONNECT_ALL, margin, buttonY, 68, 18);
+    EnableWindow(GetDlgItem(dialog, IDC_REMOTE_SERIAL_CONNECT_ALL), FALSE);
     ResizeDialogClientDlu(dialog, dialogWidth, dialogHeight);
-    if (serial || share) UiSetButtonGlyph(GetDlgItem(dialog, IDC_SERIAL_REFRESH), UiGlyph::Refresh, L"刷新串口列表");
 
     const wchar_t* titles[] = {L"新建 SSH 连接", L"新建串口连接", L"新建 Telnet 连接", L"连接共享串口"};
     SetWindowTextW(dialog, serialLocation ? titles[1] : titles[pendingMode_]);
@@ -5328,14 +5391,12 @@ void MainWindow::ConfigureConnectionDialog(HWND dialog, bool initialize) {
         SendMessageW(ports, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"正在查找串口…"));
         SendMessageW(ports, CB_SETCURSEL, 0, 0);
         EnableWindow(GetDlgItem(dialog, IDOK), FALSE);
-        EnableWindow(GetDlgItem(dialog, IDC_SERIAL_REFRESH), FALSE);
     } else if (share) {
         HWND ports = GetDlgItem(dialog, IDC_SERIAL);
         SendMessageW(ports, CB_RESETCONTENT, 0, 0);
         SendMessageW(ports, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"输入 IP 后自动查找"));
         SendMessageW(ports, CB_SETCURSEL, 0, 0);
         EnableWindow(GetDlgItem(dialog, IDOK), FALSE);
-        EnableWindow(GetDlgItem(dialog, IDC_SERIAL_REFRESH), TRUE);
         discoveryDialog_ = dialog;
     }
     if (initialize && (serial || share)) {
@@ -5349,12 +5410,12 @@ void MainWindow::ConfigureConnectionDialog(HWND dialog, bool initialize) {
         UiLayoutBatch fields;
         fields.ComboVisibleHeight(GetDlgItem(dialog, IDC_SERIAL), Ui::Scale(28));
         if (serialLocation) fields.ComboVisibleHeight(GetDlgItem(dialog, IDC_SERIAL_LOCATION), Ui::Scale(28));
+        if (share && serialLocation) fields.ComboVisibleHeight(GetDlgItem(dialog, IDC_REMOTE_SERIAL_IP), Ui::Scale(28));
         if (serial) {
             for (int id : {IDC_BAUD, IDC_DATABITS, IDC_PARITY, IDC_STOPBITS, IDC_FLOW})
                 fields.ComboVisibleHeight(GetDlgItem(dialog, id), Ui::Scale(28));
         }
         fields.Commit();
-        MatchDialogControlHeight(dialog, share ? IDC_HOST : IDC_SERIAL, IDC_SERIAL_REFRESH);
     }
     if (ssh) {
         MatchDialogControlHeight(dialog, IDC_SSH_HISTORY, IDC_SSH_HISTORY_DELETE);
@@ -5395,7 +5456,7 @@ void MainWindow::RefreshSerialPorts(HWND dialog) {
         SendMessageW(ports, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(kScanningLabel));
         SendMessageW(ports, CB_SETCURSEL, 0, 0);
     }
-    for (int id : {IDOK, IDC_SERIAL_REFRESH}) {
+    for (int id : {IDOK}) {
         HWND button = GetDlgItem(dialog, id);
         if (button && IsWindowEnabled(button)) EnableWindow(button, FALSE);
     }
@@ -5419,7 +5480,6 @@ void MainWindow::CompleteSerialPortScan(HWND dialog) {
     SetDlgItemTextW(dialog, IDC_DIALOG_ERROR, serialPortScan_->error.c_str());
     SendMessageW(ports, CB_SETCURSEL, 0, 0);
     EnableWindow(GetDlgItem(dialog, IDOK), !((pendingMode_ == 1 || pendingMode_ == 3) && count == 0));
-    EnableWindow(GetDlgItem(dialog, IDC_SERIAL_REFRESH), TRUE);
     InvalidateRect(ports, nullptr, TRUE);
     InvalidateRect(GetDlgItem(dialog, IDC_DIALOG_ERROR), nullptr, TRUE);
 }
@@ -5429,9 +5489,10 @@ void MainWindow::DiscoverSharedSerialPorts(HWND dialog) {
     pendingRemoteInstance_.clear();
     discoveredSerialPort_ = 0;
     EnableWindow(GetDlgItem(dialog, IDOK), FALSE);
+    EnableWindow(GetDlgItem(dialog, IDC_REMOTE_SERIAL_CONNECT_ALL), FALSE);
     if (!discoveryFinished_) { SetTimer(dialog, DiscoveryTimerId, 100, nullptr); return; }
     if (discoveryThread_.joinable()) discoveryThread_.join();
-    const std::wstring host = Trim(ControlText(GetDlgItem(dialog, IDC_HOST)));
+    const std::wstring host = Trim(ControlText(GetDlgItem(dialog, aiRemoteConnect_ ? IDC_HOST : IDC_REMOTE_SERIAL_IP)));
     if (host.empty()) {
         SetDlgItemTextW(dialog, IDC_DIALOG_ERROR, L"");
         return;
@@ -5465,7 +5526,7 @@ void MainWindow::DiscoverSharedSerialPorts(HWND dialog) {
     });
 }
 
-bool MainWindow::ReadConnectionDialog(HWND dialog, std::wstring& error) {
+bool MainWindow::ReadConnectionDialog(HWND dialog, std::wstring& error, bool connectAll) {
     auto text = [dialog](int id) { return Trim(ControlText(GetDlgItem(dialog, id))); };
     if (pendingMode_ == 1) {
         const auto selected = SendMessageW(GetDlgItem(dialog, IDC_SERIAL), CB_GETCURSEL, 0, 0);
@@ -5488,7 +5549,7 @@ bool MainWindow::ReadConnectionDialog(HWND dialog, std::wstring& error) {
         pendingSerial_.flowControl = static_cast<DWORD>(SendDlgItemMessageW(dialog, IDC_FLOW, CB_GETCURSEL, 0, 0));
         return true;
     }
-    pendingHost_ = text(IDC_HOST);
+    pendingHost_ = text(pendingMode_ == 3 && !aiRemoteConnect_ ? IDC_REMOTE_SERIAL_IP : IDC_HOST);
     pendingUsername_ = text(IDC_USER);
     pendingPassword_ = ControlText(GetDlgItem(dialog, IDC_PASSWORD));
     const DWORD port = pendingMode_ == 3 ? discoveredSerialPort_ : ParsePositive(text(IDC_PORT));
@@ -5508,6 +5569,21 @@ bool MainWindow::ReadConnectionDialog(HWND dialog, std::wstring& error) {
             return false;
         }
         pendingRemoteSerial_ = text(IDC_SERIAL);
+        if (connectAll && !aiRemoteConnect_ && discoveredRemoteSerialCount_ > 0) {
+            remoteSerialBatch_.clear();
+            for (size_t i = 0; i < discoveredRemoteSerialCount_; ++i) {
+                const auto size = SendDlgItemMessageW(dialog, IDC_SERIAL, CB_GETLBTEXTLEN, i, 0);
+                if (size <= 0) continue;
+                std::wstring label(static_cast<size_t>(size) + 1, L'\0');
+                SendDlgItemMessageW(dialog, IDC_SERIAL, CB_GETLBTEXT, i, reinterpret_cast<LPARAM>(label.data()));
+                label.resize(static_cast<size_t>(size));
+                remoteSerialBatch_.push_back(std::move(label));
+            }
+            remoteSerialBatchHost_ = pendingHost_;
+            remoteSerialBatchInstance_ = pendingRemoteInstance_;
+            remoteSerialBatchPort_ = static_cast<std::uint16_t>(port);
+            return !remoteSerialBatch_.empty();
+        }
         pendingRemoteLabel_ = pendingRemoteSerial_;
         const auto description = pendingRemoteSerial_.find(L" · ");
         if (description != std::wstring::npos) pendingRemoteSerial_.erase(description);
@@ -5518,6 +5594,29 @@ bool MainWindow::ReadConnectionDialog(HWND dialog, std::wstring& error) {
     }
     pendingPort_ = static_cast<std::uint16_t>(port);
     return true;
+}
+
+void MainWindow::ConnectNextRemoteSerial() {
+    if (closing_ || pendingSession_ || remoteSerialBatch_.empty()) return;
+    pendingMode_ = 3;
+    pendingHost_ = remoteSerialBatchHost_;
+    pendingPort_ = remoteSerialBatchPort_;
+    pendingRemoteInstance_ = remoteSerialBatchInstance_;
+    while (!remoteSerialBatch_.empty()) {
+        pendingRemoteLabel_ = std::move(remoteSerialBatch_.front());
+        remoteSerialBatch_.erase(remoteSerialBatch_.begin());
+        pendingRemoteSerial_ = pendingRemoteLabel_.substr(0, pendingRemoteLabel_.find(L" · "));
+        const auto previous = std::find_if(sessions_.begin(), sessions_.end(), [this](const auto& session) {
+            return session->mode == 3 && session->port == pendingPort_ &&
+                   _wcsicmp(session->host.c_str(), pendingHost_.c_str()) == 0 &&
+                   _wcsicmp(session->remoteCom.c_str(), pendingRemoteSerial_.c_str()) == 0;
+        });
+        if (previous != sessions_.end() && (!(*previous)->disconnected || (*previous)->disconnecting)) continue;
+        pendingReconnectId_ = previous == sessions_.end() ? 0 : (*previous)->id;
+        ConnectFromDialog();
+        if (pendingSession_) return;
+        pendingReconnectId_ = 0;
+    }
 }
 
 void MainWindow::ConnectFromDialog() {
@@ -5687,6 +5786,17 @@ void MainWindow::CompleteConnection(bool success, const std::wstring& error) {
     }
     if (pendingSession_->mode == 1)
         pendingSession_->port = static_cast<std::uint16_t>(apiServer_.Port());
+    if (pendingSession_->mode == 3) {
+        const auto& ip = pendingSession_->host;
+        IN_ADDR ipv4{}; IN6_ADDR ipv6{};
+        if (InetPtonW(AF_INET, ip.c_str(), &ipv4) == 1 || InetPtonW(AF_INET6, ip.c_str(), &ipv6) == 1) {
+            remoteSerialHistory_.erase(std::remove_if(remoteSerialHistory_.begin(), remoteSerialHistory_.end(),
+                [&ip](const auto& item) { return _wcsicmp(ip.c_str(), item.c_str()) == 0; }), remoteSerialHistory_.end());
+            remoteSerialHistory_.insert(remoteSerialHistory_.begin(), ip);
+            if (remoteSerialHistory_.size() > 5) remoteSerialHistory_.resize(5);
+            SaveUiState();
+        }
+    }
     const std::uint64_t id = pendingSession_->id;
     std::wstring credentialWarning;
     if (pendingSession_->mode == 0 && pendingSession_->saveSshHistory && pendingSession_->connection->IsConnected()) {
@@ -5981,6 +6091,7 @@ void MainWindow::DisconnectAll() {
 }
 
 void MainWindow::CancelPendingConnection() {
+    remoteSerialBatch_.clear();
     if (!pendingSession_ || cancelledConnectionPending_) return;
     connectionCancel_ = true;
     cancelledConnectionPending_ = true;
@@ -6004,6 +6115,7 @@ void MainWindow::FinishPendingConnection() {
         connectionResultReady_ = false;
         auto error = std::move(connectionResultError_);
         CompleteConnection(connectionResultSuccess_, error);
+        ConnectNextRemoteSerial();
         return;
     }
     connectionResultReady_ = false;
@@ -6418,6 +6530,43 @@ void MainWindow::ShowAiCardContextMenu(std::uint64_t cardId, POINT screenPoint) 
         }
         CloseAiCard(cardId);
     }
+}
+
+void MainWindow::ShowSessionCardContextMenu(std::uint64_t sessionId, POINT screenPoint) {
+    auto* session = FindSession(sessionId);
+    if (!session) return;
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    constexpr UINT rename = 1, disconnect = 2, reconnect = 3;
+    AppendMenuW(menu, MF_STRING, rename, L"重命名卡片…");
+    AppendMenuW(menu, MF_STRING | (!session->disconnected && !session->disconnecting ? 0 : MF_GRAYED),
+                disconnect, L"断开连接");
+    AppendMenuW(menu, MF_STRING | (session->disconnected && !session->disconnecting && !pendingSession_ &&
+                !pendingReconnectId_ && !connectionCleanup_.Busy() ? 0 : MF_GRAYED), reconnect, L"重新连接");
+    const UINT command = UiPopupMenu::Track(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screenPoint.x, screenPoint.y,
+        window_, UiFieldStyle{&darkMode_, uiFont_, Ui::Dpi});
+    DestroyMenu(menu);
+    session = FindSession(sessionId);
+    if (!session || !command) return;
+    if (command == rename) {
+        std::wstring name;
+        if (PromptSftpValue(L"重命名连接卡片", L"卡片名称", session->name, SftpInputPurpose::CardTitle, name)) {
+            name = Trim(std::move(name));
+            if (auto* target = FindSession(sessionId); target && !name.empty()) {
+                target->name = std::move(name);
+                if (activeSession_ == target) activeConnectionName_ = target->name;
+                RefreshConnectionList();
+            }
+        }
+        return;
+    }
+    if (session->disconnecting || (command == disconnect && session->disconnected) ||
+        (command == reconnect && !session->disconnected)) return;
+    const auto target = std::find_if(sessions_.begin(), sessions_.end(),
+        [sessionId](const auto& entry) { return entry->id == sessionId; });
+    if (target == sessions_.end()) return;
+    SwitchSession(static_cast<size_t>(target - sessions_.begin()));
+    SendMessageW(window_, WM_COMMAND, MAKEWPARAM(command == disconnect ? IdDisconnect : IdReconnect, BN_CLICKED), 0);
 }
 
 void MainWindow::ShutdownAllAiCards() {
@@ -6982,8 +7131,11 @@ void MainWindow::ShowPowerPage() {
 
 void MainWindow::SwitchSession(size_t index, SessionFocus focus) {
     if (index >= sessions_.size()) return;
-    if (activeSession_ != sessions_[index].get())
+    if (activeSession_ != sessions_[index].get()) {
+        if (sftpPath_) KillTimer(sftpPath_, 1);
+        FinishSftpPathEdit(false);
         terminalViewport_.InvalidateRenderFrames();
+    }
     const bool sameVisibleSession = activeSession_ == sessions_[index].get() && !aiVisible_ && !powerVisible_;
     if (focus != SessionFocus::AiPreview && focus != SessionFocus::PowerPreview) {
         boardSmokeVisible_ = false;
@@ -8138,8 +8290,7 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         enable(IdMenuSaveLog, canSaveLog);
         enable(IdMenuOpenLastManualLog, !self->lastManualLogPath_.empty());
         enable(IdMenuCancelLogExport, self->logExportJob_ && !self->logExportJob_->cancel.load());
-        const auto note = self->logExportNotice_.empty() ?
-            std::wstring(L"保存/取消仅影响选项；操作立即执行。") : self->logExportNotice_;
+        const auto& note = self->logExportNotice_;
         HWND help = GetDlgItem(dialog, IdSettingsExportNote);
         if (help && ControlText(help) != note) {
             SetWindowTextW(help, note.c_str());
@@ -8160,10 +8311,14 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
     if (message == WM_INITDIALOG) {
         SetWindowTextW(dialog, L"设置");
         ApplyDarkTitleBar(dialog, self->darkMode_);
-        UiResizeDialog(dialog, Ui::Dpi, 436, 704);
+        UiResizeDialog(dialog, Ui::Dpi, 860, 514);
         int page = -1;
         auto add = [&](const wchar_t* type, const wchar_t* text, int id, int x, int y,
                        int width, int height, DWORD style = 0) {
+            if (page == 0 && y >= 364) {
+                x += 424;
+                y -= 352;
+            }
             if (page >= 0) y += 52;
             HWND control = CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | style,
                 Ui::Scale(x), Ui::Scale(y), Ui::Scale(width), Ui::Scale(height), dialog,
@@ -8184,7 +8339,7 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         add(L"BUTTON", L"快捷键设置", IdSettingsTabKeys, 152, 12, 128, 28, button);
         add(L"BUTTON", L"MCP 服务设置", IdSettingsTabMcp, 288, 12, 132, 28, button);
         page = 0;
-        add(L"STATIC", L"全局 · 本窗口的所有终端", -1, 16, 12, 404, 24);
+        add(L"STATIC", L"全局", -1, 16, 12, 404, 24);
         add(L"BUTTON", L"本地回显", IdSettingsEcho, 16, 36, 196, 28, check);
         add(L"BUTTON", L"毫秒时间戳", IdSettingsTimestamp, 224, 36, 196, 28, check);
         const auto sessionLabel = hasSession ? L"当前会话 · " + self->activeSession_->name :
@@ -8218,7 +8373,7 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         CheckDlgButton(dialog, IdSettingsTimestamp, self->timestampEnabled_ ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(dialog, IdSettingsRawTrace,
             hasSession && self->activeSession_->rawTrace ? BST_CHECKED : BST_UNCHECKED);
-        add(L"STATIC", L"会话操作 · 点击立即执行", -1, 16, 208, 404, 24);
+        add(L"STATIC", L"会话操作", -1, 16, 208, 404, 24);
         add(L"BUTTON", L"保存日志…", IdMenuSaveLog, 16, 240, 196, 32, button);
         add(L"BUTTON", L"打开上次保存位置", IdMenuOpenLastManualLog, 224, 240, 196, 32, button);
         add(L"BUTTON", L"复制", IdMenuCopy, 16, 280, 128, 32, button);
@@ -8226,7 +8381,7 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         add(L"BUTTON", L"全选", IdMenuSelectAll, 296, 280, 124, 32, button);
         add(L"BUTTON", L"发送选中内容到 AI", IdSendSelectionToAi, 16, 320, 196, 32, button);
         add(L"BUTTON", L"清空终端", IdMenuClear, 224, 320, 196, 32, button);
-        add(L"STATIC", L"本程序实例 · 诊断与日志导出", -1, 16, 364, 404, 24);
+        add(L"STATIC", L"诊断与日志导出", -1, 16, 364, 404, 24);
         add(L"BUTTON", L"保存网络连接诊断…", IdMenuNetworkDiagnostics, 16, 392, 196, 32, button);
         add(L"BUTTON", L"取消日志导出", IdMenuCancelLogExport, 224, 392, 196, 32, button);
         HWND help = add(L"STATIC", L"", IdSettingsExportNote, 16, 436, 404, 24, SS_ENDELLIPSIS);
@@ -8277,10 +8432,10 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         add(L"STATIC", L"", IdSettingsMcpStatus, 16, 140, 404, 56);
         add(L"BUTTON", L"启动服务", IdSettingsMcpStart, 16, 204, 120, 32, button);
         page = -1;
-        add(L"BUTTON", L"取消", IDCANCEL, 220, 628, 96, 36, button);
-        add(L"BUTTON", L"保存", IDOK, 324, 628, 96, 36, button);
-        HWND version = add(L"STATIC", L"SerialCtl " SERIALCTL_VERSION, 2561, 16, 670, 136, 24, SS_LEFT);
-        HWND credit = add(L"STATIC", L"Application design by jiojio", 2562, 152, 670, 268, 24, SS_RIGHT);
+        add(L"BUTTON", L"取消", IDCANCEL, 644, 412, 96, 36, button);
+        add(L"BUTTON", L"保存", IDOK, 748, 412, 96, 36, button);
+        HWND version = add(L"STATIC", L"SerialCtl " SERIALCTL_VERSION, 2561, 16, 464, 136, 24, SS_LEFT);
+        HWND credit = add(L"STATIC", L"Application design by jiojio", 2562, 576, 464, 268, 24, SS_RIGHT);
         SetPropW(version, L"SerialCtl.Secondary", reinterpret_cast<HANDLE>(1));
         SetPropW(credit, L"SerialCtl.Secondary", reinterpret_cast<HANDLE>(1));
         SendMessageW(version, WM_SETFONT, reinterpret_cast<WPARAM>(self->smallFont_), FALSE);
@@ -9561,6 +9716,15 @@ void MainWindow::LoadUiState() {
     wchar_t history[65536]{};
     GetPrivateProfileStringW(L"SSH",L"History",L"[]",history,static_cast<DWORD>(std::size(history)),path.c_str());
     try {sshHistory_=NormalizeSshHistory(Json::parse(WideToMultiByte(history,CP_UTF8)));}catch(...){sshHistory_=Json::array();}
+    remoteSerialHistory_.clear();
+    for (int i = 0; i < 5; ++i) {
+        wchar_t ip[64]{};
+        const auto key = L"Recent" + std::to_wstring(i);
+        GetPrivateProfileStringW(L"RemoteSerial", key.c_str(), L"", ip, static_cast<DWORD>(std::size(ip)), path.c_str());
+        IN_ADDR ipv4{}; IN6_ADDR ipv6{};
+        if (InetPtonW(AF_INET, ip, &ipv4) == 1 || InetPtonW(AF_INET6, ip, &ipv6) == 1)
+            remoteSerialHistory_.emplace_back(ip);
+    }
     wchar_t profiles[65536]{};
     GetPrivateProfileSectionW(L"BootPresets",profiles,static_cast<DWORD>(std::size(profiles)),path.c_str());
     for(const wchar_t* row=profiles;*row;row+=wcslen(row)+1) {
@@ -9628,6 +9792,9 @@ void MainWindow::SaveUiState() {
     add(L"Layout",L"LeftPanelWidth96",MulDiv(leftPanelWidth_,96,Ui::Dpi));
     const auto history=sshHistory_.dump();
     snapshot.entries.push_back({L"SSH",L"History",MultiByteToWide(reinterpret_cast<const uint8_t*>(history.data()),history.size(),CP_UTF8)});
+    for (size_t i = 0; i < 5; ++i)
+        snapshot.entries.push_back({L"RemoteSerial", L"Recent" + std::to_wstring(i),
+            i < remoteSerialHistory_.size() ? remoteSerialHistory_[i] : std::wstring{}});
     add(L"Commands", L"DoubleClickRun", notebook_.DoubleClick());
     add(L"Commands", L"IntervalMs", notebook_.Interval());
     add(L"Shortcuts", L"SerialF2Custom", serialF2CustomEnabled_ ? 1 : 0);
@@ -9954,14 +10121,55 @@ void MainWindow::SetSftpSort(SftpSortColumn column) {
 }
 
 void MainWindow::EditSftpPath() {
-    if (!activeSession_ || selectedMode_ != 0 || sftp_.Busy()) return;
-    const auto sessionId = activeSession_->id;
+    if (!activeSession_ || selectedMode_ != 0 || sftp_.Busy() || !IsWindowVisible(sftpPath_)) return;
+    KillTimer(sftpPath_, 1);
+    if (!sftpPathEdit_) {
+        RECT area{};
+        GetClientRect(sftpPath_, &area);
+        sftpPathEdit_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
+            0, 0, area.right, area.bottom, sftpPath_, nullptr, instance_, nullptr);
+        if (!sftpPathEdit_) return;
+        SendMessageW(sftpPathEdit_, WM_SETFONT, reinterpret_cast<WPARAM>(smallFont_), FALSE);
+        SendMessageW(sftpPathEdit_, EM_SETLIMITTEXT, 1024, 0);
+        UiStyleField(sftpPathEdit_, &dialogFieldStyle_);
+        SetWindowSubclass(sftpPathEdit_, [](HWND edit, UINT msg, WPARAM key, LPARAM arg,
+                                           UINT_PTR id, DWORD_PTR data) -> LRESULT {
+            auto* self = reinterpret_cast<MainWindow*>(data);
+            if (msg == WM_NCDESTROY) self->sftpPathEdit_ = nullptr;
+            if (msg == WM_KEYDOWN && (key == VK_RETURN || key == VK_ESCAPE)) {
+                self->FinishSftpPathEdit(key == VK_RETURN);
+                return 0;
+            }
+            if (msg == WM_CHAR && (key == VK_RETURN || key == VK_ESCAPE)) return 0;
+            if (msg == WM_KILLFOCUS) self->FinishSftpPathEdit(false);
+            return DefSubclassProc(edit, msg, key, arg);
+        }, 12, reinterpret_cast<DWORD_PTR>(this));
+    }
+    if (!sftpPathEditSession_) {
+        sftpPathEditSession_ = activeSession_->id;
+        SetWindowTextW(sftpPathEdit_, sftp_.Directory().c_str());
+    }
+    ShowWindow(sftpPathEdit_, SW_SHOW);
+    SetFocus(sftpPathEdit_);
+    SendMessageW(sftpPathEdit_, EM_SETSEL, 0, -1);
+}
+
+void MainWindow::FinishSftpPathEdit(bool apply) {
+    if (!sftpPathEditSession_ || !sftpPathEdit_) return;
     std::wstring path;
-    if (PromptSftpValue(L"打开 SFTP 路径", L"远端目录（可粘贴 pwd 输出）", sftp_.Directory(), SftpInputPurpose::Path, path)) {
-        if (!activeSession_ || activeSession_->id != sessionId) return;
+    if (apply && activeSession_ && activeSession_->id == sftpPathEditSession_ && !sftp_.Busy()) {
+        path = ControlText(sftpPathEdit_);
         if (path == L"~") path = activeSession_->sftpHomeDirectory;
         else if (path.rfind(L"~/", 0) == 0) path = JoinSftpRemotePath(activeSession_->sftpHomeDirectory, path.substr(2));
-        if (path.empty() || path.front() != L'/') { AppendStatus(L"请输入绝对路径或 ~/ 路径", true); return; }
+        if (path.empty() || path.front() != L'/' || path.find_first_of(L"\r\n\x001A") != std::wstring::npos) {
+            AppendStatus(L"请输入绝对路径或 ~/ 路径", true);
+            return;
+        }
+    }
+    sftpPathEditSession_ = 0;
+    ShowWindow(sftpPathEdit_, SW_HIDE);
+    InvalidateRect(sftpPath_, nullptr, FALSE);
+    if (!path.empty()) {
         activeSession_->sftpFollowTerminal = false;
         activeSession_->pendingSftpDirectory.clear();
         RefreshSftp(path);

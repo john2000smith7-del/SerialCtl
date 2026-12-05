@@ -135,7 +135,8 @@ void XferPane::Theme(bool dark, int dpi, HFONT font) {
     if (surface_) DeleteObject(surface_);
     if (field_) DeleteObject(field_);
     const auto c = UiTheme(dark_);
-    surface_ = CreateSolidBrush(c.surface);
+    const COLORREF backdrop = sharedProgress_ ? c.window : c.surface;
+    surface_ = CreateSolidBrush(backdrop);
     field_ = CreateSolidBrush(c.field);
     if (!window_) return;
 
@@ -149,10 +150,16 @@ void XferPane::Theme(bool dark, int dpi, HFONT font) {
         if (_wcsicmp(cls, L"EDIT") == 0 || _wcsicmp(cls, L"COMBOBOX") == 0) {
             UiStyleField(h, &style_);
             SetPropW(h, L"SerialCtl.FieldSurface", reinterpret_cast<HANDLE>(1));
+            UiSetControlBackdrop(h, backdrop);
         }
     }
     Layout();
     RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
+int XferPane::SharedContentHeight() const {
+    const bool showLength = lastRender_.receive && lastRender_.protocol < 2;
+    return D(160) + (showLength ? D(56) : 0) + (Text(Control(Status)).empty() ? 0 : D(22));
 }
 
 void XferPane::Layout() {
@@ -160,19 +167,19 @@ void XferPane::Layout() {
     RECT client{};
     GetClientRect(window_, &client);
     const int width = std::max(1L, client.right);
-    const int footer = D(48);
+    const int footer = D(sharedProgress_ ? 40 : 48);
     bodyHeight_ = std::max(1, static_cast<int>(client.bottom) - footer);
 
     UiLayoutBatch frame(true);
     frame.Move(body_, 0, 0, width, bodyHeight_);
 
-    const int lane = D(16);
+    const int lane = sharedProgress_ ? 0 : D(16);
     const int contentWidth = std::max(D(80), width - lane);
     const int half = std::max(1, (contentWidth - D(12)) / 2);
     const int labelPad = D(4);
     const int fieldHeight = D(28);
-    const int labelGap = D(4);
-    const int rowGap = D(10);
+    const int labelGap = D(sharedProgress_ ? 2 : 4);
+    const int rowGap = D(sharedProgress_ ? 6 : 10);
 
     const auto measureLabel = [&](int id, int w, int minH) {
         return std::max(D(minH), Measure(body_, font_, Text(Control(id)), w) + labelPad);
@@ -182,10 +189,11 @@ void XferPane::Layout() {
                                         measureLabel(ModeLabel, half, 20));
     const int fileLabelHeight = measureLabel(FileLabel, contentWidth, 20);
     const int lengthLabelHeight = measureLabel(LengthLabel, contentWidth, 20);
-    const int countHeight = Text(Control(Count)).empty() ? 0 : measureLabel(Count, contentWidth, 22);
-    const int statusHeight = Text(Control(Status)).empty() ? 0 : measureLabel(Status, contentWidth, 28);
+    const int countHeight = sharedProgress_ || Text(Control(Count)).empty() ? 0 : measureLabel(Count, contentWidth, 22);
+    const int statusHeight = Text(Control(Status)).empty() ? 0 :
+        (sharedProgress_ ? D(22) : measureLabel(Status, contentWidth, 28));
 
-    const int yDirLabel = D(8);
+    const int yDirLabel = D(sharedProgress_ ? 4 : 8);
     const int yDir = yDirLabel + dirLabelHeight + labelGap;
     const int yFileLabel = yDir + fieldHeight + rowGap;
     const int yFile = yFileLabel + fileLabelHeight + labelGap;
@@ -195,9 +203,10 @@ void XferPane::Layout() {
     progressTop_ = (showLength ? yLength : yFile) + fieldHeight + rowGap;
     const int countTop = progressTop_ + (sharedProgress_ ? 0 : D(16));
     const int statusTop = countTop + countHeight;
-    contentHeight_ = statusTop + statusHeight + D(16);
+    contentHeight_ = statusTop + statusHeight + D(sharedProgress_ ? 4 : 16);
 
-    offset_ = std::clamp(offset_, 0, std::max(0, contentHeight_ - bodyHeight_));
+    offset_ = sharedProgress_ ? 0 : std::clamp(offset_, 0, std::max(0, contentHeight_ - bodyHeight_));
+    if (sharedProgress_) contentHeight_ = bodyHeight_;
 
     UiLayoutBatch fields(true);
     const auto move = [&](int id, int x, int y, int w, int h) {
@@ -222,9 +231,10 @@ void XferPane::Layout() {
     move(Status, 0, statusTop, contentWidth, std::max(1, statusHeight));
 
     const int buttonWidth = std::max(1, (width - D(12)) / 2);
-    const int top = std::max(0, static_cast<int>(client.bottom) - D(36));
-    frame.Move(Control(Start), 0, top, buttonWidth, D(36));
-    frame.Move(Control(Cancel), buttonWidth + D(12), top, buttonWidth, D(36));
+    const int buttonHeight = D(sharedProgress_ ? 32 : 36);
+    const int top = std::max(0, static_cast<int>(client.bottom) - buttonHeight);
+    frame.Move(Control(Start), 0, top, buttonWidth, buttonHeight);
+    frame.Move(Control(Cancel), buttonWidth + D(12), top, buttonWidth, buttonHeight);
 
     frame.Commit();
     fields.Commit();
@@ -301,12 +311,15 @@ void XferPane::Refresh() {
         }
     }
 
+    const int previousHeight = sharedProgress_ ? SharedContentHeight() : 0;
     bool layoutNeeded = lastRender_.receive != receive || lastRender_.protocol != protocol;
     lastRender_.receive = receive;
     lastRender_.protocol = protocol;
     layoutNeeded |= Label(Control(FileLabel), fileLabelText);
     layoutNeeded |= Label(Control(Count), countText);
-    layoutNeeded |= Label(Control(Status), statusText);
+    const bool statusChanged = Label(Control(Status), statusText);
+    layoutNeeded |= statusChanged;
+    if (sharedProgress_ && statusChanged) UiSetControlTooltip(Control(Status), statusText.c_str());
 
     displayBytes_ = targetActive ? state.bytes : (relevant ? state.bytes : 0);
     displayTotal_ = targetActive ? state.total : (relevant ? state.total : 0);
@@ -387,6 +400,8 @@ void XferPane::Refresh() {
     }
     if (layoutNeeded) {
         Layout();
+        if (sharedProgress_ && sharedLayoutChanged && previousHeight != SharedContentHeight())
+            sharedLayoutChanged();
     } else if (state.busy || targetActive_ != lastRender_.busy ||
                displayBytes_ != lastRender_.bytes || displayTotal_ != lastRender_.total) {
         RECT client{};
@@ -669,9 +684,10 @@ LRESULT CALLBACK XferPane::Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             const bool flat = GetPropW(item.hwndItem, L"SerialCtl.FlatIconVisual") != nullptr;
             const bool pressed = (item.itemState & ODS_SELECTED) != 0;
             const bool hovered = GetPropW(item.hwndItem, L"SerialCtl.PowerHover") != nullptr;
-            const auto v = flat ? UiFlatIconVisual(c, c.surface, enabled, pressed, hovered)
+            const COLORREF backdrop = self->sharedProgress_ ? c.window : c.surface;
+            const auto v = flat ? UiFlatIconVisual(c, backdrop, enabled, pressed, hovered)
                                 : UiButtonVisual(c, enabled, pressed, hovered, item.CtlID == Start);
-            if (!flat || v.fill != c.surface) {
+            if (!flat || v.fill != backdrop) {
                 UiBox(dc, item.rcItem, v.fill, flat ? v.fill : v.border, UiCapsuleRadius(item.rcItem));
             }
             const COLORREF ink = (item.CtlID == Cancel && enabled && !pressed) ? c.danger : v.ink;

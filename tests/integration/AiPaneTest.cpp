@@ -1754,15 +1754,20 @@ struct AiPaneTestAccess {
                                 IsWindowVisible(GetDlgItem(dlg, 233)) != FALSE &&
                                 IsWindowVisible(GetDlgItem(dlg, 235)) == FALSE,
                             "Switching to Local workspace tab did not toggle browse/read-only controls");
-                    RECT rRemote{}, rLocal{}, rPath{}, rBrowse{};
+                    RECT rRemote{}, rLocal{}, rPath{}, rBrowse{}, rDirectories{};
                     GetWindowRect(GetDlgItem(dlg, 230), &rRemote);
                     GetWindowRect(GetDlgItem(dlg, 231), &rLocal);
                     GetWindowRect(GetDlgItem(dlg, 213), &rPath);
                     GetWindowRect(GetDlgItem(dlg, 232), &rBrowse);
+                    GetWindowRect(GetDlgItem(dlg, 208), &rDirectories);
                     require(rRemote.right < rLocal.left && rPath.right < rBrowse.left &&
+                                rPath.top == rBrowse.top && rPath.bottom < rDirectories.top &&
                                 (rRemote.bottom - rRemote.top) == (rPath.bottom - rPath.top) &&
                                 (rBrowse.bottom - rBrowse.top) == (rPath.bottom - rPath.top),
                             "Local workspace segmented switch / path / browse controls misaligned or overlapping");
+                    wchar_t pathClass[16]{};
+                    GetClassNameW(GetDlgItem(dlg, 213), pathClass, 16);
+                    require(_wcsicmp(pathClass, L"Edit") == 0, "Workspace path must be directly editable");
                     ui_test::SaveUiEvidence(dlg, darkTheme ? L"v210-workspace-local-dark.png" : L"v210-workspace-local-light.png");
 
                     // Switch back to Remote (230) preserves both paths

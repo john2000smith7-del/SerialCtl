@@ -295,6 +295,8 @@ struct AiDeviceTestAccess {
                 GetWindowRect(h, &generalBounds);
                 GetWindowRect(GetDlgItem(h, IDOK), &generalOk);
                 GetWindowRect(GetDlgItem(h, IDCANCEL), &generalCancel);
+                Require(generalBounds.right - generalBounds.left > generalBounds.bottom - generalBounds.top,
+                        "Settings opens as a horizontal dialog");
                 MONITORINFO mon{sizeof(mon)};
                 if (GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mon)) {
                     const int dragX = std::clamp(static_cast<int>(generalBounds.left + 48),
@@ -1624,6 +1626,7 @@ struct AiDeviceTestAccess {
         rightActionsInside();
         Require(!GetDlgItem(parent, 103), "Serial toolbar retained a separate Remote Serial button");
         main.pendingMode_ = 1;
+        main.remoteSerialHistory_ = {L"192.0.2.1", L"192.0.2.2", L"192.0.2.3", L"192.0.2.4", L"192.0.2.5"};
         const auto remote = CreateDialogParamW(main.instance_, MAKEINTRESOURCEW(IDD_CONNECTION), parent,
                                                MainWindow::ConnectionDialogProc, reinterpret_cast<LPARAM>(&main));
         Require(remote != nullptr && SendDlgItemMessageW(remote, IDC_SERIAL_LOCATION, CB_GETCURSEL, 0, 0) == 0,
@@ -1645,11 +1648,21 @@ struct AiDeviceTestAccess {
                 "Serial dialog size, position, and footer buttons must stay fixed when switching Local/Remote");
         Require(main.pendingMode_ == 3 && !GetDlgItem(remote, 9010) &&
                     !(GetWindowLongPtrW(GetDlgItem(remote, IDC_PORT), GWL_STYLE) & WS_VISIBLE) &&
-                    MainWindow::ControlText(GetDlgItem(remote, IDC_HOST)).empty(),
+                    !(GetWindowLongPtrW(GetDlgItem(remote, IDC_HOST), GWL_STYLE) & WS_VISIBLE) &&
+                    MainWindow::ControlText(GetDlgItem(remote, IDC_REMOTE_SERIAL_IP)).empty(),
                 "Remote serial must show a blank IP field without a manual service port");
         RECT dialogBounds{};
         GetClientRect(remote, &dialogBounds);
-        for (int id : {IDC_HOST, IDC_SERIAL_REFRESH, IDC_SERIAL, IDC_DIALOG_ERROR, IDCANCEL, IDOK}) {
+        const auto ipCombo = GetDlgItem(remote, IDC_REMOTE_SERIAL_IP);
+        const auto connectAll = GetDlgItem(remote, IDC_REMOTE_SERIAL_CONNECT_ALL);
+        COMBOBOXINFO ipParts{sizeof(ipParts)};
+        Require((GetWindowLongPtrW(ipCombo, GWL_STYLE) & 3) == CBS_DROPDOWN &&
+                    GetComboBoxInfo(ipCombo, &ipParts) && ipParts.hwndItem &&
+                    SendMessageW(ipCombo, CB_GETCOUNT, 0, 0) == 5,
+                "One editable IP combo contains the five recent addresses");
+        Require((GetWindowLongPtrW(connectAll, GWL_STYLE) & WS_VISIBLE) && !IsWindowEnabled(connectAll),
+                "Remote-only Connect All button waits for discovery");
+        for (int id : {IDC_REMOTE_SERIAL_IP, IDC_REMOTE_SERIAL_CONNECT_ALL, IDC_SERIAL, IDC_DIALOG_ERROR, IDCANCEL, IDOK}) {
             RECT control{};
             GetWindowRect(GetDlgItem(remote, id), &control);
             MapWindowPoints(nullptr, remote, reinterpret_cast<POINT *>(&control), 2);
@@ -1664,28 +1677,23 @@ struct AiDeviceTestAccess {
             if (_wcsicmp(className, L"ComboBox") == 0 && (GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE))
                 ++visibleSelectors;
         }
-        Require(visibleSelectors == 2, "Remote dialog must show the location and discovered serial selectors");
+        Require(visibleSelectors == 3, "Remote dialog shows location, discovered ports and recent IPs");
         const int compactHeight = MulDiv(28, Ui::Dpi, 96);
-        for (int id : {IDC_SERIAL_LOCATION, IDC_SERIAL}) {
+        for (int id : {IDC_SERIAL_LOCATION, IDC_SERIAL, IDC_REMOTE_SERIAL_IP}) {
             RECT field{};
             GetWindowRect(GetDlgItem(remote, id), &field);
             Require(field.bottom - field.top == compactHeight, "Remote dropdown must retain the scaled 28 px field height");
         }
-        RECT hostField{}, remoteRefresh{};
-        auto hostFrame = reinterpret_cast<HWND>(GetPropW(GetDlgItem(remote, IDC_HOST), L"SerialCtl.FieldFrame"));
-        Require(hostFrame != nullptr, "Remote IP field frame missing");
-        GetWindowRect(hostFrame, &hostField);
-        GetWindowRect(GetDlgItem(remote, IDC_SERIAL_REFRESH), &remoteRefresh);
+        RECT hostField{}, remotePort{};
+        GetWindowRect(ipCombo, &hostField);
+        GetWindowRect(GetDlgItem(remote, IDC_SERIAL), &remotePort);
         RECT remoteLocation{};
         GetWindowRect(GetDlgItem(remote, IDC_SERIAL_LOCATION), &remoteLocation);
         Require(remoteLocation.top == hostField.top && remoteLocation.right < hostField.left,
                 "Remote connection mode and IP field share the first row");
-        std::cout << "[REMOTE GEOMETRY] IP=" << hostField.left << ',' << hostField.top << ',' << hostField.right << ','
-                  << hostField.bottom << " refresh=" << remoteRefresh.left << ',' << remoteRefresh.top << ','
-                  << remoteRefresh.right << ',' << remoteRefresh.bottom << '\n';
-        Require(hostField.bottom - hostField.top == compactHeight && remoteRefresh.top == hostField.top &&
-                    remoteRefresh.bottom == hostField.bottom && remoteRefresh.left > hostField.right,
-                "Remote Refresh must align with IP field, never overlap the device dropdown");
+        Require(hostField.bottom - hostField.top == compactHeight && remotePort.left == remoteLocation.left &&
+                    remotePort.right == remoteLocation.right && remotePort.top > hostField.bottom,
+                "Remote fields use a two-column grid with equal dropdown widths");
         ShowWindow(remote, SW_SHOW);
         for (const bool dark : {false, true}) {
             main.darkMode_ = dark;
@@ -1697,7 +1705,14 @@ struct AiDeviceTestAccess {
         {
             test::Wsa sockets;
             test::Fixture gateway(7000, 7015);
-            SetDlgItemTextW(remote, IDC_HOST, L"127.0.0.1");
+            SendMessageW(ipCombo, CB_SETCURSEL, 0, 0);
+            SendMessageW(remote, WM_COMMAND, MAKEWPARAM(IDC_REMOTE_SERIAL_IP, CBN_SELENDOK),
+                         reinterpret_cast<LPARAM>(ipCombo));
+            Require(MainWindow::ControlText(ipCombo) == L"192.0.2.1" && !IsWindowEnabled(connectAll),
+                    "Choosing history fills the editable IP without connecting");
+            SendMessageW(ipParts.hwndItem, EM_SETSEL, 0, -1);
+            SendMessageW(ipParts.hwndItem, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"127.0.0.1"));
+            Require(MainWindow::ControlText(ipCombo) == L"127.0.0.1", "IP can be edited in the history combo");
             auto query = [&] {
                 main.DiscoverSharedSerialPorts(remote);
                 if (main.discoveryThread_.joinable()) main.discoveryThread_.join();
@@ -1706,16 +1721,44 @@ struct AiDeviceTestAccess {
                     main.HandleMessage(notification.message, notification.wParam, notification.lParam);
             };
             query();
-            Require(IsWindowEnabled(GetDlgItem(remote, IDOK)) && !main.pendingRemoteInstance_.empty() &&
-                        SendDlgItemMessageW(remote, IDC_SERIAL, CB_GETCOUNT, 0, 0) == 2,
+            Require(IsWindowEnabled(GetDlgItem(remote, IDOK)) && IsWindowEnabled(connectAll) &&
+                        !main.pendingRemoteInstance_.empty() && SendDlgItemMessageW(remote, IDC_SERIAL, CB_GETCOUNT, 0, 0) == 2,
                     "Native remote dialog failed to discover the controlled SerialCtl COM3/COM5 service");
             std::wstring error;
             Require(main.ReadConnectionDialog(remote, error) && main.pendingRemoteSerial_ == L"COM3" &&
                         main.pendingPort_ == gateway.server.Port(),
                     "Native remote dialog did not pin the discovered SerialCtl port");
+            Require(main.ReadConnectionDialog(remote, error, true) && main.remoteSerialBatch_.size() == 2 &&
+                        main.remoteSerialBatch_[0].find(L"COM3") == 0 && main.remoteSerialBatch_[1].find(L"COM5") == 0,
+                    "Open All selects only the discovered ports in order");
+            const auto pumpUntil = [&](auto ready, const char* message) {
+                const auto deadline = GetTickCount64() + 5000;
+                while (!ready() && GetTickCount64() < deadline) {
+                    MSG msg{};
+                    while (PeekMessageW(&msg, parent, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+                    Sleep(5);
+                }
+                Require(ready(), message);
+            };
+            main.ConnectNextRemoteSerial();
+            pumpUntil([&] { return !main.pendingSession_ && main.remoteSerialBatch_.empty(); },
+                      "Remote serial batch did not finish");
+            Require(main.sessions_.size() == 2 && main.sessions_[0]->remoteCom == L"COM3" &&
+                        main.sessions_[1]->remoteCom == L"COM5" &&
+                        main.sessions_[0]->connection->IsConnected() && main.sessions_[1]->connection->IsConnected(),
+                    "Open All connects both loopback fixture ports");
+            Require(main.remoteSerialHistory_.size() == 5 && main.remoteSerialHistory_.front() == L"127.0.0.1" &&
+                        main.remoteSerialHistory_.back() == L"192.0.2.4",
+                    "Two successes on the same IP retain one recent entry and evict the oldest IP");
+            main.DisconnectAll();
+            pumpUntil([&] { return !main.connectionCleanup_.Busy() &&
+                std::all_of(main.sessions_.begin(), main.sessions_.end(), [](const auto& session) { return session->disconnected; }); },
+                "Remote serial batch cleanup did not finish");
+            main.DisconnectAll();
+            Require(main.sessions_.empty(), "Remote serial batch fixture left a connection card");
             gateway.server.Stop();
             query();
-            Require(!IsWindowEnabled(GetDlgItem(remote, IDOK)) && main.pendingRemoteInstance_.empty() &&
+            Require(!IsWindowEnabled(GetDlgItem(remote, IDOK)) && !IsWindowEnabled(connectAll) && main.pendingRemoteInstance_.empty() &&
                         MainWindow::ControlText(GetDlgItem(remote, IDC_SERIAL)) == L"未发现可连接的串口" &&
                         !main.ReadConnectionDialog(remote, error),
                     "Missing SerialCtl service fabricated a connectable UDP fallback");
@@ -1738,16 +1781,16 @@ struct AiDeviceTestAccess {
                 SendDlgItemMessageW(local, IDC_FLOW, CB_GETCURSEL, 0, 0) == 0,
                 "Local serial form lost its 115200/8N1/no-flow defaults");
         for (const auto dialog : {local}) {
-            RECT bounds{}, refresh{}, selector{}, location{};
+            RECT bounds{}, selector{}, location{};
             GetClientRect(dialog, &bounds);
-            GetWindowRect(GetDlgItem(dialog, IDC_SERIAL_REFRESH), &refresh);
+            for (const int remoteId : {IDC_REMOTE_SERIAL_IP, IDC_REMOTE_SERIAL_CONNECT_ALL})
+                Require(!(GetWindowLongPtrW(GetDlgItem(dialog, remoteId), GWL_STYLE) & WS_VISIBLE),
+                        "Local serial mode hides both remote-only controls");
             GetWindowRect(GetDlgItem(dialog, IDC_SERIAL), &selector);
-            Require(refresh.top == selector.top && refresh.bottom == selector.bottom,
-                    "Serial Refresh must match final dropdown height");
             GetWindowRect(GetDlgItem(dialog, IDC_SERIAL_LOCATION), &location);
-            Require(selector.top == location.top && location.right < selector.left && selector.right < refresh.left &&
-                        selector.right - selector.left > location.right - location.left,
-                    "Local mode selector, port selector and Refresh share one compact row");
+            Require(selector.top == location.top && location.right < selector.left &&
+                        std::abs((selector.right - selector.left) - (location.right - location.left)) <= 1,
+                    "Local mode and serial selectors share one row with equal field widths");
             for (const int id : {IDC_SERIAL_LOCATION, IDC_SERIAL, IDC_BAUD, IDC_DATABITS, IDC_PARITY, IDC_STOPBITS, IDC_FLOW}) {
                 RECT field{};
                 GetWindowRect(GetDlgItem(dialog, id), &field);
@@ -2120,17 +2163,37 @@ struct AiDeviceTestAccess {
             SendMessageW(main.notebook_.Editor(),WM_KEYDOWN,VK_RETURN,0);
             SendMessageW(main.notebook_.Editor(),WM_CHAR,L'\n',0);SetKeyboardState(originalKeys);
             Require(transports[4]->writes==beforeWrites+1&&main.notebook_.Text()==beforeShortcut,"Ctrl+Enter sends the whole caret line without inserting a newline");
-            main.notebook_.SetText(L"    echo hit-test    ");
+            main.notebook_.SetText(L"    echo hit-test    \r\n    \r\n# comment\r\necho last-row");
             main.notebook_.SetDoubleClick(true);
             const auto hitWrites=transports[4]->writes;
-            POINTL first{},end{};
-            SendMessageW(main.notebook_.Editor(),EM_POSFROMCHAR,reinterpret_cast<WPARAM>(&first),4);
-            SendMessageW(main.notebook_.Editor(),EM_POSFROMCHAR,reinterpret_cast<WPARAM>(&end),17);
-            for(const POINT point: {POINT{1,first.y+1},POINT{end.x+30,first.y+1},POINT{first.x+3,first.y+100}})
-                SendMessageW(main.notebook_.Editor(),WM_LBUTTONDBLCLK,MK_LBUTTON,MAKELPARAM(point.x,point.y));
-            Require(transports[4]->writes==hitWrites,"Indent, trailing blank and below-text double clicks never send");
-            SendMessageW(main.notebook_.Editor(),WM_LBUTTONDBLCLK,MK_LBUTTON,MAKELPARAM(first.x+2,first.y+1));
-            Require(transports[4]->writes==hitWrites+1,"Double click on actual text submits exactly one full line");
+            const HWND editor = main.notebook_.Editor();
+            const auto position = [&](int row, int offset = 0) {
+                POINTL point{};
+                const auto start = SendMessageW(editor, EM_LINEINDEX, row, 0);
+                SendMessageW(editor, EM_POSFROMCHAR, reinterpret_cast<WPARAM>(&point), start + offset);
+                return point;
+            };
+            const auto click = [&](int x, int y) {
+                SendMessageW(editor, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(x, y));
+            };
+            const auto first = position(0, 4);
+            const auto last = position(3);
+            RECT editorClient{};
+            GetClientRect(editor, &editorClient);
+            const int right = editorClient.right - 10;
+            click(1, first.y + 1);
+            click(right, position(1).y + 1);
+            click(right, position(2).y + 1);
+            click(right, last.y + 60);
+            main.notebook_.SetDoubleClick(false);
+            click(right, first.y + 1);
+            main.notebook_.SetDoubleClick(true);
+            Require(transports[4]->writes == hitWrites,
+                    "Indent, blank rows, comments, below-text and disabled double clicks never send");
+            click(right, first.y + 1);
+            Require(transports[4]->writes == hitWrites + 1, "Right-side double click sends the clicked command once");
+            click(right, last.y + 1);
+            Require(transports[4]->writes == hitWrites + 2, "Right-side double click also sends the final unterminated command");
             main.notebook_.SetText(L"# 调试\r\necho first\r\necho second\r\n");
             const auto restoredRows=CommandLines(main.notebook_.Text());
             main.notebook_.Selection(static_cast<LONG>(restoredRows[1].start+4),static_cast<LONG>(restoredRows[2].start+4));
@@ -2756,7 +2819,24 @@ struct AiDeviceTestAccess {
                     IsWindowVisible(main.sharedTransferProgress_) &&
                     main.transferTftpFrame_.bottom < main.transferSerialFrame_.top,
                 "Combined transfer page stacks TFTP and serial controls over a shared progress bar");
-        ui_test::SaveUiEvidence(main.window_, L"combined-transfer.png");
+        RECT transferTab{}, sharedProgress{};
+        GetWindowRect(main.xferTabButton_, &transferTab);
+        GetWindowRect(main.sharedTransferProgress_, &sharedProgress);
+        MapWindowPoints(nullptr, main.window_, reinterpret_cast<POINT*>(&transferTab), 2);
+        MapWindowPoints(nullptr, main.window_, reinterpret_cast<POINT*>(&sharedProgress), 2);
+        Require(main.transferTftpFrame_.top - transferTab.bottom ==
+                    main.transferSerialFrame_.top - main.transferTftpFrame_.bottom &&
+                    main.transferSerialFrame_.bottom <= sharedProgress.top &&
+                    main.transferSerialFrame_.bottom - main.transferSerialFrame_.top <= Ui::Scale(272),
+                "Transfer cards use equal gaps and the serial card does not stretch to the shared progress bar");
+        const bool transferTheme = main.darkMode_;
+        for (const bool dark : {false, true}) {
+            main.darkMode_ = dark;
+            main.ApplyTheme();
+            ui_test::SaveUiEvidence(main.window_, dark ? L"combined-transfer-dark.png" : L"combined-transfer-light.png");
+        }
+        main.darkMode_ = transferTheme;
+        main.ApplyTheme();
         Require(main.AiDeviceRequest("mcp:ui.panel", {{"name", "invalid"}}).contains("error") &&
                     main.tftpPanelVisible_, "Invalid MCP panel names leave the current panel selected");
         {

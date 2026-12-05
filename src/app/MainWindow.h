@@ -207,7 +207,7 @@ private:
     void RefreshSerialPorts(HWND dialog);
     void CompleteSerialPortScan(HWND dialog);
     void DiscoverSharedSerialPorts(HWND dialog);
-    bool ReadConnectionDialog(HWND dialog, std::wstring& error);
+    bool ReadConnectionDialog(HWND dialog, std::wstring& error, bool connectAll = false);
     void ConnectFromDialog();
     void CompleteConnection(bool success, const std::wstring& error);
     void Disconnect();
@@ -358,6 +358,8 @@ private:
     bool RefreshPendingSftpDirectory();
     static SftpController::Endpoint SftpEndpoint(const SessionState&);
     void EditSftpPath();
+    void FinishSftpPathEdit(bool apply);
+    void ShowSessionCardContextMenu(std::uint64_t sessionId, POINT screenPoint);
     void QueryTerminalDirectory(bool installHook);
     void SftpColumnWidths(int width, int& name, int& size, int& modified) const;
     static LRESULT CALLBACK SftpHeaderSubclassProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
@@ -596,6 +598,9 @@ private:
     bool addCommandCompact_ = false;
     HWND deleteCommandButton_ = nullptr;
     HWND sftpPath_ = nullptr;
+    HWND sftpPathEdit_ = nullptr;
+    std::uint64_t sftpPathEditSession_ = 0;
+    POINT sftpPathClick_{};
     HWND sftpNameHeader_ = nullptr;
     HWND sftpSizeHeader_ = nullptr;
     HWND sftpModifiedHeader_ = nullptr;
@@ -735,6 +740,12 @@ private:
     std::wstring loadedSshCredentialTarget_;
     std::wstring pendingEmployeeNumber_;
     Json sshHistory_ = Json::array();
+    std::vector<std::wstring> remoteSerialHistory_, remoteSerialBatch_;
+    std::wstring remoteSerialBatchHost_;
+    std::string remoteSerialBatchInstance_;
+    std::uint16_t remoteSerialBatchPort_ = 0;
+    size_t discoveredRemoteSerialCount_ = 0;
+    void ConnectNextRemoteSerial();
     bool initializingConnectionDialog_ = false;
     SerialSettings pendingSerial_;
     std::wstring pendingHost_;

@@ -16,6 +16,8 @@ class XferPane {
     void Theme(bool,int,HFONT);
     void Refresh();
     void UseSharedProgress() { sharedProgress_ = true; }
+    int SharedContentHeight() const;
+    std::function<void()> sharedLayoutChanged;
     std::function<void()> stateChanged;
   private:
     static LRESULT CALLBACK Proc(HWND,UINT,WPARAM,LPARAM);
