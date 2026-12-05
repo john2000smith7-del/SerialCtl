@@ -5814,7 +5814,7 @@ INT_PTR CALLBACK AiPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         self->dialog_ = h;
         self->dialogEnter_ = false;
         SetWindowTextW(h, L"连接 AI 服务");
-        UiResizeDialog(h, self->dpi_, 436, 540);
+        UiResizeDialog(h, self->dpi_, 436, 426);
         auto add = [&](const wchar_t *type, const wchar_t *label, int id, int x, int y, int width, int height,
                        DWORD style = 0) {
             auto c = CreateWindowExW(
@@ -5902,10 +5902,9 @@ INT_PTR CALLBACK AiPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             combos.Commit();
         }
 
-        // 共享底部检测与操作区 (固定弹窗尺寸 436 x 540)
-        add(L"STATIC", L"", Note, 16, 392, 404, 56);
-        add(L"BUTTON", L"取消", IDCANCEL, 216, 476, 96, 36, BS_OWNERDRAW | WS_TABSTOP);
-        add(L"BUTTON", self->client_.Ready() ? L"进入对话" : L"连接", IDOK, 324, 476, 96, 36,
+        add(L"STATIC", L"", Note, 16, 308, 404, 56);
+        add(L"BUTTON", L"取消", IDCANCEL, 216, 374, 96, 36, BS_OWNERDRAW | WS_TABSTOP);
+        add(L"BUTTON", self->client_.Ready() ? L"进入对话" : L"连接", IDOK, 324, 374, 96, 36,
             BS_OWNERDRAW | WS_TABSTOP);
         self->RefreshConnectDialogLayout(h);
         Center(h, GetWindow(h, GW_OWNER));

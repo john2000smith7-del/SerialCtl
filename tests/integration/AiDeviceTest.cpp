@@ -882,6 +882,24 @@ struct AiDeviceTestAccess {
                 "Real receive dispatcher and parser deliver live board output to the workstation");
         Require(IsWindowVisible(main.terminal_) && main.ActiveTerminalViewState() == main.sessions_.front().get(),
                 "Workstation displays the selected live session through the shared terminal");
+        auto& boardPane = main.boardSmokePane_;
+        const auto content = boardPane.ContentBounds();
+        RECT terminalBounds{};
+        GetWindowRect(main.terminal_, &terminalBounds);
+        MapWindowPoints(HWND_DESKTOP, boardPane.Handle(), reinterpret_cast<POINT*>(&terminalBounds), 2);
+        Require(EqualRect(&content, &terminalBounds) && content.left == boardPane.toolsFrame_.left &&
+                    content.right == boardPane.toolsFrame_.right,
+                "Terminal and toolbar frames share the exact same horizontal bounds");
+        const auto originalDivider = boardPane.Divider();
+        const auto grip = boardPane.splitter_;
+        SendMessageW(grip, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(4, 40));
+        SendMessageW(grip, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(44, 40));
+        Require(boardPane.Divider() == originalDivider && boardPane.pendingDivider_ > originalDivider,
+                "Dragging updates preview without moving real controls");
+        SendMessageW(grip, WM_LBUTTONUP, 0, MAKELPARAM(44, 40));
+        Require(boardPane.Divider() > originalDivider && main.boardDragDivider_ < 0 && GetCapture() != grip,
+                "Release commits the divider and clears the preview");
+        SendMessageW(grip, WM_KEYDOWN, VK_HOME, 0);
         ui_test::SaveUiEvidence(main.window_, L"board-workstation-controlled-light.png");
         ui_test::SaveUiEvidence(main.terminal_, L"board-workstation-terminal-control.png");
         main.darkMode_ = true;

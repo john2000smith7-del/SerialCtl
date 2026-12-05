@@ -16,9 +16,11 @@ public:
     void Choices(size_t field, const std::vector<Choice>& options, std::uint64_t selected);
     std::function<void(size_t, std::uint64_t)> selectionChanged;
     bool TerminalSelected() const { return tab_ == 0; }
-    int TerminalTop() const;
-    int TerminalBottomInset() const { return D(20); }
-    HWND EvidenceHandle() const;
+    RECT ContentBounds() const { return terminalFrame_; }
+    int Divider() const { return divider_; }
+    int DividerGap() const { return D(12); }
+    std::function<void()> beginDividerPreview, endDividerPreview;
+    std::function<void(int)> updateDividerPreview;
     void Notice(const std::wstring&);
     void Refresh();
 
@@ -40,6 +42,7 @@ private:
     void SaveLog();
     static std::wstring FormatLog(const BoardSmokeTest::View&);
     void MoveDivider(int pixels);
+    int ConstrainDivider(int pixels) const;
     int D(int value) const { return MulDiv(value, dpi_, 96); }
 
     HWND window_ = nullptr, repo_ = nullptr, ref_ = nullptr, ai_ = nullptr, serial_ = nullptr, power_ = nullptr;
@@ -51,6 +54,8 @@ private:
     HWND cancel_ = nullptr, save_ = nullptr, splitter_ = nullptr;
     RECT configFrame_{}, flowFrame_{}, toolsFrame_{}, terminalFrame_{};
     int splitPermille_ = 500;
+    int pendingDivider_ = 0, dividerGrabX_ = 0;
+    bool draggingDivider_ = false;
     HBRUSH configBrush_ = nullptr, outputBrush_ = nullptr, editBrush_ = nullptr, dividerBrush_ = nullptr;
     BoardSmokeTest* test_ = nullptr;
     Start start_;

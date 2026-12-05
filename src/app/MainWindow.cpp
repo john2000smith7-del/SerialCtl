@@ -3337,6 +3337,25 @@ void MainWindow::CreateControls() {
             SyncTerminalVisibility();
         }))
         boardSmokePane_.Theme(darkMode_, Ui::Dpi, uiFont_, terminalFont_);
+    boardSmokePane_.beginDividerPreview = [this] {
+        if (!boardSmokeVisible_) return;
+        GetWindowRect(boardSmokePane_.Handle(), &boardDragPane_);
+        MapWindowPoints(HWND_DESKTOP, window_, reinterpret_cast<POINT*>(&boardDragPane_), 2);
+        boardDragStartDivider_ = boardSmokePane_.Divider();
+        BeginFrozenSplitterDrag(false);
+        if (!dragSnapshotDc_ || !dragSnapshotBmp_ || !dragFrozenOverlay_) return;
+        boardDragDivider_ = boardDragStartDivider_;
+        SetWindowRgn(dragFrozenOverlay_, nullptr, FALSE);
+        SetWindowPos(dragFrozenOverlay_, HWND_TOP, 0, dragSnapshotTop_, dragSnapshotWidth_, dragSnapshotHeight_,
+                     SWP_SHOWWINDOW | SWP_NOACTIVATE);
+        InvalidateRect(dragFrozenOverlay_, nullptr, FALSE);
+    };
+    boardSmokePane_.updateDividerPreview = [this](int divider) {
+        if (boardDragDivider_ < 0 || boardDragDivider_ == divider) return;
+        boardDragDivider_ = divider;
+        InvalidateRect(dragFrozenOverlay_, nullptr, FALSE);
+    };
+    boardSmokePane_.endDividerPreview = [this] { EndFrozenSplitterDrag(); };
     boardSmokePane_.selectionChanged = [this](size_t field, std::uint64_t id) {
         if (!boardSmokeVisible_ || boardSmokeTest_.Running()) return;
         switch (field) {
@@ -3788,14 +3807,9 @@ void MainWindow::LayoutControls(int width, int height) {
     QueueSidebarVisibility(batch, sftpContentWidth);
     batch.Commit();
     if (boardSmokeVisible_) {
-        RECT header{}, pane{};
-        GetWindowRect(boardSmokePane_.EvidenceHandle(), &header);
-        GetWindowRect(boardSmokePane_.Handle(), &pane);
-        MapWindowPoints(HWND_DESKTOP, boardSmokePane_.Handle(), reinterpret_cast<POINT*>(&header), 2);
-        MapWindowPoints(HWND_DESKTOP, boardSmokePane_.Handle(), reinterpret_cast<POINT*>(&pane), 2);
-        SetWindowPos(terminal_, HWND_TOP, header.left, boardSmokePane_.TerminalTop(),
-                     header.right - header.left,
-                     std::max(1L, pane.bottom - pane.top - boardSmokePane_.TerminalTop() - boardSmokePane_.TerminalBottomInset()),
+        const auto content = boardSmokePane_.ContentBounds();
+        SetWindowPos(terminal_, HWND_TOP, content.left, content.top,
+                     std::max(1L, content.right - content.left), std::max(1L, content.bottom - content.top),
                      SWP_NOACTIVATE);
         ShowWindow(terminal_, boardSmokePane_.TerminalSelected() ? SW_SHOW : SW_HIDE);
     }
@@ -3957,6 +3971,7 @@ void MainWindow::BeginFrozenSplitterDrag(bool showOverlay) {
 }
 
 void MainWindow::EndFrozenSplitterDrag() {
+    boardDragDivider_ = -1;
     if (dragFrozenOverlay_ && IsWindow(dragFrozenOverlay_))
         ShowWindow(dragFrozenOverlay_, SW_HIDE);
     if (dragSnapshotOldBmp_ && dragSnapshotDc_) SelectObject(dragSnapshotDc_, dragSnapshotOldBmp_);
@@ -4002,6 +4017,19 @@ void MainWindow::PaintFrozenDragOverlay(HDC dc) {
     const int bottom = overlay.bottom - Ui::Gap;
     const RECT leftCard{Ui::Gap, 0, cur.leftWidth, bottom};
     drawCardSnapshot(leftCard, Ui::Gap, dragOrigLeftWidth_, colors.panel, false);
+
+    if (boardDragDivider_ >= 0) {
+        const auto& pane = boardDragPane_;
+        const int divider = pane.left + boardDragDivider_;
+        const int original = pane.left + boardDragStartDivider_;
+        const int gap = boardSmokePane_.DividerGap();
+        const int top = pane.top - dragSnapshotTop_;
+        const int paneBottom = pane.bottom - dragSnapshotTop_;
+        const auto fill = UiAiTheme(darkMode_).surface;
+        drawCardSnapshot({pane.left, top, divider, paneBottom}, pane.left, original, fill, false);
+        drawCardSnapshot({divider + gap, top, pane.right, paneBottom}, original + gap, pane.right, fill, true);
+        return;
+    }
 
     const RECT centerCard{cur.centerLeft, 0, cur.centerRight, cur.contentBottom - dragSnapshotTop_};
     drawCardSnapshot(centerCard, dragOrigCenterLeft_, dragOrigCenterRight_,

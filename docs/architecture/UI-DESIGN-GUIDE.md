@@ -2,7 +2,7 @@
 
 ## V2.0.28 Dialog stability, power closure, Xfer and AI gateway
 
-- Keep Settings (`436 × 704`), serial/shared-serial connection dialogs, power connection dialog (`436 × 376`), and AI connection dialog (`436 × 540`) at fixed sizes per dialog across tab or mode switches; do not resize or re-center on mode changes, while keeping `UiDialogViewport::Fit` scrolling on small work areas. Ensure multi-line `STATIC` notices and error labels reserve sufficient line height (≥ 24 px single-line, ≥ 48 px two-line) without clipping.
+- Keep Settings (`436 × 704`), serial/shared-serial connection dialogs, power connection dialog (`436 × 376`), and AI connection dialog (`436 × 426`) at fixed sizes per dialog across tab or mode switches; do not resize or re-center on mode changes, while keeping `UiDialogViewport::Fit` scrolling on small work areas. Ensure multi-line `STATIC` notices and error labels reserve sufficient line height (≥ 24 px single-line, ≥ 48 px two-line) without clipping.
 - Settings Keyboard Shortcuts rows display `[Label] [Read-only shortcut box] [修改/取消] [清除]`; clicking the read-only shortcut box never triggers recording or clearing.
 - Power Management uses in-card read-only voltage/current fields unlocked via `设置` (blocked while outputs are active), locked and confirmed on `保存` (`paramsConfirmed = true`), reset via `清空`, and controlled by explicit `上电` (primary, requires confirmed parameters) and `下电` (danger, always available) actions; remote power replicates all local controls 1:1.
 - SSH/SFTP connections auto-accept and persist host keys without showing a modal fingerprint dialog, surfacing clear credential/connection failure messages for retry.

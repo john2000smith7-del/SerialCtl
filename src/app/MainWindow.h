@@ -651,6 +651,9 @@ private:
     HGDIOBJ dragSnapshotOldBmp_ = nullptr;
     int dragSnapshotWidth_ = 0, dragSnapshotHeight_ = 0, dragSnapshotTop_ = 0;
     int dragOrigLeftWidth_ = 0, dragOrigCenterLeft_ = 0, dragOrigCenterRight_ = 0, dragOrigRightLeft_ = 0;
+    int boardDragDivider_ = -1;
+    RECT boardDragPane_{};
+    int boardDragStartDivider_ = 0;
     void BeginFrozenSplitterDrag(bool showOverlay = true);
     void EndFrozenSplitterDrag();
     void PaintFrozenDragOverlay(HDC dc);

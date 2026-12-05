@@ -177,12 +177,6 @@ void BoardSmokePane::Notice(const std::wstring &text) {
     Refresh();
 }
 
-int BoardSmokePane::TerminalTop() const {
-    return terminalFrame_.top + D(8);
-}
-HWND BoardSmokePane::EvidenceHandle() const {
-    return evidenceHint_;
-}
 
 void BoardSmokePane::SelectTab(int tab) {
     tab_ = tab;
@@ -339,9 +333,7 @@ void BoardSmokePane::Layout() {
         return;
     const int gap = D(12), line = D(20), field = D(32), inset = D(12);
     const int available = (std::max)(1, static_cast<int>(r.right) - gap);
-    const int leftMin = (std::min)(D(320), available / 2);
-    const int rightMin = (std::min)(D(284), available / 2);
-    divider_ = std::clamp(MulDiv(available, splitPermille_, 1000), leftMin, available - rightMin);
+    divider_ = ConstrainDivider(MulDiv(available, splitPermille_, 1000));
     const int left = 2 * inset, input = (std::max)(1, divider_ - 2 * left);
     const int rightFrame = divider_ + gap + inset, right = rightFrame + D(8);
     const int output = (std::max)(1, static_cast<int>(r.right) - right - D(20));
@@ -390,12 +382,13 @@ void BoardSmokePane::Layout() {
     place(evidenceHint_, right, D(54), output, line);
     for (size_t i = 0; i < caseSummary_.size(); ++i)
         place(caseSummary_[i], right + static_cast<int>(i) * D(74), D(54), D(68), D(20));
-    const int bodyHeight = (std::max)(1, static_cast<int>(r.bottom) - TerminalTop() - TerminalBottomInset());
+    const int bodyTop = terminalFrame_.top;
+    const int bodyHeight = (std::max)(1L, terminalFrame_.bottom - terminalFrame_.top);
     const int listHeight = view_.results.empty() ? bodyHeight :
         (std::min)(bodyHeight * 3 / 5, static_cast<int>(view_.results.size()) * D(40) + D(8));
-    place(log_, right, TerminalTop(), output, bodyHeight);
-    place(caseList_, right + D(4), TerminalTop() + D(4), output - D(8), listHeight - D(4));
-    place(report_, right + D(4), TerminalTop() + listHeight + D(8), output - D(8), bodyHeight - listHeight - D(12));
+    place(log_, rightFrame, bodyTop, terminalFrame_.right - rightFrame, bodyHeight);
+    place(caseList_, right, bodyTop + D(8), output, listHeight - D(16));
+    place(report_, right, bodyTop + listHeight + D(8), output, bodyHeight - listHeight - D(16));
     InvalidateRect(window_, nullptr, FALSE);
 }
 
@@ -412,11 +405,7 @@ void BoardSmokePane::Draw(HDC dc) {
     for (const auto& frame : {configFrame_, flowFrame_, toolsFrame_})
         if (frame.bottom > frame.top && frame.right > frame.left)
             UiCardBox(paint.Dc(), frame, colors.surface, UiPanelBorder(dark_), D(8), dark_);
-    if (tab_ == 1) {
-        RECT cases{terminalFrame_.left + D(8), TerminalTop(),
-                   terminalFrame_.right - D(8), r.bottom - TerminalBottomInset()};
-        UiBox(paint.Dc(), cases, colors.field, colors.border, D(8));
-    }
+    if (tab_ == 1) UiBox(paint.Dc(), terminalFrame_, colors.field, colors.border, D(8));
     const auto previous = SelectObject(paint.Dc(), font_);
     SetBkMode(paint.Dc(), TRANSPARENT);
     SetTextColor(paint.Dc(), colors.text);
@@ -531,6 +520,15 @@ void BoardSmokePane::DrawButton(const DRAWITEMSTRUCT &item) {
     UiButtonKeyboardFocus(dc, item.rcItem, item.itemState, dpi_, UiFocusInk(dark_, primary));
 }
 
+int BoardSmokePane::ConstrainDivider(int pixels) const {
+    RECT bounds{};
+    GetClientRect(window_, &bounds);
+    const int available = (std::max)(1, static_cast<int>(bounds.right) - DividerGap());
+    const int leftMin = (std::min)(D(320), available / 2);
+    const int rightMin = (std::min)(D(284), available / 2);
+    return std::clamp(pixels, leftMin, available - rightMin);
+}
+
 void BoardSmokePane::MoveDivider(int pixels) {
     RECT bounds{};
     GetClientRect(window_, &bounds);
@@ -546,14 +544,36 @@ LRESULT CALLBACK BoardSmokePane::StageProc(HWND hwnd, UINT message, WPARAM w, LP
     auto *self = reinterpret_cast<BoardSmokePane *>(data);
     if (hwnd == self->splitter_) {
         if (message == WM_SETCURSOR) { SetCursor(LoadCursorW(nullptr, IDC_SIZEWE)); return TRUE; }
-        if (message == WM_LBUTTONDOWN) { SetFocus(hwnd); SetCapture(hwnd); return 0; }
-        if (message == WM_MOUSEMOVE && GetCapture() == hwnd) {
-            POINT point{GET_X_LPARAM(l), 0};
-            MapWindowPoints(hwnd, self->window_, &point, 1);
-            self->MoveDivider(point.x - self->D(6));
+        if (message == WM_LBUTTONDOWN) {
+            SetFocus(hwnd);
+            SetCapture(hwnd);
+            self->draggingDivider_ = GetCapture() == hwnd;
+            if (self->draggingDivider_) {
+                self->dividerGrabX_ = GET_X_LPARAM(l);
+                self->pendingDivider_ = self->divider_;
+                if (self->beginDividerPreview) self->beginDividerPreview();
+            }
             return 0;
         }
-        if (message == WM_LBUTTONUP && GetCapture() == hwnd) { ReleaseCapture(); return 0; }
+        if ((message == WM_MOUSEMOVE || message == WM_LBUTTONUP) && self->draggingDivider_ && GetCapture() == hwnd) {
+            POINT point{GET_X_LPARAM(l), 0};
+            MapWindowPoints(hwnd, self->window_, &point, 1);
+            self->pendingDivider_ = self->ConstrainDivider(point.x - self->dividerGrabX_);
+            if (message == WM_MOUSEMOVE) {
+                if (self->updateDividerPreview) self->updateDividerPreview(self->pendingDivider_);
+            } else {
+                self->draggingDivider_ = false;
+                ReleaseCapture();
+                self->MoveDivider(self->pendingDivider_);
+                if (self->endDividerPreview) self->endDividerPreview();
+            }
+            return 0;
+        }
+        if (message == WM_CAPTURECHANGED && self->draggingDivider_) {
+            self->draggingDivider_ = false;
+            if (self->endDividerPreview) self->endDividerPreview();
+            return 0;
+        }
         if (message == WM_LBUTTONDBLCLK || (message == WM_KEYDOWN && w == VK_HOME)) {
             RECT bounds{};
             GetClientRect(self->window_, &bounds);
@@ -666,10 +686,7 @@ LRESULT CALLBACK BoardSmokePane::Proc(HWND hwnd, UINT message, WPARAM w, LPARAM 
             }
         }
         else if (item.CtlID == Splitter) {
-            RECT grip{self->D(5), (item.rcItem.bottom - self->D(40)) / 2,
-                      self->D(7), (item.rcItem.bottom + self->D(40)) / 2};
             FillRect(item.hDC, &item.rcItem, self->dividerBrush_);
-            UiBox(item.hDC, grip, UiPanelBorder(self->dark_), UiPanelBorder(self->dark_), self->D(1));
         }
         else if (item.CtlType == ODT_COMBOBOX)
             UiDrawComboItem(item, self->fields_);
