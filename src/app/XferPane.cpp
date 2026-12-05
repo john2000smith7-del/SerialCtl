@@ -93,7 +93,6 @@ bool XferPane::Create(HWND parent, xfer::TransferController& controller, std::fu
         return h;
     };
 
-    add(Source, L"STATIC", L"未选择串口", SS_EDITCONTROL | SS_NOPREFIX);
     add(DirectionLabel, L"STATIC", L"方向", SS_EDITCONTROL | SS_NOPREFIX);
     add(ModeLabel, L"STATIC", L"协议", SS_EDITCONTROL | SS_NOPREFIX);
     for (int id : {Direction, Mode}) {
@@ -114,11 +113,9 @@ bool XferPane::Create(HWND parent, xfer::TransferController& controller, std::fu
     UiSetFlatIconButton(browseBtn);
     UiSetButtonGlyph(browseBtn, UiGlyph::Folder, L"选择文件");
 
-    add(LengthLabel, L"STATIC", L"接收长度（字节，0 表示未知）", SS_EDITCONTROL | SS_NOPREFIX);
+    add(LengthLabel, L"STATIC", L"接收长度", SS_EDITCONTROL | SS_NOPREFIX);
     add(Length, L"EDIT", L"0", ES_AUTOHSCROLL | ES_NUMBER | WS_TABSTOP);
-    add(Help, L"STATIC", L"", SS_EDITCONTROL | SS_NOPREFIX);
     add(Count, L"STATIC", L"", SS_EDITCONTROL | SS_NOPREFIX);
-    add(EngineStatus, L"STATIC", L"", SS_EDITCONTROL | SS_NOPREFIX);
     add(Status, L"STATIC", L"", SS_EDITCONTROL | SS_NOPREFIX);
 
     add(Start, L"BUTTON", L"开始发送", BS_OWNERDRAW | WS_TABSTOP);
@@ -181,28 +178,23 @@ void XferPane::Layout() {
         return std::max(D(minH), Measure(body_, font_, Text(Control(id)), w) + labelPad);
     };
 
-    const int sourceHeight = measureLabel(Source, contentWidth, 22);
     const int dirLabelHeight = std::max(measureLabel(DirectionLabel, half, 20),
                                         measureLabel(ModeLabel, half, 20));
     const int fileLabelHeight = measureLabel(FileLabel, contentWidth, 20);
     const int lengthLabelHeight = measureLabel(LengthLabel, contentWidth, 20);
-    const int helpHeight = measureLabel(Help, contentWidth, 28);
-    const int countHeight = measureLabel(Count, contentWidth, 22);
-    const int engineHeight = measureLabel(EngineStatus, contentWidth, 22);
-    const int statusHeight = measureLabel(Status, contentWidth, 28);
+    const int countHeight = Text(Control(Count)).empty() ? 0 : measureLabel(Count, contentWidth, 22);
+    const int statusHeight = Text(Control(Status)).empty() ? 0 : measureLabel(Status, contentWidth, 28);
 
-    const int ySource = D(8);
-    const int yDirLabel = ySource + sourceHeight + D(8);
+    const int yDirLabel = D(8);
     const int yDir = yDirLabel + dirLabelHeight + labelGap;
     const int yFileLabel = yDir + fieldHeight + rowGap;
     const int yFile = yFileLabel + fileLabelHeight + labelGap;
     const int yLengthLabel = yFile + fieldHeight + rowGap;
     const int yLength = yLengthLabel + lengthLabelHeight + labelGap;
-    const int yHelp = yLength + fieldHeight + rowGap;
-    progressTop_ = yHelp + helpHeight + D(12);
+    const bool showLength = lastRender_.receive && lastRender_.protocol < 2;
+    progressTop_ = (showLength ? yLength : yFile) + fieldHeight + rowGap;
     const int countTop = progressTop_ + D(6) + D(10);
-    const int engineTop = countTop + countHeight + D(6);
-    const int statusTop = engineTop + engineHeight + D(6);
+    const int statusTop = countTop + countHeight;
     contentHeight_ = statusTop + statusHeight + D(16);
 
     offset_ = std::clamp(offset_, 0, std::max(0, contentHeight_ - bodyHeight_));
@@ -211,7 +203,6 @@ void XferPane::Layout() {
     const auto move = [&](int id, int x, int y, int w, int h) {
         fields.Move(Control(id), x, y - offset_, std::max(1, w), h);
     };
-    move(Source, 0, ySource, contentWidth, sourceHeight);
     move(DirectionLabel, 0, yDirLabel, half, dirLabelHeight);
     move(ModeLabel, half + D(12), yDirLabel, half, dirLabelHeight);
     move(Direction, 0, yDir, half, D(180));
@@ -223,10 +214,12 @@ void XferPane::Layout() {
     move(Browse, contentWidth - D(28), yFile, D(28), fieldHeight);
     move(LengthLabel, 0, yLengthLabel, contentWidth, lengthLabelHeight);
     move(Length, 0, yLength, contentWidth, fieldHeight);
-    move(Help, 0, yHelp, contentWidth, helpHeight);
-    move(Count, 0, countTop, contentWidth, countHeight);
-    move(EngineStatus, 0, engineTop, contentWidth, engineHeight);
-    move(Status, 0, statusTop, contentWidth, statusHeight);
+    fields.Show(Control(LengthLabel), showLength ? SW_SHOW : SW_HIDE);
+    fields.Show(Control(Length), showLength ? SW_SHOW : SW_HIDE);
+    fields.Show(Control(Count), countHeight ? SW_SHOW : SW_HIDE);
+    fields.Show(Control(Status), statusHeight ? SW_SHOW : SW_HIDE);
+    move(Count, 0, countTop, contentWidth, std::max(1, countHeight));
+    move(Status, 0, statusTop, contentWidth, std::max(1, statusHeight));
 
     const int buttonWidth = std::max(1, (width - D(12)) / 2);
     const int top = std::max(0, static_cast<int>(client.bottom) - D(36));
@@ -266,18 +259,7 @@ void XferPane::Refresh() {
     targetActive_ = targetActive;
     const bool showPartial = !state.partial.empty() && relevant;
 
-    const std::wstring sourceText = state.busy
-        ? (L"任务：" + state.source)
-        : (target.name.empty() ? L"未选择串口" : (L"目标：" + target.name));
-    const std::wstring fileLabelText = receive ? L"接收保存到（新文件）" : L"发送文件";
-    const wchar_t* hints[] = {
-        L"原始模式没有协议校验。接收长度为0时需手动完成；发送完成只说明写出，不证明设备已保存。",
-        L"XMODEM 支持CRC/校验和。接收长度为0时保留块补齐字节；Linux常用rx/sx，按设备实际命令操作。",
-        L"YMODEM 传递文件长度并校验数据；Linux常用rb/sb，U-Boot常用loady。每次接收单个文件。",
-        L"ZMODEM 支持CRC16/CRC32与重传；Linux常用rz/sz。每次接收单个文件，文件小于4GiB。"
-    };
-    auto help = std::wstring(hints[std::clamp(protocol, 0, 3)]);
-    if (receive) help += L" 接收使用新文件名，不覆盖原文件；本版接收上限4GiB。";
+    const std::wstring fileLabelText = receive ? L"接收保存到" : L"发送文件";
 
     const auto note = state.busy && !relevant
         ? L"其他连接正在传输，切回任务来源可查看或停止。"
@@ -285,11 +267,7 @@ void XferPane::Refresh() {
                ? localNotice_
                : (targetActive || (!state.note.empty() && relevant)
                       ? state.note
-                      : (target.unavailable.empty()
-                             ? (receive && protocol == 0
-                                    ? L"请先开始接收，再触发设备发送原始字节；原始模式不会补收开始前的数据。"
-                                    : L"请先在设备端进入匹配的收发模式，再开始传输。")
-                             : target.unavailable)));
+                      : L""));
     const std::wstring statusText = note + (showPartial ? L"\r\n部分文件：" + state.partial : L"");
 
     const auto filePath = Text(Control(File));
@@ -320,36 +298,14 @@ void XferPane::Refresh() {
             countText = L"传输已停止（" + std::to_wstring(state.bytes) + L" 字节）" + nameSuffix;
         } else if (state.bytes > 0) {
             countText = L"已传 " + std::to_wstring(state.bytes) + L" 字节" + nameSuffix;
-        } else {
-            countText = L"等待开始" + nameSuffix;
         }
-    } else {
-        countText = L"等待开始" + nameSuffix;
     }
 
-    const std::wstring engineLabel = !state.engineLabel.empty() ? state.engineLabel : controller_->EngineLabel();
-    std::wstring engineState;
-    if (targetActive) {
-        engineState = state.stopping ? L"正在终止子进程" : (state.finishing ? L"正在保存收尾" : L"子进程运行中");
-    } else if (state.busy) {
-        engineState = L"其他连接占用中";
-    } else if (relevant && state.success) {
-        engineState = L"已完成（已回收）";
-    } else if (relevant && state.cancelled) {
-        engineState = L"已终止（已回收）";
-    } else if (relevant && !state.note.empty() && !state.success) {
-        engineState = L"异常结束（已回收）";
-    } else {
-        engineState = L"待命";
-    }
-    const std::wstring engineText = L"引擎：" + engineLabel + L" · " + engineState;
-
-    bool layoutNeeded = false;
-    layoutNeeded |= Label(Control(Source), sourceText);
+    bool layoutNeeded = lastRender_.receive != receive || lastRender_.protocol != protocol;
+    lastRender_.receive = receive;
+    lastRender_.protocol = protocol;
     layoutNeeded |= Label(Control(FileLabel), fileLabelText);
-    layoutNeeded |= Label(Control(Help), help);
     layoutNeeded |= Label(Control(Count), countText);
-    layoutNeeded |= Label(Control(EngineStatus), engineText);
     layoutNeeded |= Label(Control(Status), statusText);
 
     displayBytes_ = targetActive ? state.bytes : (relevant ? state.bytes : 0);
@@ -420,17 +376,9 @@ void XferPane::Refresh() {
         UiSetControlTooltip(Control(File), filePath.c_str());
         lastRender_.filePath = filePath;
     }
-    if (sourceText != lastRender_.sourceText) {
-        UiSetControlTooltip(Control(Source), sourceText.c_str());
-        lastRender_.sourceText = sourceText;
-    }
     if (countText != lastRender_.countText) {
         UiSetControlTooltip(Control(Count), countText.c_str());
         lastRender_.countText = countText;
-    }
-    if (engineText != lastRender_.engineText) {
-        UiSetControlTooltip(Control(EngineStatus), engineText.c_str());
-        lastRender_.engineText = engineText;
     }
 
     if (state.busy != wasBusy_) {

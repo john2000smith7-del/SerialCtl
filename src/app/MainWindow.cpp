@@ -104,6 +104,7 @@ constexpr UINT_PTR SessionCleanupTimerId = 4014;
 constexpr UINT_PTR TerminalPaintTimerId = 4015;
 constexpr UINT_PTR PowerTestIdleTimerId = 4016;
 constexpr UINT_PTR TerminalSearchRefreshTimerId = 4017;
+constexpr UINT_PTR SftpProgressTimerId = 4018;
 constexpr ULONGLONG PowerTestIdleTimeoutMs = 30ULL * 60ULL * 1000ULL;
 constexpr int IdCommandDragGhost = 9020;
 constexpr std::uint32_t DefaultCommandIntervalMs = 500;
@@ -2553,6 +2554,11 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         PollLogExport();
         return 0;
     case WM_TIMER:
+        if (wParam == SftpProgressTimerId) {
+            if (sftpTransferList_ && IsWindowVisible(sftpTransferList_))
+                InvalidateRect(sftpTransferList_, nullptr, FALSE);
+            return 0;
+        }
         if (uiSettingsWriter_.TakeFailure()) AppendStatus(L"连接保持可用，但本地设置或历史保存失败，请检查配置目录权限。",true);
         if(wParam==SettingsWriteTimerId) return 0;
         if(wParam==SessionCleanupTimerId) { PollSessionCleanup(); return 0; }
@@ -4730,27 +4736,14 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
             status = L"已取消";
             break;
         }
-        RECT subtitle{row.left + Ui::Space, row.top + 23, row.right - Ui::Space, row.bottom - 5};
+        RECT subtitle{row.left + Ui::Space, row.top + Ui::Scale(20), row.right - Ui::Space, row.bottom - Ui::Scale(12)};
         DrawTextSimple(dc, status, subtitle, statusColor, smallFont_,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-        if (transfer.state == SftpTransferState::Running) {
-            RECT track{row.left + Ui::Space, row.bottom - 4, row.right - Ui::Space, row.bottom};
-            HBRUSH trackBrush = CreateSolidBrush(colors.border);
-            FillRect(dc, &track, trackBrush);
-            DeleteObject(trackBrush);
-            RECT fill = track;
-            const int trackWidth = std::max(1,
-                static_cast<int>(track.right - track.left));
-            if (transfer.percent >= 0) {
-                fill.right = fill.left + trackWidth * std::max(0, std::min(100, transfer.percent)) / 100;
-            } else {
-                fill.right = fill.left + trackWidth / 3;
-            }
-            HBRUSH fillBrush = CreateSolidBrush(colors.accent);
-            FillRect(dc, &fill, fillBrush);
-            DeleteObject(fillBrush);
-        }
+        const int percent = transfer.state == SftpTransferState::Completed ? 100 : transfer.percent;
+        UiDrawProgressBar(dc, row.left + Ui::Space, row.bottom - Ui::Scale(10), row.right - Ui::Space, Ui::Dpi,
+                          static_cast<uint64_t>(std::clamp(percent, 0, 100)), percent >= 0 ? 100 : 0,
+                          transfer.state == SftpTransferState::Running, colors.border, statusColor);
     }
 }
 
@@ -10450,6 +10443,8 @@ void MainWindow::RefreshSftpTransferList() {
     if (running == 0 && queued == 0 && !sftp_.Transfers().empty())
         title += L" · " + std::to_wstring(sftp_.Transfers().size()) + L" 条记录";
     SetWindowTextW(sftpTransferToggleButton_, title.c_str());
+    if (running) SetTimer(window_, SftpProgressTimerId, 120, nullptr);
+    else KillTimer(window_, SftpProgressTimerId);
     EnableWindow(sftpClearTransfersButton_, finished > 0);
     InvalidateRect(sftpTransferToggleButton_, nullptr, FALSE);
     InvalidateRect(sftpClearTransfersButton_, nullptr, FALSE);

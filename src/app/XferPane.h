@@ -44,7 +44,7 @@ class XferPane {
         std::uint64_t targetId=0,session=0,bytes=0,total=0;
         bool busy=false,stopping=false,finishing=false,rawFinish=false,receive=false;
         int protocol=0;
-        std::wstring sourceText,fileLabelText,helpText,statusText,countText,engineText,filePath;
+        std::wstring countText,filePath;
         UiGlyph startGlyph=UiGlyph::Run;
         std::wstring startTip;
         UiGlyph cancelGlyph=UiGlyph::Stop;

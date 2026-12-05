@@ -174,6 +174,7 @@ bool TftpPane::Create(HWND parent, std::shared_ptr<TftpServer> server, HFONT fon
     add(BindIpLabel, L"STATIC", L"监听网卡 / 服务 IP:", SS_LEFT | SS_NOPREFIX);
     add(BindIp, L"COMBOBOX", L"", CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP);
     add(ToggleService, L"BUTTON", L"启动服务", BS_OWNERDRAW | WS_TABSTOP);
+    add(TransferProgressLabel, L"STATIC", L"传输进度", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS);
 
     add(LocalPathLabel, L"STATIC", L"本地 TFTP 目录:", SS_LEFT | SS_NOPREFIX);
     HWND localEdit = add(LocalPath, L"EDIT", L"", ES_LEFT | ES_AUTOHSCROLL | WS_TABSTOP);
@@ -211,7 +212,7 @@ void TftpPane::Theme(bool dark, int dpi, HFONT font) {
 
     if (!window_) return;
 
-    for (int id = BindIpLabel; id <= DirFilesList; ++id) {
+    for (int id = BindIpLabel; id <= TransferProgressLabel; ++id) {
         HWND h = Control(id);
         if (!h) continue;
         SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(font_), FALSE);
@@ -257,6 +258,9 @@ void TftpPane::Layout() {
     place(BindIpLabel, hLabel);
     place(BindIp, hField, -1, D(150));
     place(ToggleService, D(32), contentWidth);
+    place(TransferProgressLabel, hLabel);
+    progressTop_ = y - offset_;
+    y += D(6) + gap;
     y += gap / 2;
 
     place(LocalPathLabel, hLabel);
@@ -273,8 +277,10 @@ void TftpPane::Layout() {
     positions.push_back({DirFilesList, 0, y, contentWidth, listHeight, 0});
     y += listHeight + bottomPad;
 
+    const int progressY = progressTop_ + offset_;
     contentHeight_ = y;
     offset_ = std::clamp(offset_, 0, std::max(0, contentHeight_ - bodyHeight_));
+    progressTop_ = progressY - offset_;
 
     dirListFrame_ = {};
     UiLayoutBatch layout(true);
@@ -426,6 +432,22 @@ void TftpPane::Refresh() {
     }
 
     const bool listening = server_->IsListening();
+    transfers_ = listening ? server_->ListTransfers() : std::vector<TftpTransferStatus>{};
+    std::wstring progress = L"传输进度";
+    if (transfers_.size() == 1) {
+        const auto& transfer = transfers_.front();
+        progress = std::to_wstring(transfer.sentBytes);
+        if (transfer.totalBytes) progress += L" / " + std::to_wstring(transfer.totalBytes);
+        progress += L" 字节";
+    } else if (!transfers_.empty()) {
+        progress = std::to_wstring(transfers_.size()) + L" 个传输进行中";
+    }
+    SetTextIfChanged(Control(TransferProgressLabel), progress);
+    RECT track{0, progressTop_, 0, progressTop_ + D(8)};
+    RECT body{};
+    GetClientRect(body_, &body);
+    track.right = body.right;
+    InvalidateRect(body_, &track, FALSE);
     const auto listeningIp = listening ? Utf8ToWide(server_->BindIp()) : std::wstring{};
 
     SetTextIfChanged(Control(ToggleService), listening ? L"停止服务" : L"启动服务");
@@ -610,6 +632,10 @@ void TftpPane::Paint(HDC target) {
     FillRect(dc, &rc, surface_);
 
     const auto c = UiTheme(dark_);
+    const auto bytes = transfers_.size() == 1 ? transfers_.front().sentBytes : 0;
+    const auto total = transfers_.size() == 1 ? transfers_.front().totalBytes : 0;
+    UiDrawProgressBar(dc, 0, progressTop_, std::max(D(16), static_cast<int>(rc.right) - D(16)), dpi_,
+                      bytes, total, !transfers_.empty(), c.border, c.accent);
     if (dirListFrame_.right > dirListFrame_.left && dirListFrame_.bottom > dirListFrame_.top) {
         UiBox(dc, dirListFrame_, c.field, c.border, D(8));
     }

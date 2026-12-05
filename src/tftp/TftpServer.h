@@ -91,7 +91,7 @@ private:
     void StopLocked();
     bool EnsureStagingDirLocked(std::wstring& error);
     bool SyncPublishedFilesLocked(std::wstring& error);
-    bool WriteIniLocked(const std::wstring& baseDir, const std::string& bindIp, uint16_t port, std::wstring& error);
+    bool WriteIniLocked(const std::wstring& baseDir, const std::string& bindIp, uint16_t port, bool gauges, std::wstring& error);
 
     mutable std::mutex lifecycleMutex_;
     mutable std::mutex mutex_;

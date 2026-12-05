@@ -23,7 +23,8 @@ public:
         RefreshDirBtn,
 
         DirFilesLabel,
-        DirFilesList
+        DirFilesList,
+        TransferProgressLabel
     };
 
     ~TftpPane();
@@ -79,6 +80,8 @@ private:
     std::wstring dirListNotice_;
     std::wstring cachedDirListSignature_;
     RECT dirListFrame_{};
+    int progressTop_ = 0;
+    std::vector<TftpTransferStatus> transfers_;
     bool dirListDragging_ = false;
     int dirListDragOffset_ = 0;
     std::wstring cachedToggleTip_;

@@ -1,6 +1,7 @@
 #include "TftpFileSource.h"
 #include "TftpServer.h"
 #include <cstring>
+#include <functional>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -104,7 +105,8 @@ public:
 
     bool DownloadFile(uint16_t serverPort, const std::string& filename,
                       size_t blksize, std::vector<uint8_t>& outData,
-                      bool useOptions = false, uint64_t* outTsize = nullptr) {
+                      bool useOptions = false, uint64_t* outTsize = nullptr,
+                      const std::function<void(size_t)>& beforeAck = {}) {
         outData.clear();
         std::vector<std::pair<std::string, std::string>> opts;
         if (useOptions) {
@@ -157,6 +159,7 @@ public:
                 if (payloadLen > 0) {
                     outData.insert(outData.end(), pkt.begin() + 4, pkt.end());
                 }
+                if (beforeAck) beforeAck(outData.size());
                 SendAck(serverTid, block);
                 expectedBlock++;
 
@@ -322,9 +325,20 @@ void TestLocalDirectoryServing(uint16_t testPort) {
     Require(downloaded == imageData, "Downloaded Image must match source bytes");
 
     // 2. Option negotiation (blksize=1400, tsize)
+    Sleep(2500); // The Tftpd32 desktop initializes independently of its UDP listener.
     uint64_t tsize = 0;
-    Require(client.DownloadFile(testPort, "large.bin", 1400, downloaded, true, &tsize),
+    bool sawProgress = false;
+    Require(client.DownloadFile(testPort, "large.bin", 1400, downloaded, true, &tsize, [&](size_t bytesReceived) {
+        if (sawProgress || bytesReceived == largeData.size()) return;
+        // Keep the transfer active across several engine statistics updates.
+        Sleep(550);
+        for (const auto& transfer : server.ListTransfers()) {
+            if (transfer.totalBytes == largeData.size() && transfer.sentBytes > 0 &&
+                transfer.sentBytes < transfer.totalBytes) sawProgress = true;
+        }
+    }),
             "Option-negotiated download must succeed");
+    Require(sawProgress, "Observe real file size and byte progress from the bundled TFTP engine");
     Require(tsize == largeData.size() && downloaded == largeData, "Negotiated tsize and payload must match");
 
     // 3. 0-byte and exact block multiple
