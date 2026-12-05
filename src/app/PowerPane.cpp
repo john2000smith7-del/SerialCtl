@@ -16,7 +16,33 @@
 #include <windowsx.h>
 namespace serialctl {
 namespace {
-constexpr int Connect = 10, Disconnect = 11, Start = 40, Stop = 41, Save = 42, SetParams = 81;
+constexpr int Connect = 10, Disconnect = 11, EditVBase = 30, EditCBase = 34, Start = 40, Stop = 41, Save = 42,
+              SetParams = 81, ClearParams = 82, SaveParams = 83, PowerOn = 84, PowerOff = 85;
+LRESULT CALLBACK PowerValuePlaceholder(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
+    if (message == WM_NCDESTROY) RemoveWindowSubclass(hwnd, PowerValuePlaceholder, id);
+    if (message == WM_PAINT || message == WM_PRINTCLIENT) {
+        wchar_t value[3]{};
+        GetWindowTextW(hwnd, value, 3);
+        if (value[0] == L'—' && value[1] == 0 && (GetWindowLongPtrW(hwnd, GWL_STYLE) & ES_READONLY)) {
+            PAINTSTRUCT paint{};
+            HDC dc = message == WM_PAINT ? BeginPaint(hwnd, &paint) : reinterpret_cast<HDC>(w);
+            RECT area{};
+            GetClientRect(hwnd, &area);
+            const auto colors = UiTheme(*reinterpret_cast<const bool*>(data));
+            const auto background = CreateSolidBrush(colors.field);
+            FillRect(dc, &area, background);
+            DeleteObject(background);
+            const int mid = (area.top + area.bottom) / 2;
+            RECT line{area.left + 2, mid - 1, (std::min)(area.right, area.left + 14), mid + 1};
+            const auto ink = CreateSolidBrush(colors.muted);
+            FillRect(dc, &line, ink);
+            DeleteObject(ink);
+            if (message == WM_PAINT) EndPaint(hwnd, &paint);
+            return 0;
+        }
+    }
+    return DefSubclassProc(hwnd, message, w, l);
+}
 std::wstring Wide(const std::string &s) {
     return MultiByteToWide(reinterpret_cast<const std::uint8_t *>(s.data()), s.size(), CP_UTF8);
 }
@@ -69,7 +95,7 @@ struct ConnectionDialog {
     HFONT font;
     bool dark;
     PowerService *service;
-    HWND kind, resource, port, baud, bits, parity, stop, error, driver, host;
+    HWND kind, resource, port, baud, bits, parity, stop, error, host;
     Json usb;
     std::vector<SerialPortInfo> ports; // Indexed exactly as the visible RS232 entries.
     std::wstring preferredPort;        // Preserve the raw COM selection across a refresh.
@@ -175,7 +201,7 @@ void PowerPane::Theme(bool dark) {
     surfaceBrush_ = CreateSolidBrush(c.surface);
     panelBrush_ = CreateSolidBrush(UiAiTheme(dark).surface);
     for (const auto &entry : controls_) {
-        const bool card = GetParent(entry.second) == body_ && (tab_ != 0 || (entry.first >= 20 && entry.first <= 22));
+        const bool card = GetParent(entry.second) == body_ && (tab_ != 0 || (entry.first >= 20 && entry.first <= 39));
         const COLORREF backdrop = card ? c.surface : UiAiTheme(dark).surface;
         SetPropW(entry.second, L"SerialCtl.Backdrop", reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(backdrop) + 1));
     }
@@ -199,13 +225,14 @@ Json PowerPane::Selection() {
     }
     return selected;
 }
-void PowerPane::Submit(Json command) {
+std::string PowerPane::Submit(Json command) {
     command["source"] = "local";
     const std::string cmdType = command.value("type", std::string());
     const bool emergencyStop = (cmdType == "stop") || (cmdType == "output" && !command.value("enabled", true));
     if (emergencyStop) {
         pendingActions_.clear();
         action_.clear();
+        saveParamsActionId_.clear();
     }
     Json result;
     if (cmdType == "disconnect") {
@@ -218,13 +245,16 @@ void PowerPane::Submit(Json command) {
     } else {
         result = service_->Submit(command);
     }
+    std::string submittedId;
     if (result.contains("error"))
         MessageBoxW(window_, Wide(result["error"]).c_str(), L"电源管理", MB_OK | MB_ICONWARNING);
     else if (result.contains("id")) {
-        action_ = result["id"];
+        submittedId = result["id"];
+        action_ = submittedId;
         pendingActions_.push_back(action_);
     }
     Refresh();
+    return submittedId;
 }
 bool PowerPane::HasConnection() {
     return remote_.Active() || (service_ && service_->State().value("connected", false));
@@ -339,6 +369,10 @@ void PowerPane::Action(int id) {
             if (tab_ == id - 90) return;
             const int old = tab_ + 90;
             tab_ = id - 90;
+            if (tab_ != 0 && editingParams_) {
+                editingParams_ = false;
+                SyncParamEdits(true);
+            }
             scroll_ = 0;
             Layout();
             InvalidateRect(Control(old), nullptr, FALSE);
@@ -350,17 +384,53 @@ void PowerPane::Action(int id) {
             if (draftMode_ != 0 && id != 22)
                 SendMessageW(check_[id == 20 ? 1 : 0], BM_SETCHECK, SendMessageW(check_[id - 20], BM_GETCHECK, 0, 0),
                              0);
+            if (editingParams_) SyncParamEdits(false);
             InvalidateRect(window_, nullptr, FALSE);
             return;
         }
         if (id == Connect) {
             if (!UiTryAcquireActionCooldown(Control(Connect), Connect, 300)) return;
             ShowConnection();
-        } else if (id == Disconnect)
+        } else if (id == Disconnect) {
+            editingParams_ = false;
+            saveParamsActionId_.clear();
             Submit({{"type", "disconnect"}, {"preserveOutputs", false}});
-        else if (id == SetParams) {
+        } else if (id == ClearParams) {
+            if (!UiTryAcquireActionCooldown(Control(ClearParams), ClearParams, 300)) return;
+            editingParams_ = false;
+            saveParamsActionId_.clear();
+            SyncParamEdits(true);
+            Submit({{"type", "clear"}});
+        } else if (id == SetParams) {
             if (!UiTryAcquireActionCooldown(Control(SetParams), SetParams, 300)) return;
-            ShowParameters();
+            if (editingParams_) {
+                editingParams_ = false;
+                SyncParamEdits(true);
+            } else {
+                EnterParamEdit();
+            }
+        } else if (id == SaveParams) {
+            if (!UiTryAcquireActionCooldown(Control(SaveParams), SaveParams, 300)) return;
+            SaveParamEdits();
+        } else if (id == PowerOn) {
+            if (!UiTryAcquireActionCooldown(Control(PowerOn), PowerOn, 300)) return;
+            const auto selected = Selection();
+            if (selected.empty()) throw std::runtime_error("请先勾选要上电的通道");
+            if (editingParams_ || !saveParamsActionId_.empty())
+                throw std::runtime_error("请先保存电源参数后再上电");
+            if (!SelectedParamsConfirmed(state_, selected))
+                throw std::runtime_error("请先点击「设置」并「保存」确认所选通道的电压和限流参数");
+            Submit({{"type", "output"}, {"channels", selected}, {"enabled", true}});
+        } else if (id == PowerOff) {
+            const bool running = state_.value("task", Json::object()).value("running", false);
+            if (running) {
+                Submit({{"type", "stop"}});
+            } else {
+                const auto selected = Selection();
+                Submit({{"type", "output"},
+                        {"channels", selected.empty() ? Json::array({1, 2, 3}) : selected},
+                        {"enabled", false}});
+            }
         } else if (id == Start) {
             if (!UiTryAcquireActionCooldown(Control(Start), Start, 300)) return;
             if (!action_.empty()) {
@@ -468,6 +538,10 @@ void PowerPane::Refresh() {
     state_=std::move(nextState);
     refreshRequired_=false;
     bool connected = state_.value("connected", false), running = state_["task"].value("running", false);
+    if (!connected || running) {
+        editingParams_ = false;
+        saveParamsActionId_.clear();
+    }
     if (wasConnected != connected) {
         Layout();
         if (!connected) {
@@ -478,12 +552,19 @@ void PowerPane::Refresh() {
     if (wasConnected != connected || disconnectRecorded || warningChanged || remoteChanged)
         PostMessageW(GetParent(window_), PowerStateChanged, 0, 0);
     bool finished = false;
+    bool saveFinished = false;
+    bool saveFailed = false;
     std::vector<std::pair<std::wstring, UINT>> notices;
     Json result;
     for (auto it = pendingActions_.begin(); !reporting_ && it != pendingActions_.end();) {
         result = it->rfind("remote-power-", 0) == 0 ? remote_.Action(*it) : service_->Action(*it);
         auto status = result.value("state", std::string());
         if (status == "completed" || status == "failed" || status == "canceled") {
+            if (!saveParamsActionId_.empty() && *it == saveParamsActionId_) {
+                saveFinished = true;
+                saveFailed = (status != "completed");
+                saveParamsActionId_.clear();
+            }
             it = pendingActions_.erase(it);
             finished = true;
             if (status == "failed")
@@ -491,6 +572,8 @@ void PowerPane::Refresh() {
         } else
             ++it;
     }
+    if (saveFinished && !saveFailed)
+        editingParams_ = false;
     action_ = pendingActions_.empty() ? std::string() : pendingActions_.front();
     if (connected && (finished || !wasConnected || remoteParametersChanged ||
                       (action_.empty() && state_.value("mode", std::string("independent")) != Mode()))) {
@@ -505,14 +588,27 @@ void PowerPane::Refresh() {
             for (int i = 0; i < 2; ++i)
                 SendMessageW(check_[i], BM_SETCHECK, selected ? BST_CHECKED : BST_UNCHECKED, 0);
         }
-        if (changed)
+        if (changed) {
+            editingParams_ = false;
+            saveParamsActionId_.clear();
             Layout();
+        }
     }
     const auto selected = Selection();
+    const bool savingParams = !saveParamsActionId_.empty();
+    SyncParamEdits(!editingParams_ || (saveFinished && !saveFailed));
     EnableWindow(buttons_[0], !connected && !remote_.Active() && action_.empty());
     EnableWindow(buttons_[1], connected || remote_.Active());
-    EnableWindow(Control(SetParams), connected && !running && !selected.empty());
-    EnableWindow(Control(80), !running && action_.empty());
+    EnableWindow(Control(ClearParams), connected && !running && !savingParams);
+    EnableWindow(Control(SetParams), connected && !running && !savingParams && (editingParams_ || !selected.empty()));
+    EnableWindow(Control(SaveParams), connected && editingParams_ && !running && !savingParams && !selected.empty());
+    EnableWindow(Control(PowerOn), connected && !editingParams_ && !savingParams && !running && !selected.empty() &&
+        SelectedParamsConfirmed(state_, selected));
+    EnableWindow(Control(PowerOff), connected);
+    EnableWindow(Control(80), !running && action_.empty() && !editingParams_ && !savingParams);
+    for (int id : {ClearParams, SetParams, SaveParams, PowerOn, PowerOff}) {
+        if (HWND btn = Control(id)) InvalidateRect(btn, nullptr, FALSE);
+    }
     EnableWindow(Control(103), PowerService::ConnectionAvailable());
     const auto keywordRun = std::atomic_load(&keywordRun_);
     const bool keywordActive = keywordRun && keywordRun->Active();
@@ -568,10 +664,19 @@ HWND PowerPane::Combo(int id, const std::vector<std::wstring> &items, int select
 void PowerPane::CreateControls() {
     buttons_[0] = Child(L"BUTTON", L"连接", Connect, BS_OWNERDRAW);
     buttons_[1] = Child(L"BUTTON", L"断开", Disconnect, BS_OWNERDRAW);
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 3; ++i) {
         check_[i] = Child(L"BUTTON", (L"CH" + std::to_wstring(i + 1)).c_str(), 20 + i, BS_AUTOCHECKBOX);
+        editVoltage_[i] = Child(L"EDIT", L"—", EditVBase + i, ES_AUTOHSCROLL | ES_READONLY);
+        editCurrent_[i] = Child(L"EDIT", L"—", EditCBase + i, ES_AUTOHSCROLL | ES_READONLY);
+        for (auto field : {editVoltage_[i], editCurrent_[i]})
+            SetWindowSubclass(field, PowerValuePlaceholder, 119, reinterpret_cast<DWORD_PTR>(&dark_));
+    }
     Combo(80, {L"独立", L"CH1＋CH2 并联", L"CH1＋CH2 串联", L"跟踪"});
+    Child(L"BUTTON", L"清空", ClearParams, BS_OWNERDRAW);
     Child(L"BUTTON", L"设置", SetParams, BS_OWNERDRAW);
+    Child(L"BUTTON", L"保存", SaveParams, BS_OWNERDRAW);
+    Child(L"BUTTON", L"上电", PowerOn, BS_OWNERDRAW);
+    Child(L"BUTTON", L"下电", PowerOff, BS_OWNERDRAW);
     for (int i = 0; i < 3; ++i)
         Child(L"BUTTON", std::vector<std::wstring>{L"监测", L"自动化", L"日志"}[i].c_str(), 90 + i, BS_OWNERDRAW);
     Child(L"BUTTON", L"暂停显示", 100, BS_OWNERDRAW);
@@ -597,8 +702,8 @@ void PowerPane::CreateControls() {
     LoadKeywords();
     for (const auto &entry : controls_) {
         const int id = entry.first;
-        if (id != Connect && id != Disconnect && id != Start && id != Stop && id != Save &&
-            id != 44 && id != 248 && !(id >= 90 && id <= 92))
+        if (id != Connect && id != Disconnect && id != PowerOn && id != PowerOff && id != Start &&
+            id != Stop && id != Save && id != 44 && id != 248 && !(id >= 90 && id <= 92))
         {
             SetParent(entry.second, body_);
             if (auto frame = reinterpret_cast<HWND>(GetPropW(entry.second, L"SerialCtl.FieldFrame"))) SetParent(frame, body_);
@@ -609,6 +714,8 @@ void PowerPane::SelectMode() {
     int selected = static_cast<int>(SendMessageW(Control(80), CB_GETCURSEL, 0, 0));
     if (selected < 0 || selected == draftMode_)
         return;
+    editingParams_ = false;
+    saveParamsActionId_.clear();
     int old = draftMode_;
     if (old == 0) {
         independentSelection_ = 0;
@@ -631,10 +738,10 @@ void PowerPane::SelectMode() {
         for (int i = 0; i < 3; ++i)
             SendMessageW(check_[i], BM_SETCHECK, independentSelection_ & (1 << i) ? BST_CHECKED : BST_UNCHECKED, 0);
     if (draftMode_ != 0) {
-        bool selected = SendMessageW(check_[0], BM_GETCHECK, 0, 0) == BST_CHECKED ||
-                        SendMessageW(check_[1], BM_GETCHECK, 0, 0) == BST_CHECKED;
-        SendMessageW(check_[0], BM_SETCHECK, selected ? BST_CHECKED : BST_UNCHECKED, 0);
-        SendMessageW(check_[1], BM_SETCHECK, selected ? BST_CHECKED : BST_UNCHECKED, 0);
+        bool combinedSelected = SendMessageW(check_[0], BM_GETCHECK, 0, 0) == BST_CHECKED ||
+                                SendMessageW(check_[1], BM_GETCHECK, 0, 0) == BST_CHECKED;
+        SendMessageW(check_[0], BM_SETCHECK, combinedSelected ? BST_CHECKED : BST_UNCHECKED, 0);
+        SendMessageW(check_[1], BM_SETCHECK, combinedSelected ? BST_CHECKED : BST_UNCHECKED, 0);
     }
     Layout();
     Refresh();
@@ -649,7 +756,7 @@ void PowerPane::Layout() {
     const int width = static_cast<int>(client.right);
     const bool connected = state_.value("connected", false);
     for (const auto &entry : controls_) {
-        const bool card = GetParent(entry.second) == body_ && (tab_ != 0 || (entry.first >= 20 && entry.first <= 22));
+        const bool card = GetParent(entry.second) == body_ && (tab_ != 0 || (entry.first >= 20 && entry.first <= 39));
         const COLORREF backdrop = card ? UiTheme(dark_).surface : UiAiTheme(dark_).surface;
         SetPropW(entry.second, L"SerialCtl.Backdrop", reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(backdrop) + 1));
     }
@@ -692,8 +799,10 @@ void PowerPane::Layout() {
             actionTop + (i / cols) * d(48), w, d(36));
         SetWindowTextW(start_, L"开始测试");
     } else {
-        const int button = d(width < d(400) ? 116 : 124);
-        fixed(Stop, width - button, actionTop, button, d(36));
+        const int button = d(width < d(400) ? 84 : 96);
+        const int gap = d(12);
+        fixed(PowerOn, width - button * 2 - gap, actionTop, button, d(36));
+        fixed(PowerOff, width - button, actionTop, button, d(36));
     }
     auto measure = [&](int w) {
         bodyWidth_ = w;
@@ -701,15 +810,23 @@ void PowerPane::Layout() {
         cardColumns_ = w >= d(780) ? 3 : 1;
         const bool group = draftMode_ == 1 || draftMode_ == 2;
         if (tab_ == 0) {
-            const bool narrowMode = w < d(400);
+            const bool narrowMode = w < d(520);
             cardTop_ = narrowMode ? d(88) : d(52);
             cardWidth_ = (w - d(12) * (cardColumns_ - 1)) / cardColumns_;
-            cardHeight_ = d(cardWidth_ >= d(440) ? 140 : 176);
-            const int modeWidth = narrowMode ? w - d(76) : std::min(d(200), w - d(192));
+            cardHeight_ = d(cardWidth_ >= d(440) ? 144 : 180);
+            const int btnGap = d(8);
+            const int btnW = narrowMode ? std::max(d(56), (w - btnGap * 2) / 3) : d(68);
+            const int actionGroupW = btnW * 3 + btnGap * 2;
+            const int modeWidth = narrowMode ? w - d(76) : std::min(d(200), w - d(76) - actionGroupW - d(12));
             bodyBatch.Move(Control(80), d(76), -scroll_, std::max(d(64), modeWidth), d(180));
             bodyBatch.ComboVisibleHeight(Control(80), d(28)); bodyBatch.Show(Control(80), SW_SHOW);
-            bodyBatch.Move(Control(SetParams), w - d(104), (narrowMode ? d(40) : 0) - scroll_, d(104), d(28));
-            bodyBatch.Show(Control(SetParams), SW_SHOW);
+            const int btnY = (narrowMode ? d(40) : 0) - scroll_;
+            const int btnStartX = narrowMode ? 0 : (w - actionGroupW);
+            const int actionIds[]{ClearParams, SetParams, SaveParams};
+            for (int b = 0; b < 3; ++b) {
+                bodyBatch.Move(Control(actionIds[b]), btnStartX + b * (btnW + btnGap), btnY, btnW, d(28));
+                bodyBatch.Show(Control(actionIds[b]), SW_SHOW);
+            }
             int bottom = cardTop_;
             for (int i = 0; i < 3; ++i) {
                 if (group && i == 1) continue;
@@ -724,6 +841,23 @@ void PowerPane::Layout() {
                 SetWindowTextW(check_[i], group && i == 0 ? L"CH1＋CH2" : (L"CH" + std::to_wstring(i + 1)).c_str());
                 bodyBatch.Move(check_[i], left + d(16), top + d(8) - scroll_, d(group && i == 0 ? 144 : 72), d(28));
                 bodyBatch.Show(check_[i], SW_SHOW);
+
+                const bool combined = group && i == 0;
+                const bool inlineFields = cw >= d(440);
+                const int half = (cw - d(44)) / 2;
+                const int vLabelW = d(combined ? 104 : 96);
+                const int aLabelW = d(combined ? 116 : 96);
+                const int vLeft = left + d(16) + vLabelW;
+                const int vRight = left + (inlineFields ? half : cw - d(16));
+                const int currentLeft = left + (inlineFields ? d(28) + half : d(16));
+                const int aLeft = currentLeft + aLabelW;
+                const int aRight = left + cw - d(16);
+                const int vTop = top + d(104) - scroll_;
+                const int aTop = top + d(inlineFields ? 104 : 140) - scroll_;
+                bodyBatch.Move(editVoltage_[i], vLeft, vTop, std::max(d(48), vRight - vLeft), d(28));
+                bodyBatch.Show(editVoltage_[i], SW_SHOW);
+                bodyBatch.Move(editCurrent_[i], aLeft, aTop, std::max(d(48), aRight - aLeft), d(28));
+                bodyBatch.Show(editCurrent_[i], SW_SHOW);
             }
             detailsInset_ = 0;
             detailsTop_ = bottom + d(20);
@@ -748,6 +882,8 @@ void PowerPane::DetailsLayout(int width, int top) {
     const auto d = [this](int n) { return MulDiv(n, dpi_, 96); };
     const int w = MulDiv(width, 96, dpi_);
     detailLabels_.clear();
+    keywordCard_ = {};
+    taskCard_ = {};
     auto label = [&](const std::wstring &text, int x, int y, int size, int height = 24) {
         detailLabels_.push_back({text, {detailsInset_ + d(x), top + d(y), detailsInset_ + d(x + size), top + d(y + height)}});
     };
@@ -813,15 +949,23 @@ void PowerPane::DetailsLayout(int width, int top) {
                               : flow({KeywordConfigId}, optionY + 34);
         }
         if (keywordEnabled_ || run) {
-            move(KeywordStatusId, 0, y, w, 48);
-            label(L"关键字统计", 0, y + 52, w);
-            move(KeywordStatsId, 0, y + 80, w, 156);
-            LayoutKeywords(w);
-            y += 248;
+            const int tableWidth = w - 24;
+            const int tableHeight = keywordConfig_.rules.empty() ? 44 : 132;
+            const int cardHeight = 84 + tableHeight;
+            keywordCard_ = {detailsInset_, top + d(y), detailsInset_ + width, top + d(y + cardHeight)};
+            label(L"关键字统计", 12, y + 4, tableWidth);
+            move(KeywordStatusId, 12, y + 29, tableWidth, 44);
+            move(KeywordStatsId, 12, y + 72, tableWidth, tableHeight);
+            LayoutKeywords(tableWidth);
+            y += cardHeight + 12;
         }
-        label(L"任务状态", 0, y + 12, w);
-        detailStatusTop_ = top + d(y + 44);
-        contentHeight_ = detailStatusTop_ + d(120);
+        const auto task = state_.value("task", Json::object());
+        const bool recovering = task.value("running", false) && task.value("type", std::string()) == "recover";
+        const int taskHeight = recovering ? 152 : state_.contains("error") ? 96 : 68;
+        taskCard_ = {detailsInset_, top + d(y), detailsInset_ + width, top + d(y + taskHeight)};
+        label(L"任务状态", 12, y + 4, w - 24);
+        detailStatusTop_ = top + d(y + 30);
+        contentHeight_ = taskCard_.bottom;
     } else {
         y = flow({240, 241}, 0);
         label(L"操作记录", 0, y + 12, w);
@@ -871,9 +1015,24 @@ void PowerPane::Paint(HDC dc) {
     UiSeparator(dc, 0, r.right, bodyTop_ - d(8), c.border);
     UiSeparator(dc, 0, r.right, footerTop_ - d(8), c.border);
     if (tab_ != 1) {
-        std::wstring selected = L"已选";
-        for (auto channel : Selection()) selected += L" CH" + std::to_wstring(channel.get<int>());
-        text(selected, {0,footerTop_+d(48), r.right-d(r.right<d(400)?168:216), footerTop_+d(84)},smallFont_,c.muted);
+        const auto selection = Selection();
+        std::wstring selected;
+        if (!state_.value("connected", false)) {
+            selected = L"未连接";
+        } else if (!saveParamsActionId_.empty()) {
+            selected = L"正在写入并回读确认…";
+        } else if (editingParams_) {
+            selected = L"编辑中 · 修改后请点击「保存」锁定参数";
+        } else if (selection.empty()) {
+            selected = L"请勾选要控制的通道";
+        } else {
+            selected = L"已选";
+            for (auto channel : selection) selected += L" CH" + std::to_wstring(channel.get<int>());
+            selected += SelectedParamsConfirmed(state_, selection) ? L" · 已保存锁定" : L" · 请先设置并保存";
+        }
+        const int rightReserve = r.right < d(400) ? 192 : 216;
+        text(selected, {0,footerTop_+d(48), std::max(d(64), static_cast<int>(r.right) - d(rightReserve)), footerTop_+d(84)},smallFont_,
+             editingParams_ ? c.accent : c.muted);
     }
 }
 
@@ -924,33 +1083,18 @@ void PowerPane::PaintBody(HDC dc) {
             const int col=(width-d(32))/3;
             for (int n=0;n<3;++n) {
                 const int x=left+d(16)+n*col;
-                text(labels[n],{x,top+d(40),x+col,top+d(60)},smallFont_,c.muted);
-                text(Value(channel[keys[n]]),{x,top+d(60),x+col,top+d(92)},valueFont_,c.text);
-            }
-            const bool confirmed = state_.value("connected", false) && channel.value("paramsConfirmed", false) &&
-                (!combined || state_["channels"][1].value("paramsConfirmed", false));
-            Json setV = confirmed ? channel["setVoltage"] : Json(nullptr);
-            Json setA = confirmed ? channel["setCurrent"] : Json(nullptr);
-            if (confirmed && combined) {
-                const auto other = state_["channels"][1];
-                if (draftMode_ == 2 && setV.is_number() && other["setVoltage"].is_number())
-                    setV = setV.get<double>() + other["setVoltage"].get<double>();
-                if (draftMode_ == 1 && setA.is_number() && other["setCurrent"].is_number())
-                    setA = setA.get<double>() + other["setCurrent"].get<double>();
+                text(labels[n],{x,top+d(40),x+col,top+d(64)},smallFont_,c.muted);
+                text(Value(channel[keys[n]]),{x,top+d(64),x+col,top+d(94)},valueFont_,c.text);
             }
             const bool inlineFields=width>=d(440);
             const int half=(width-d(44))/2;
             const int vLabelW = d(combined ? 104 : 96);
             text(combined&&draftMode_==2?L"总电压（V）":L"设定电压（V）",
                 {left+d(16),top+d(104),left+d(16)+vLabelW,top+d(132)},smallFont_,c.muted);
-            text(Value(setV),
-                {left+d(16)+vLabelW,top+d(104),left+(inlineFields?half:width-d(16)),top+d(132)},font_,c.text);
             const int currentLeft=left+(inlineFields?d(28)+half:d(16));
             const int aLabelW = d(combined ? 116 : 96);
             text(combined&&draftMode_==1?L"总电流限值（A）":L"电流限值（A）",
                 {currentLeft,top+d(inlineFields?104:140),currentLeft+aLabelW,top+d(inlineFields?132:168)},smallFont_,c.muted);
-            text(Value(setA),
-                {currentLeft+aLabelW,top+d(inlineFields?104:140),left+width-d(16),top+d(inlineFields?132:168)},font_,c.text);
         }
     } else UiCardBox(dc,{0,0,bodyWidth_,contentHeight_},c.surface,UiPanelBorder(dark_),UiCardRadius(dpi_),dark_);
     PaintDetails(dc,bodyWidth_-detailsInset_*2,detailsTop_);
@@ -967,6 +1111,10 @@ void PowerPane::PaintDetails(HDC dc,int width,int) {
         const auto old=SelectObject(dc,font?font:smallFont_);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,color);
         DrawTextW(dc,value.c_str(),-1,&box,flags|DT_NOPREFIX);SelectObject(dc,old);
     };
+    if (tab_ == 1) {
+        for (const auto& card : {keywordCard_, taskCard_})
+            if (!IsRectEmpty(&card)) UiBox(dc, card, c.surface, c.border, d(8));
+    }
     for(const auto &label:detailLabels_) text(label.first,label.second,c.muted);
     if(tab_==0){
         const bool stack=width<d(360);
@@ -1000,11 +1148,12 @@ void PowerPane::PaintDetails(HDC dc,int width,int) {
             task.value("phase",std::string())=="on_confirmed"?L"上电已确认":L"恢复已停止";
         else if(running)status = (task.value("paused",false)?L"已暂停":L"运行中")+std::wstring(L" · 第 ")+std::to_wstring(task.value("completed",0)+1)+L" / "+std::to_wstring(task.value("count",1))+L" 轮";
         if(state_.contains("error"))status=Wide(state_["error"]);
-        text(status,{detailsInset_,detailStatusTop_,detailsInset_+width,detailStatusTop_+d(56)},
+        const bool recoverRunning = task.value("type", std::string()) == "recover" && running;
+        text(status,{taskCard_.left+d(12),detailStatusTop_,taskCard_.right-d(12),taskCard_.bottom-d(8)},
             state_.contains("error")?c.danger:c.text,font_,DT_LEFT|DT_WORDBREAK);
-        if(task.value("type",std::string())=="recover"&&running){
+        if(recoverRunning){
             text(L"确认断电后等待满 10 秒，再上电并读取设备启动日志。",
-                {detailsInset_,detailStatusTop_+d(64),detailsInset_+width,detailStatusTop_+d(112)},c.muted,nullptr,DT_LEFT|DT_WORDBREAK);
+                {taskCard_.left+d(12),detailStatusTop_+d(56),taskCard_.right-d(12),taskCard_.bottom-d(8)},c.muted,nullptr,DT_LEFT|DT_WORDBREAK);
         }
     }else if(tab_==2){
         const auto records=state_.value("records",Json::array());
@@ -1127,8 +1276,11 @@ LRESULT CALLBACK PowerPane::Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     if (m == WM_COMMAND && (HIWORD(w) == BN_CLICKED || HIWORD(w) == CBN_SELCHANGE ||
                            (LOWORD(w) == Connect && HIWORD(w) == BN_DOUBLECLICKED))) {
-        self->Action(LOWORD(w));
-        return 0;
+        const int cmdId = LOWORD(w);
+        if (!(cmdId >= EditVBase && cmdId < EditCBase + 3) && !(cmdId >= 70 && cmdId <= 72)) {
+            self->Action(cmdId);
+            return 0;
+        }
     }
     if (m == WM_ERASEBKGND)
         return 1;
@@ -1163,7 +1315,9 @@ LRESULT CALLBACK PowerPane::Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         GetClassNameW(reinterpret_cast<HWND>(l), cls, 24);
         bool edit = _wcsicmp(cls, L"EDIT") == 0;
         if (edit || m == WM_CTLCOLORLISTBOX) {
-            SetTextColor(reinterpret_cast<HDC>(w), IsWindowEnabled(reinterpret_cast<HWND>(l)) ? c.text : c.muted);
+            const bool readOnly = edit && (GetWindowLongPtrW(reinterpret_cast<HWND>(l), GWL_STYLE) & ES_READONLY) != 0;
+            SetTextColor(reinterpret_cast<HDC>(w),
+                         (IsWindowEnabled(reinterpret_cast<HWND>(l)) && !readOnly) ? c.text : c.muted);
             SetBkColor(reinterpret_cast<HDC>(w), c.field);
             return reinterpret_cast<LRESULT>(self->brush_);
         }
@@ -1182,7 +1336,9 @@ LRESULT CALLBACK PowerPane::Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         UiBufferedPaint paint(item.hDC, item.rcItem);
         item.hDC = paint.Dc();
         auto c = UiTheme(self->dark_);
-        bool primary = item.CtlID == Connect || item.CtlID == Start || item.CtlID == IDOK || item.CtlID == SetParams;
+        bool primary = item.CtlID == Connect || item.CtlID == Start || item.CtlID == IDOK ||
+                       (item.CtlID == SaveParams && self->editingParams_) ||
+                       (item.CtlID == PowerOn && !self->editingParams_);
         bool mainTab = item.CtlID >= 90 && item.CtlID <= 92;
         bool active = mainTab && item.CtlID == static_cast<UINT>(90 + self->tab_);
         if (mainTab) {
@@ -1221,10 +1377,10 @@ LRESULT CALLBACK PowerPane::Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         UiButtonKeyboardFocus(item.hDC, item.rcItem, item.itemState, self->dpi_,
                 UiFocusInk(self->dark_, !(item.itemState & ODS_DISABLED) && (primary || (item.itemState & ODS_SELECTED))));
         SetBkMode(item.hDC, TRANSPARENT);
-        SetTextColor(item.hDC, (item.itemState & ODS_DISABLED)   ? c.muted
-                               : (item.itemState & ODS_SELECTED) ? visual.ink
-                               : item.CtlID == Stop              ? c.danger
-                                                                 : visual.ink);
+        SetTextColor(item.hDC, (item.itemState & ODS_DISABLED)                  ? c.muted
+                               : (item.itemState & ODS_SELECTED)                ? visual.ink
+                               : (item.CtlID == Stop || item.CtlID == PowerOff) ? c.danger
+                                                                                : visual.ink);
         auto old = SelectObject(item.hDC, self->font_);
         RECT rect = UiCapsuleContentRect(item.rcItem, self->dpi_);
         auto value = self->Text(item.hwndItem);
@@ -1286,12 +1442,14 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         SetWindowTextW(h, L"连接电源");
         int dpi = data->pane->dpi_;
         auto d = [dpi](int v) { return MulDiv(v, dpi, 96); };
-        UiResizeDialog(h, dpi, 436, 400);
+        UiResizeDialog(h, dpi, 436, 376);
         auto add = [&](const wchar_t *cls, const wchar_t *text, int id, int x, int y, int width, DWORD style = 0,
                        int height = 28) {
             const bool combo = _wcsicmp(cls, L"COMBOBOX") == 0;
             if (combo)
                 style |= CBS_OWNERDRAWFIXED | CBS_HASSTRINGS;
+            if (_wcsicmp(cls, L"STATIC") == 0)
+                style |= SS_NOPREFIX;
             auto c =
                 CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, d(x), d(y), d(width), d(height), h,
                                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
@@ -1331,7 +1489,7 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         data->port = add(L"COMBOBOX", L"", 102, 16, 108, 300, WS_TABSTOP | CBS_DROPDOWNLIST, 200);
         data->host = add(L"EDIT", L"", 115, 16, 108, 300, ES_AUTOHSCROLL | WS_TABSTOP);
         SendMessageW(data->host, EM_SETLIMITTEXT, 15, 0);
-        UiSetButtonGlyph(add(L"BUTTON", L"刷新", 103, 328, 108, 88, WS_TABSTOP | BS_OWNERDRAW), UiGlyph::Refresh, L"刷新设备列表");
+        UiSetButtonGlyph(add(L"BUTTON", L"刷新", 103, 328, 108, 92, WS_TABSTOP | BS_OWNERDRAW), UiGlyph::Refresh, L"刷新设备列表");
         add(L"STATIC", L"波特率", 110, 16, 156, 92);
         add(L"STATIC", L"数据位", 111, 120, 156, 92);
         add(L"STATIC", L"校验", 112, 224, 156, 92);
@@ -1346,11 +1504,10 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         for (auto text : {L"1", L"2"})
             SendMessageW(data->stop, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text));
         SendMessageW(data->stop, CB_SETCURSEL, 0, 0);
-        data->error = add(L"STATIC", L"", 108, 16, 236, 404, 0, 64);
-        add(L"STATIC", L"提示：本次连接会关闭 CH1、CH2、CH3 正在提供的输出，并清零三路设定值。", 116, 16, 268, 404, 0, 32);
-        data->driver = add(L"BUTTON", L"安装 USB 驱动", 109, 16, 308, 144, WS_TABSTOP | BS_OWNERDRAW);
-        add(L"BUTTON", L"取消", IDCANCEL, 280, 364, 96, WS_TABSTOP | BS_OWNERDRAW, 36);
-        add(L"BUTTON", L"连接", IDOK, 392, 364, 96, WS_TABSTOP | BS_OWNERDRAW, 36);
+        data->error = add(L"STATIC", L"", 108, 16, 156, 404, 0, 56);
+        add(L"STATIC", L"提示：本次连接会关闭 CH1、CH2、CH3 正在提供的输出，并清零三路设定值。", 116, 16, 268, 404, 0, 48);
+        add(L"BUTTON", L"取消", IDCANCEL, 216, 324, 96, WS_TABSTOP | BS_OWNERDRAW, 36);
+        add(L"BUTTON", L"连接", IDOK, 324, 324, 96, WS_TABSTOP | BS_OWNERDRAW, 36);
         RECT owner{}, rect{};
         GetWindowRect(GetParent(h), &owner);
         GetWindowRect(h, &rect);
@@ -1431,7 +1588,7 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         EnableWindow(GetDlgItem(h, IDOK), any);
         EnableWindow(GetDlgItem(h, 103), TRUE);
         SetWindowTextW(data->error, any ? L"" : kind == 0 && !PowerService::VisaAvailable()
-            ? L"未安装 VISA，请安装发布包中的 USB 驱动。" : L"未发现设备，请检查连接后刷新。");
+            ? L"USB 电源需要手动安装 NI-VISA Runtime。" : L"未发现设备，请检查连接后刷新。");
         return TRUE;
     }
     if (m == WM_DRAWITEM || m == WM_MEASUREITEM)
@@ -1474,14 +1631,11 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             data->remote = {};
             KillTimer(h, 209);
             auto d = [data](int x) { return MulDiv(x, data->pane->dpi_, 96); };
-            const bool driverNeeded = kind == 0 && !PowerService::VisaAvailable();
-            int footer = kind == 1 ? 304 : kind == 2 ? 260 : driverNeeded ? 300 : 236;
+            constexpr int footer = 324;
             MoveWindow(GetDlgItem(h, IDCANCEL), d(216), d(footer), d(96), d(36), TRUE);
             MoveWindow(GetDlgItem(h, IDOK), d(324), d(footer), d(96), d(36), TRUE);
-            MoveWindow(data->error, d(16), d(kind == 1 ? 224 : 156), d(404), d(kind == 2 ? 56 : 32), TRUE);
-            MoveWindow(GetDlgItem(h, 116), d(16), d(footer - 40), d(404), d(32), TRUE);
-            MoveWindow(data->driver, d(16), d(kind == 1 ? 344 : 256), d(144), d(28), TRUE);
-            UiResizeDialog(h, data->pane->dpi_, 436, footer + 52);
+            MoveWindow(data->error, d(16), d(kind == 1 ? 220 : 156), d(404), d(kind == 1 ? 44 : 56), TRUE);
+            MoveWindow(GetDlgItem(h, 116), d(16), d(268), d(404), d(48), TRUE);
             for (int i = 104; i <= 107; ++i)
                 ShowWindow(GetDlgItem(h, i), kind == 1 ? SW_SHOW : SW_HIDE);
             for (int i = 110; i <= 113; ++i)
@@ -1496,8 +1650,7 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             RECT bounds{};
             GetWindowRect(field, &bounds);
             MapWindowPoints(HWND_DESKTOP, h, reinterpret_cast<POINT *>(&bounds), 2);
-            MoveWindow(refresh, d(328), bounds.top, d(88), bounds.bottom - bounds.top, TRUE);
-            ShowWindow(data->driver, driverNeeded ? SW_SHOW : SW_HIDE);
+            MoveWindow(refresh, d(328), bounds.top, d(92), bounds.bottom - bounds.top, TRUE);
             if (kind == 2) {
                 EnableWindow(GetDlgItem(h, IDOK), FALSE);
                 EnableWindow(refresh, TRUE);
@@ -1546,21 +1699,6 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 job->done = true;
             });
             SetTimer(h, 209, 40, nullptr);
-            return TRUE;
-        }
-        if (id == 109) {
-            wchar_t exe[MAX_PATH]{};
-            GetModuleFileNameW(nullptr, exe, MAX_PATH);
-            std::wstring path(exe);
-            path = path.substr(0, path.find_last_of(L"\\")) + L"\\drivers\\ni-visa18\\setup.exe";
-            if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES)
-                SetWindowTextW(data->error, L"发布包中的驱动文件缺失，请重新解压完整压缩包。");
-            else {
-                auto result =
-                    reinterpret_cast<INT_PTR>(ShellExecuteW(h, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
-                if (result <= 32)
-                    SetWindowTextW(data->error, L"驱动安装程序未能启动，请从发布包目录手动运行 setup.exe。");
-            }
             return TRUE;
         }
         if (id == IDCANCEL) {
@@ -1743,267 +1881,153 @@ void PowerPane::TaskFile(bool save) {
         Layout();
     }
 }
-namespace {
-struct ParamRow {
-    std::wstring label;
-    Json channels;
-    double maxV = 30.0;
-    double maxA = 6.0;
-    double prevV = 0.0;
-    double prevA = 0.0;
-    bool hasPrev = false;
-    HWND editV = nullptr;
-    HWND editA = nullptr;
-};
-struct ParamsDialog {
-    PowerPane *pane = nullptr;
-    PowerService *service = nullptr;
-    RemotePowerClient *remote = nullptr;
-    std::string mode;
-    std::vector<ParamRow> rows;
-    HWND error = nullptr;
-    std::string pendingActionId;
-};
-} // namespace
-void PowerPane::ShowParameters() {
-    if (!state_.value("connected", false) || state_["task"].value("running", false))
+void PowerPane::SyncParamEdits(bool forceValues) {
+    const bool connected = state_.value("connected", false);
+    const bool group = draftMode_ == 1 || draftMode_ == 2;
+    const bool canEdit = connected && editingParams_ && saveParamsActionId_.empty();
+    if (HWND btn = Control(SetParams)) {
+        const wchar_t *label = editingParams_ ? L"取消" : L"设置";
+        if (Text(btn) != label) {
+            SetWindowTextW(btn, label);
+            InvalidateRect(btn, nullptr, FALSE);
+        }
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (!editVoltage_[i] || !editCurrent_[i]) continue;
+        const bool combined = group && i == 0;
+        const bool selected = SendMessageW(check_[i], BM_GETCHECK, 0, 0) == BST_CHECKED;
+        const bool editable = canEdit && !(group && i == 1) && selected;
+        if (forceValues || !editingParams_) {
+            std::wstring textV = L"—", textA = L"—";
+            if (connected && state_.contains("channels") && state_["channels"].is_array() &&
+                state_["channels"].size() >= 3) {
+                const auto &c = state_["channels"][i];
+                Json setV = c.contains("setVoltage") ? c["setVoltage"] : Json(nullptr);
+                Json setA = c.contains("setCurrent") ? c["setCurrent"] : Json(nullptr);
+                if (combined) {
+                    const auto &c2 = state_["channels"][1];
+                    if (draftMode_ == 2 && setV.is_number() && c2["setVoltage"].is_number())
+                        setV = setV.get<double>() + c2["setVoltage"].get<double>();
+                    if (draftMode_ == 1 && setA.is_number() && c2["setCurrent"].is_number())
+                        setA = setA.get<double>() + c2["setCurrent"].get<double>();
+                }
+                textV = Value(setV);
+                textA = Value(setA);
+            }
+            if (Text(editVoltage_[i]) != textV) SetWindowTextW(editVoltage_[i], textV.c_str());
+            if (Text(editCurrent_[i]) != textA) SetWindowTextW(editCurrent_[i], textA.c_str());
+        }
+        const bool wasReadOnlyV = (GetWindowLongPtrW(editVoltage_[i], GWL_STYLE) & ES_READONLY) != 0;
+        const bool wasReadOnlyA = (GetWindowLongPtrW(editCurrent_[i], GWL_STYLE) & ES_READONLY) != 0;
+        if (wasReadOnlyV != !editable) {
+            SendMessageW(editVoltage_[i], EM_SETREADONLY, editable ? FALSE : TRUE, 0);
+            InvalidateRect(editVoltage_[i], nullptr, FALSE);
+        }
+        if (wasReadOnlyA != !editable) {
+            SendMessageW(editCurrent_[i], EM_SETREADONLY, editable ? FALSE : TRUE, 0);
+            InvalidateRect(editCurrent_[i], nullptr, FALSE);
+        }
+    }
+}
+
+void PowerPane::EnterParamEdit() {
+    if (!state_.value("connected", false) || state_["task"].value("running", false) || !saveParamsActionId_.empty())
+        return;
+    if (state_.contains("channels") && state_["channels"].is_array()) {
+        for (const auto &ch : state_["channels"]) {
+            if (ch.contains("output") && ch["output"].is_boolean() && ch["output"].get<bool>()) {
+                MessageBoxW(GetAncestor(window_, GA_ROOT), L"当前有通道正在输出，请先点击「下电」再修改电源参数。",
+                            L"电源管理", MB_OK | MB_ICONWARNING);
+                return;
+            }
+        }
+    }
+    const auto selection = Selection();
+    if (selection.empty()) {
+        MessageBoxW(GetAncestor(window_, GA_ROOT), L"请先勾选要设置的通道", L"电源管理", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    editingParams_ = true;
+    SyncParamEdits(true);
+    const bool group = draftMode_ != 0;
+    for (int i = 0; i < 3; ++i) {
+        if (group && i == 1) continue;
+        if (SendMessageW(check_[i], BM_GETCHECK, 0, 0) == BST_CHECKED && editVoltage_[i]) {
+            SetFocus(editVoltage_[i]);
+            SendMessageW(editVoltage_[i], EM_SETSEL, 0, -1);
+            break;
+        }
+    }
+}
+
+void PowerPane::SaveParamEdits() {
+    if (!state_.value("connected", false) || !editingParams_ || !saveParamsActionId_.empty() ||
+        state_["task"].value("running", false))
         return;
     const auto selection = Selection();
     if (selection.empty()) {
-        MessageBoxW(GetAncestor(window_, GA_ROOT), L"请先选择通道", L"电源管理", MB_OK | MB_ICONINFORMATION);
+        MessageBoxW(GetAncestor(window_, GA_ROOT), L"请先勾选要保存的通道", L"电源管理", MB_OK | MB_ICONINFORMATION);
         return;
     }
-    ParamsDialog data{this, service_, &remote_, Mode()};
     const bool group = draftMode_ != 0;
-    for (const auto &ch : selection) {
-        const int i = ch.get<int>() - 1;
+    Json settings = Json::array();
+    bool needsHighVoltageConfirm = false;
+    std::wstring confirmDetails;
+    for (int i = 0; i < 3; ++i) {
         if (group && i == 1) continue;
-        ParamRow row;
-        if (group && i == 0) {
-            row.label = L"CH1＋CH2";
-            row.channels = Json::array({1, 2});
-            row.maxV = draftMode_ == 2 ? 60.0 : 30.0;
-            row.maxA = draftMode_ == 1 ? 12.0 : 6.0;
-        } else {
-            row.label = L"CH" + std::to_wstring(i + 1);
-            row.channels = Json::array({i + 1});
-            row.maxV = i == 2 ? 5.0 : 30.0;
-            row.maxA = i == 2 ? 3.0 : 6.0;
+        if (SendMessageW(check_[i], BM_GETCHECK, 0, 0) != BST_CHECKED) continue;
+        const bool combined = group && i == 0;
+        const std::wstring label = combined ? L"CH1＋CH2" : (L"CH" + std::to_wstring(i + 1));
+        const Json channels = combined ? Json::array({1, 2}) : Json::array({i + 1});
+        const double maxV = combined ? (draftMode_ == 2 ? 60.0 : 30.0) : (i == 2 ? 5.0 : 30.0);
+        const double maxA = combined ? (draftMode_ == 1 ? 12.0 : 6.0) : (i == 2 ? 3.0 : 6.0);
+        double v = 0.0, a = 0.0;
+        try {
+            v = Parse(Text(editVoltage_[i]));
+            a = Parse(Text(editCurrent_[i]));
+        } catch (const std::exception &e) {
+            throw std::runtime_error(WideToMultiByte(label, CP_UTF8) + ": " + e.what());
         }
-        if (state_.contains("channels") && state_["channels"].is_array() &&
-            static_cast<size_t>(i) < state_["channels"].size()) {
+        if (v < 0 || v > maxV || a < 0 || a > maxA) {
+            wchar_t msg[128]{};
+            swprintf_s(msg, L"%s 参数超出范围（电压 0–%.1f V，限流 0–%.1f A）", label.c_str(), maxV, maxA);
+            throw std::runtime_error(WideToMultiByte(msg, CP_UTF8));
+        }
+        double prevV = 0.0;
+        bool hasPrev = false;
+        if (state_.contains("channels") && state_["channels"].is_array() && state_["channels"].size() >= 3) {
             const auto &c = state_["channels"][i];
-            if (c.contains("setVoltage") && c["setVoltage"].is_number() &&
-                c.contains("setCurrent") && c["setCurrent"].is_number()) {
-                row.prevV = c["setVoltage"].get<double>();
-                row.prevA = c["setCurrent"].get<double>();
-                row.hasPrev = true;
-                if (group && i == 0 && state_["channels"].size() > 1) {
-                    const auto &c2 = state_["channels"][1];
-                    if (draftMode_ == 2 && c2.contains("setVoltage") && c2["setVoltage"].is_number())
-                        row.prevV += c2["setVoltage"].get<double>();
-                    if (draftMode_ == 1 && c2.contains("setCurrent") && c2["setCurrent"].is_number())
-                        row.prevA += c2["setCurrent"].get<double>();
-                }
+            if (c.contains("setVoltage") && c["setVoltage"].is_number()) {
+                prevV = c["setVoltage"].get<double>();
+                hasPrev = true;
+                if (combined && draftMode_ == 2 && state_["channels"][1]["setVoltage"].is_number())
+                    prevV += state_["channels"][1]["setVoltage"].get<double>();
             }
         }
-        data.rows.push_back(std::move(row));
+        if (v >= 5.0 || (hasPrev && (v - prevV) > 1.0)) {
+            needsHighVoltageConfirm = true;
+            wchar_t line[128]{};
+            swprintf_s(line, L"%s 设定 %.3f V", label.c_str(), v);
+            if (!confirmDetails.empty()) confirmDetails += L"、";
+            confirmDetails += line;
+        }
+        settings.push_back({{"channels", channels}, {"voltage", v}, {"current", a}});
     }
-    if (data.rows.empty()) return;
-    struct Template {
-        DLGTEMPLATE dialog;
-        WORD menu = 0, cls = 0, title = 0;
-    } t{};
-    t.dialog.style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME;
-    t.dialog.cx = 238;
-    t.dialog.cy = 180;
-    if (UiDialogBoxIndirectOwned(GetModuleHandleW(nullptr), &t.dialog, GetAncestor(window_, GA_ROOT), ParamsProc,
-                                 reinterpret_cast<LPARAM>(&data)) == IDOK)
-        Refresh();
-}
-INT_PTR CALLBACK PowerPane::ParamsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    auto *data = reinterpret_cast<ParamsDialog *>(GetWindowLongPtrW(h, DWLP_USER));
-    if (m == WM_INITDIALOG) {
-        data = reinterpret_cast<ParamsDialog *>(l);
-        SetWindowLongPtrW(h, DWLP_USER, reinterpret_cast<LONG_PTR>(data));
-        SetWindowTextW(h, L"设置通道参数");
-        auto *pane = data->pane;
-        const int dpi = pane->dpi_;
-        auto d = [dpi](int v) { return MulDiv(v, dpi, 96); };
-        const int rows = static_cast<int>(data->rows.size());
-        const int height = 132 + rows * 68;
-        UiResizeDialog(h, dpi, 436, height);
-        auto add = [&](const wchar_t *cls, const wchar_t *text, int id, DWORD style, int x, int y, int width,
-                       int hgt = 28) {
-            auto control =
-                CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, d(x), d(y), d(width), d(hgt), h,
-                                reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
-            SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(pane->font_), TRUE);
-            return control;
-        };
-        int y = 16;
-        for (int idx = 0; idx < rows; ++idx) {
-            auto &row = data->rows[static_cast<size_t>(idx)];
-            add(L"STATIC", row.label.c_str(), -1, 0, 16, y, 404, 22);
-            auto lblV = add(L"STATIC", L"电压 (V)", -1, 0, 16, y + 26, 72, 28);
-            SendMessageW(lblV, WM_SETFONT, reinterpret_cast<WPARAM>(pane->smallFont_), TRUE);
-            row.editV = add(L"EDIT", Value(row.hasPrev ? Json(row.prevV) : Json(0.0)).c_str(), 300 + idx * 2,
-                            WS_TABSTOP | ES_AUTOHSCROLL, 92, y + 24, 110, 28);
-            UiStyleField(row.editV, &pane->fieldStyle_);
-            auto lblA = add(L"STATIC", L"限流 (A)", -1, 0, 220, y + 26, 72, 28);
-            SendMessageW(lblA, WM_SETFONT, reinterpret_cast<WPARAM>(pane->smallFont_), TRUE);
-            row.editA = add(L"EDIT", Value(row.hasPrev ? Json(row.prevA) : Json(0.0)).c_str(), 301 + idx * 2,
-                            WS_TABSTOP | ES_AUTOHSCROLL, 296, y + 24, 124, 28);
-            UiStyleField(row.editA, &pane->fieldStyle_);
-            y += 68;
-        }
-        data->error = add(L"STATIC", L"", 399, 0, 16, y, 404, 44);
-        SendMessageW(data->error, WM_SETFONT, reinterpret_cast<WPARAM>(pane->smallFont_), TRUE);
-        auto cancel = add(L"BUTTON", L"取消", IDCANCEL, WS_TABSTOP | BS_OWNERDRAW, 216, height - 52, 96, 36);
-        auto ok = add(L"BUTTON", L"确定", IDOK, WS_TABSTOP | BS_OWNERDRAW, 324, height - 52, 96, 36);
-        UiStyleButton(cancel);
-        UiStyleButton(ok);
-        RECT owner{}, bounds{};
-        GetWindowRect(GetAncestor(pane->window_, GA_ROOT), &owner);
-        GetWindowRect(h, &bounds);
-        SetWindowPos(h, nullptr, owner.left + (owner.right - owner.left - (bounds.right - bounds.left)) / 2,
-                     owner.top + (owner.bottom - owner.top - (bounds.bottom - bounds.top)) / 2, 0, 0,
-                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        return TRUE;
+    if (settings.empty()) return;
+    if (needsHighVoltageConfirm) {
+        const std::wstring msg = L"检测到高压或较大幅度升压（" + confirmDetails +
+                                 L"；单次设定 >= 5.0V 或升压 > +1.0V）。\n\n请确认负载安全，是否继续写入并锁定设定？";
+        if (MessageBoxW(GetAncestor(window_, GA_ROOT), msg.c_str(), L"电源安全确认",
+                        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
+            return;
     }
-    if (!data)
-        return FALSE;
-    auto *pane = data->pane;
-    auto c = UiTheme(pane->dark_);
-    auto setBusy = [&](bool busy) {
-        EnableWindow(GetDlgItem(h, IDOK), !busy);
-        EnableWindow(GetDlgItem(h, IDCANCEL), !busy);
-        for (const auto &row : data->rows) {
-            EnableWindow(row.editV, !busy);
-            EnableWindow(row.editA, !busy);
-        }
-    };
-    if (m == WM_TIMER && w == 210) {
-        if (data->pendingActionId.empty()) {
-            KillTimer(h, 210);
-            return TRUE;
-        }
-        const Json action = data->pendingActionId.rfind("remote-power-", 0) == 0
-            ? data->remote->Action(data->pendingActionId)
-            : data->service->Action(data->pendingActionId);
-        const std::string st = action.value("state", std::string());
-        if (st == "completed") {
-            KillTimer(h, 210);
-            data->pendingActionId.clear();
-            UiEndOwnedDialog(h, IDOK);
-        } else if (st == "failed" || st == "canceled") {
-            KillTimer(h, 210);
-            data->pendingActionId.clear();
-            setBusy(false);
-            SetWindowTextW(data->error, Wide(action.value("error", std::string("设置失败"))).c_str());
-        }
-        return TRUE;
-    }
-    if (m == WM_COMMAND) {
-        if (LOWORD(w) == IDOK) {
-            if (!data->pendingActionId.empty())
-                return TRUE;
-            try {
-                Json settings = Json::array();
-                bool needsHighVoltageConfirm = false;
-                std::wstring confirmDetails;
-                for (const auto &row : data->rows) {
-                    double v = 0.0, a = 0.0;
-                    try {
-                        v = Parse(pane->Text(row.editV));
-                        a = Parse(pane->Text(row.editA));
-                    } catch (const std::exception &e) {
-                        throw std::runtime_error(WideToMultiByte(row.label, CP_UTF8) + ": " + e.what());
-                    }
-                    if (v < 0 || v > row.maxV || a < 0 || a > row.maxA) {
-                        wchar_t msg[128]{};
-                        swprintf_s(msg, L"%s 参数超出范围（电压 0–%.1f V，限流 0–%.1f A）",
-                                   row.label.c_str(), row.maxV, row.maxA);
-                        throw std::runtime_error(WideToMultiByte(msg, CP_UTF8));
-                    }
-                    if (v >= 5.0 || (row.hasPrev && (v - row.prevV) > 1.0)) {
-                        needsHighVoltageConfirm = true;
-                        wchar_t line[128]{};
-                        swprintf_s(line, L"%s 设定 %.3f V", row.label.c_str(), v);
-                        if (!confirmDetails.empty()) confirmDetails += L"、";
-                        confirmDetails += line;
-                    }
-                    settings.push_back({{"channels", row.channels}, {"voltage", v}, {"current", a}});
-                }
-                if (needsHighVoltageConfirm) {
-                    const std::wstring msg = L"检测到高压或较大幅度升压（" + confirmDetails +
-                                             L"；单次设定 >= 5.0V 或升压 > +1.0V）。\n\n请确认负载安全，是否继续写入设定？";
-                    if (MessageBoxW(h, msg.c_str(), L"电源安全确认", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
-                        return TRUE;
-                }
-                Json cmd = {{"type", "batch"}, {"mode", data->mode}, {"settings", settings}, {"source", "local"}};
-                const Json res = (data->remote->Active() || pane->state_.contains("remoteHost"))
-                    ? data->remote->Submit(cmd, data->mode)
-                    : data->service->Submit(cmd);
-                if (res.contains("error"))
-                    throw std::runtime_error(res.at("error").get<std::string>());
-                data->pendingActionId = res.at("id").get<std::string>();
-                setBusy(true);
-                SetWindowTextW(data->error, L"正在写入并回读确认…");
-                SetTimer(h, 210, 30, nullptr);
-            } catch (const std::exception &e) {
-                SetWindowTextW(data->error, Wide(e.what()).c_str());
-            }
-            return TRUE;
-        }
-        if (LOWORD(w) == IDCANCEL) {
-            if (!data->pendingActionId.empty())
-                return TRUE;
-            UiEndOwnedDialog(h, IDCANCEL);
-            return TRUE;
+    const std::string id = Submit({{"type", "batch"}, {"mode", Mode()}, {"settings", settings}});
+    if (!id.empty()) {
+        saveParamsActionId_ = id;
+        for (int i = 0; i < 3; ++i) {
+            if (editVoltage_[i]) SendMessageW(editVoltage_[i], EM_SETREADONLY, TRUE, 0);
+            if (editCurrent_[i]) SendMessageW(editCurrent_[i], EM_SETREADONLY, TRUE, 0);
         }
     }
-    if (m == WM_CLOSE) {
-        if (!data->pendingActionId.empty())
-            return TRUE;
-        UiEndOwnedDialog(h, IDCANCEL);
-        return TRUE;
-    }
-    if (m == WM_CTLCOLORDLG || m == WM_CTLCOLORSTATIC || m == WM_CTLCOLOREDIT || m == WM_CTLCOLORBTN) {
-        HDC dc = reinterpret_cast<HDC>(w);
-        if (m == WM_CTLCOLORBTN)
-            SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, c.text);
-        SetBkColor(dc, m == WM_CTLCOLOREDIT ? c.field : c.surface);
-        return reinterpret_cast<INT_PTR>(m == WM_CTLCOLOREDIT ? pane->brush_ : pane->surfaceBrush_);
-    }
-    if (m == WM_ERASEBKGND) {
-        RECT rect{};
-        GetClientRect(h, &rect);
-        FillRect(reinterpret_cast<HDC>(w), &rect, pane->surfaceBrush_);
-        return TRUE;
-    }
-    if (m == WM_DRAWITEM) {
-        auto item = *reinterpret_cast<DRAWITEMSTRUCT *>(l);
-        UiBufferedPaint paint(item.hDC, item.rcItem);
-        item.hDC = paint.Dc();
-        FillRect(item.hDC, &item.rcItem, pane->surfaceBrush_);
-        const bool enabled = !(item.itemState & ODS_DISABLED);
-        const bool primary = item.CtlID == IDOK && enabled;
-        const auto visual = UiButtonVisual(c, enabled, item.itemState & ODS_SELECTED,
-                                           GetPropW(item.hwndItem, L"SerialCtl.PowerHover") != nullptr, primary);
-        UiBox(item.hDC, item.rcItem, visual.fill, visual.border, UiCapsuleRadius(item.rcItem));
-        UiButtonKeyboardFocus(item.hDC, item.rcItem, item.itemState, pane->dpi_,
-            UiFocusInk(pane->dark_, enabled && (primary || (item.itemState & ODS_SELECTED))));
-        SetBkMode(item.hDC, TRANSPARENT);
-        SetTextColor(item.hDC, visual.ink);
-        auto old = SelectObject(item.hDC, pane->font_);
-        auto text = pane->Text(item.hwndItem);
-        RECT rect = UiCapsuleContentRect(item.rcItem, pane->dpi_);
-        DrawTextW(item.hDC, text.c_str(), -1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-        SelectObject(item.hDC, old);
-        return TRUE;
-    }
-    return FALSE;
 }
 } // namespace serialctl

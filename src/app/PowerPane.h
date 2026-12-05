@@ -48,7 +48,6 @@ class PowerPane {
     static LRESULT CALLBACK Proc(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK BodyProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     static INT_PTR CALLBACK ConnectProc(HWND, UINT, WPARAM, LPARAM);
-    static INT_PTR CALLBACK ParamsProc(HWND, UINT, WPARAM, LPARAM);
     HWND Child(const wchar_t *type, const wchar_t *text, int id, DWORD style = 0);
     void Scroll(int position);
     RECT ScrollThumb() const;
@@ -66,12 +65,14 @@ class PowerPane {
     void DetailsLayout(int width, int top);
     void PaintDetails(HDC dc, int width, int top);
     void SelectMode();
-    void ShowParameters();
+    void SyncParamEdits(bool forceValues = false);
+    void EnterParamEdit();
+    void SaveParamEdits();
     void Export(bool csv);
     std::wstring ChooseFile(bool save, const wchar_t *filter, const wchar_t *extension);
     std::string Mode() const;
     Json Selection();
-    void Submit(Json command);
+    std::string Submit(Json command);
     static std::wstring Text(HWND);
     void LoadTask();
     void SaveTask();
@@ -111,6 +112,7 @@ class PowerPane {
     int scrollGrab_ = 0;
     int tab_ = 0, draftMode_ = 0, independentSelection_ = 1;
     int detailsTop_ = 0;
+    RECT keywordCard_{}, taskCard_{};
     UiLayoutBatch* currentLayout_ = nullptr;
     bool refreshRequired_ = true;
     bool paused_ = false, reporting_ = false, wasLost_ = false;
@@ -121,9 +123,13 @@ class PowerPane {
     LogExportHandler logExportHandler_;
     bool logExportBusy_ = false;
     std::array<HWND, 3> check_{};
+    std::array<HWND, 3> editVoltage_{};
+    std::array<HWND, 3> editCurrent_{};
     std::array<HWND, 2> buttons_{};
     HWND onTime_ = nullptr, offTime_ = nullptr, count_ = nullptr, start_ = nullptr, stop_ = nullptr, save_ = nullptr;
     HBRUSH brush_ = nullptr, fieldBrush_ = nullptr, surfaceBrush_ = nullptr, panelBrush_ = nullptr;
+    bool editingParams_ = false;
+    std::string saveParamsActionId_;
     std::string action_;
     std::deque<std::string> pendingActions_;
     Json state_ = Json::object();

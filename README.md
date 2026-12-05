@@ -2,13 +2,13 @@
 
 SerialCtl 是面向 Windows 的原生 C++17 / Win32 串口与远程终端工具。
 
-当前源码版本：`V2.0.27`。生产程序不依赖 .NET Framework，使用 `/MT` 静态运行库，并以 Windows 7 SP1 为最低系统版本。正式便携包须通过 MSVC 与 Windows 兼容性检查后生成。
+当前源码版本：`V2.0.28`。生产程序不依赖 .NET Framework，使用 `/MT` 静态运行库，并以 Windows 7 SP1 为最低系统版本。正式便携包须通过 MSVC 与 Windows 兼容性检查后生成。
 
 开发者与 AI 接手先读 [AGENTS.md](AGENTS.md)，再读 [架构](docs/architecture/README.md)、[UI 规则](docs/architecture/UI-DESIGN-GUIDE.md)、[构建发布操作](docs/architecture/build-release.md)和[发布包文件范围](docs/architecture/RELEASE-CONTENTS.md)。Windows 7 SP1 与原签名身份下的自动更新兼容均为发布红线；原私钥不随 clone 获取。
 
 PR、main／标签保护配置、Actions权限、发布证据门槛及当前GitHub套餐／管理权限限制见 [仓库保护与开发发布流程](docs/maintenance/REPOSITORY-PROTECTION.md)。安全问题按 [SECURITY.md](SECURITY.md) 处理；配置文件存在不代表服务端保护已启用。
 
-V2.0.27 移除连接弹窗和旧命令编辑器返回时的无条件主窗强制重绘。详见 [V2.0.27 发布说明](docs/package/RELEASE-NOTES-V2.0.27.md)。正式下载以 [GitHub Releases](https://github.com/john2000smith7-del/SerialCtl/releases) 为准；本地候选不等于正式发布。
+V2.0.28 重构电源“连接/清空/设置/保存锁定/上电/下电”闭环并支持远程 1:1 操作，统一设置与各类小弹窗固定尺寸并排查修复文字遮挡，快捷键页增加“修改”按钮，SSH/SFTP 免指纹弹窗直连，Xfer 改为托管子进程引擎方案 A，AI 新增并默认使用 OpenAI 兼容 API 网关直连（含对话内切换与 Function Calling）。详见 [V2.0.28 发布说明](docs/package/RELEASE-NOTES-V2.0.28.md)。正式下载以 [GitHub Releases](https://github.com/john2000smith7-del/SerialCtl/releases) 为准；本地候选不等于正式发布。
 
 ## 主要功能
 
@@ -25,12 +25,14 @@ V2.0.27 移除连接弹窗和旧命令编辑器返回时的无条件主窗强制
 - 终端拖选完成自动复制、右键直接粘贴；顶部“设置”集中管理原终端菜单功能，明确全局与当前会话作用域。
 - 保留 IT6332A 电源面板与实时终端布局；默认禁用电源连接及操作，本地 Test 验证后才可在本次运行使用已有电源功能。
 - 本地 CMD 与自动启动的固定范围 AI 接口；支持 Linux 客户端与二进制安全的 WebSocket v1。
-- 发布包包含 Win7 NI-VISA 18.0 Runtime 完整离线安装文件。
+- USB 电源需要手动安装系统兼容的 NI-VISA Runtime。Windows 便携包只提供程序运行组件、更新配置、校验清单和许可证。
 - 可配置内网自动更新：启动后后台下载和校验，空闲时可点击 **Update Restart** 安装；保留配置、命令、日志与驱动。
 
 ## 使用
 
 ### AI 智能串口助手
+
+V2.0.28 默认使用 API 网关直连。在连接窗口填写 OpenAI 兼容网关地址与 API Key，同步服务器实际返回的模型后连接；密钥使用 Windows Credential Manager 保存。也可切换到原有 SSH/Codex 服务器模式，下面的服务器目录及远程账号说明适用于该模式。
 
 连接成功后，AI 在空白对话中介绍高级嵌入式软件工程师助手的定位与能力，不公开内部角色名，不自动发送设备命令；重连已有对话时不重复介绍。AI 消息支持拖选文字、松开即复制，保留整条消息复制；顶部不重复显示名称或角色副标题。页面以两端留白细线划分统一底色区域。顶部 AI 页面使用中间原终端区域进行对话，底部内部提供紧凑多行输入与发送/停止，目标收起时仅显示类型和端口；用户消息与选中项使用深蓝色，AI 回复采用独立中性卡片，支持上下滚动查看历史。连接 Linux Codex 服务器后复用其默认模型配置，不再提供模型选择；无需在 Windows 安装 Codex 或重复填写网关密钥。AI 背景沿用更浅的灰色主题面板，用户消息使用深蓝色强调。
 
@@ -99,6 +101,10 @@ SSH、SFTP 和主机验证统一通过仅限当前用户及 SYSTEM 的本机一�
 
 命令笔记保存到 `%APPDATA%\SerialCtl\command-notebook.txt`，首次从旧 `commands.txt` 带入内容，旧文件保留。直接编辑或拖入 UTF-8 TXT，运行按钮发送当前行或选中涉及行的完整命令，空行/注释跳过；正文双击运行默认开启，可在文件栏更多菜单关闭。支持 Ctrl+Enter、保存、导入/导出和统一滚动条。更多菜单可开启“持续发送”（每次启动默认关闭），按设定间隔循环当前行或选中的完整命令行，跨轮同样等待。运行时按钮变为红色暂停图标，点击即结束任务，再次运行从头开始；尚未写出的本任务排队内容失效，已交给传输层或设备的内容无法撤回。换会话/断线即停止，不自动重发。
 
+### 板卡测试工位
+
+顶部「测试」入口复用已有 AI 服务器、串口和电源连接，展示拉取、准备、部署、启动、检查和收尾六道工序。右侧提供实时终端、测试项及命令执行记录。固件工程需提供 `.serialctl/smoke.json`；配置及操作条件见 [板卡测试说明](docs/testing/BOARD-SMOKE.md)。真实服务器、板卡及电源联测状态以本次验收记录为准。
+
 ## 内网自动更新
 
 编辑 `serialctl.exe` 旁的 `update.ini`，在 `[update]` 下填写 `url=完整的 update.json 网址`。V2.0.2 默认填入用户确认的 `http://172.16.3.188/external/serial/update.json`；后续地址变化只改这个文件。程序每次启动读取配置，服务器不可达时继续使用当前版本。正在使用的设备和任务不会为更新而被强制断开。
@@ -162,10 +168,10 @@ CMake 会从 `third_party/yy-thunks/yy-thunks.1.2.1.nupkg` 临时解出所需兼
 .\scripts\release.ps1
 ```
 
-构建流程会重新构建并测试 x64，检查 PE 架构、文件版本、子系统版本 6.01 和禁止依赖，生成固定白名单内容，压缩后重新解压并核对 SHA-256。V2.0.27 的正式交付格式为（文件名不代表已经发布）：
+构建流程会重新构建并测试 x64，检查 PE 架构、文件版本、子系统版本 6.01 和禁止依赖，生成固定白名单内容，压缩后重新解压并核对 SHA-256。V2.0.28 的正式交付格式为（文件名不代表已经发布）：
 
 ```text
-SerialCtl-V2.0.27-Win7-x64.zip
+SerialCtl-V2.0.28-Win7-x64.zip
 update.json
 ```
 

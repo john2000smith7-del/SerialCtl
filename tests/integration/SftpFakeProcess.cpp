@@ -7,17 +7,20 @@
 #include <iterator>
 #include <string>
 int wmain(int argc, wchar_t **argv) {
-    bool flood = false, endless = false, probe = false, probeHang = false;
-    std::wstring pipe, batchPath;
+    bool flood = false, endless = false, probe = false, probeHang = false, rotateKey = false, authFail = false;
+    std::wstring pipe, batchPath, pinned;
     for (int i = 1; i < argc; ++i) {
         const std::wstring arg = argv[i];
         if (arg == L"-pw") return 40;
         if (arg == L"-pwfile" && i + 1 < argc) pipe = argv[++i];
         if (arg == L"-b" && i + 1 < argc) batchPath = argv[++i];
+        if (arg == L"-hostkey" && i + 1 < argc) pinned = argv[++i];
         flood = flood || arg.find(L"overflow") != std::wstring::npos;
         endless = endless || arg.find(L"cancel") != std::wstring::npos;
         probe = probe || arg == L"exit";
         probeHang = probeHang || arg.find(L"probe-hang") != std::wstring::npos;
+        rotateKey = rotateKey || arg.find(L"hostkey-rotate") != std::wstring::npos;
+        authFail = authFail || arg.find(L"authfail") != std::wstring::npos;
     }
     if (pipe.empty()) return 41;
     HANDLE input = CreateFileW(pipe.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -29,6 +32,24 @@ int wmain(int argc, wchar_t **argv) {
     SecureZeroMemory(password, sizeof(password));
     CloseHandle(input);
     if (!ok) return 43;
+    if (rotateKey) {
+        static constexpr const wchar_t* NewKey = L"ssh-ed25519 255 SHA256:44uodpMmNt68MktdLXKNyvUzZhOewpe0uE2NpYtDoHM";
+        if (probe) {
+            std::printf("Host key fingerprint is:\nssh-ed25519 255 SHA256:44uodpMmNt68MktdLXKNyvUzZhOewpe0uE2NpYtDoHM\n");
+            std::fflush(stdout);
+        }
+        if (pinned != NewKey) {
+            std::printf("Host key not in manually configured list\n");
+            std::fflush(stdout);
+            return 1;
+        }
+        if (probe) return 0;
+    }
+    if (authFail) {
+        std::printf("Access denied\n");
+        std::fflush(stdout);
+        return 1;
+    }
     if (probe) {
         if (probeHang) {
             wchar_t eventName[160]{};

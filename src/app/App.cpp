@@ -9,6 +9,7 @@
 #include "OperationAuditLogger.h"
 #include "PowerService.h"
 #include "SessionLogger.h"
+#include "XferEngine.h"
 
 // Windows SDK GDI+ declarations require the COM/property types first.
 // clang-format off
@@ -129,6 +130,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR parameters, int showCom
     }
     if (std::wstring(parameters) == L"--serialctl-cmd-bridge")
         return serialctl::RunCmdConsoleBridge();
+    if (std::wstring(parameters) == serialctl::xfer::XferEngineArgument)
+        return serialctl::xfer::RunXferEngineWorker();
     if (std::wstring(parameters) == L"--mcp-stdio")
         return serialctl::mcp::RunMcpStdioBridge();
     if (std::wstring_view(parameters).rfind(serialctl::ai::VoiceWorkerArgument, 0) == 0) {

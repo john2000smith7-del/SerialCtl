@@ -40,4 +40,4 @@ git --git-dir=recovered-SerialCtl.git fsck --full --strict
 - 既有正式 tags、Releases、签名 ZIP／update.json 保持原样。清理只涉及分支引用和已核对的维护文档，不授权删除正式版本或改动原更新签名身份。
 - 新增维护文档不改变 V2.0.18 的产品源码和已签名发布包。V2.0.18 原构建来源仍是 c7cdfff，不把后续文档提交当作旧包来源。
 
-用户要求仓库为私有。维护者必须检查实际 visibility；权限不足时报告真实错误，不能假称已经修改。GitHub 原来包含旧分支名的链接在分支删除后可能失效，应使用 main 下的归档链接。源码与 GitHub Release 的私有访问需要授权；现有内网更新文件不会因 GitHub 可见性设置自动被替换。
+当前仓库公开，`main` 受保护且仅通过 PR 合并。实际可见性、主线保护和合并后删除源分支以 [GitHub 设置说明](REPOSITORY-PROTECTION.md) 的查询为准。引用历史资料时优先使用 `main` 下的归档链接或固定提交链接。

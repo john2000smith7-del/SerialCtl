@@ -189,7 +189,11 @@ class UiDialogViewport {
         const int left = std::clamp(static_cast<int>(bounds.left), static_cast<int>(monitor.rcWork.left) + margin,
                                   std::max(static_cast<int>(monitor.rcWork.left) + margin,
                                            static_cast<int>(monitor.rcWork.right - (bounds.right - bounds.left)) - margin));
-        SetWindowPos(dialog, nullptr, left, monitor.rcWork.top + margin, bounds.right - bounds.left, height,
+        const int maxTop = std::max(static_cast<int>(monitor.rcWork.top) + margin,
+                                    static_cast<int>(monitor.rcWork.bottom - height) - margin);
+        const int top = std::clamp(static_cast<int>(bounds.top),
+                                   static_cast<int>(monitor.rcWork.top) + margin, maxTop);
+        SetWindowPos(dialog, nullptr, left, top, bounds.right - bounds.left, height,
                      SWP_NOZORDER | SWP_NOACTIVATE);
         if (!SetWindowSubclass(dialog, Proc, 86, reinterpret_cast<DWORD_PTR>(self))) { delete self; return; }
         for (const auto item : self->items_) {

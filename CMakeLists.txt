@@ -234,10 +234,13 @@ add_executable(serialctl WIN32
     src/app/CommandNotebook.cpp
     src/app/XferPane.cpp
     src/app/TftpPane.cpp
+    src/app/BoardSmokePane.cpp
+    src/app/BoardSmokeTest.cpp
     src/tftp/TftpServer.cpp
     src/tftp/TftpFileSource.cpp
     src/xfer/TransferController.cpp
     src/xfer/TransferProtocol.cpp
+    src/xfer/XferEngine.cpp
     src/mcp/McpProtocol.cpp
     src/mcp/McpIpc.cpp
     src/mcp/McpHttpServer.cpp
@@ -259,6 +262,7 @@ add_executable(serialctl WIN32
     src/ai/AiAttachment.cpp
     src/app/AiPetPane.cpp
     src/ai/CodexClient.cpp
+    src/ai/GatewayAiClient.cpp
     src/ai/AiDeviceBridge.cpp
     src/ai/LocalWorkspace.cpp
     src/connections/PasswordPipe.cpp
@@ -362,9 +366,10 @@ if(BUILD_TESTING)
     target_include_directories(ssh_credentials_test PRIVATE src/app src/connections third_party/json)
     target_link_libraries(ssh_credentials_test PRIVATE advapi32)
     add_test(NAME ssh_credentials COMMAND ssh_credentials_test)
-    add_executable(transfer_protocol_test tests/unit/TransferProtocolTest.cpp src/xfer/TransferProtocol.cpp)
+    add_executable(transfer_protocol_test tests/unit/TransferProtocolTest.cpp
+        src/xfer/TransferProtocol.cpp src/xfer/XferEngine.cpp)
     serialctl_configure_native_target(transfer_protocol_test CONSOLE)
-    target_include_directories(transfer_protocol_test PRIVATE src/xfer)
+    target_include_directories(transfer_protocol_test PRIVATE src/xfer src/platform)
     add_test(NAME transfer_protocol COMMAND transfer_protocol_test)
     set_tests_properties(transfer_protocol PROPERTIES TIMEOUT 60)
     add_executable(boot_interrupt_test tests/unit/BootInterruptTest.cpp)
@@ -417,14 +422,21 @@ if(BUILD_TESTING)
     add_executable(ai_fake_plink tests/integration/AiFakePlink.cpp src/mcp/McpProtocol.cpp)
     serialctl_configure_native_target(ai_fake_plink CONSOLE)
     set_target_properties(ai_fake_plink PROPERTIES OUTPUT_NAME plink RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ai-fixture")
-    add_executable(ai_client_test tests/integration/AiClientTest.cpp src/ai/CodexClient.cpp src/mcp/McpProtocol.cpp
-        src/connections/PasswordPipe.cpp src/connections/PuttyHostKey.cpp src/connections/ChildProcess.cpp)
+    add_executable(ai_client_test tests/integration/AiClientTest.cpp src/ai/CodexClient.cpp src/ai/GatewayAiClient.cpp
+        src/mcp/McpProtocol.cpp src/connections/PasswordPipe.cpp src/connections/PuttyHostKey.cpp src/connections/ChildProcess.cpp)
     serialctl_configure_native_target(ai_client_test CONSOLE)
-    target_link_libraries(ai_client_test PRIVATE advapi32 ole32)
+    target_link_libraries(ai_client_test PRIVATE advapi32 ole32 winhttp)
     set_target_properties(ai_client_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ai-fixture")
     add_dependencies(ai_client_test ai_fake_plink)
     add_test(NAME ai_client COMMAND ai_client_test)
     set_tests_properties(ai_client PROPERTIES TIMEOUT 45)
+    add_executable(gateway_ai_client_test tests/unit/GatewayAiClientTest.cpp src/ai/GatewayAiClient.cpp
+        src/ai/CodexClient.cpp src/mcp/McpProtocol.cpp src/connections/PasswordPipe.cpp
+        src/connections/PuttyHostKey.cpp src/connections/ChildProcess.cpp)
+    serialctl_configure_native_target(gateway_ai_client_test CONSOLE)
+    target_link_libraries(gateway_ai_client_test PRIVATE winhttp ws2_32 advapi32 ole32)
+    add_test(NAME gateway_ai_client COMMAND gateway_ai_client_test)
+    set_tests_properties(gateway_ai_client PROPERTIES TIMEOUT 45)
     add_executable(connection_profile_test tests/unit/ConnectionProfileTest.cpp)
     serialctl_configure_native_target(connection_profile_test CONSOLE)
     add_test(NAME connection_profile COMMAND connection_profile_test)
@@ -438,13 +450,14 @@ if(BUILD_TESTING)
     add_test(NAME ai_pet_pane COMMAND ai_pet_pane_test)
     set_tests_properties(ai_pet_pane PROPERTIES TIMEOUT 35 RUN_SERIAL TRUE)
     add_executable(ai_pane_test tests/integration/AiPaneTest.cpp src/app/AiPane.cpp src/app/AiTranscriptFormatting.cpp
-        src/ai/AiVoiceInput.cpp src/ai/AiReplyMarkup.cpp src/ai/AiAttachment.cpp src/ai/LocalWorkspace.cpp src/app/ToolbarIcons.cpp src/ai/CodexClient.cpp
-        src/mcp/McpProtocol.cpp src/connections/PasswordPipe.cpp src/connections/PuttyHostKey.cpp src/connections/ChildProcess.cpp)
+        src/ai/AiVoiceInput.cpp src/ai/AiReplyMarkup.cpp src/ai/AiAttachment.cpp src/ai/LocalWorkspace.cpp src/app/ToolbarIcons.cpp
+        src/ai/CodexClient.cpp src/ai/GatewayAiClient.cpp src/mcp/McpProtocol.cpp src/connections/PasswordPipe.cpp
+        src/connections/PuttyHostKey.cpp src/connections/ChildProcess.cpp)
     serialctl_configure_native_target(ai_pane_test CONSOLE)
     target_sources(ai_pane_test PRIVATE "${SERIALCTL_GENERATED_DIR}/ui-assets.rc")
     target_link_libraries(ai_pane_test PRIVATE ole32 msimg32)
     target_compile_definitions(ai_pane_test PRIVATE SERIALCTL_AI_TESTING)
-    target_link_libraries(ai_pane_test PRIVATE advapi32 ole32 msimg32 comctl32 comdlg32 shell32 gdiplus gdi32 user32)
+    target_link_libraries(ai_pane_test PRIVATE advapi32 ole32 msimg32 comctl32 comdlg32 shell32 gdiplus gdi32 user32 winhttp)
     set_target_properties(ai_pane_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ai-fixture")
     add_dependencies(ai_pane_test ai_fake_plink)
     add_test(NAME ai_pane COMMAND ai_pane_test)
@@ -472,10 +485,13 @@ if(BUILD_TESTING)
     if(MSVC)
         target_link_options(ai_device_test PRIVATE /MANIFEST:NO)
     endif()
+    add_dependencies(ai_device_test serialctl)
     add_test(NAME ai_device COMMAND ai_device_test)
     add_test(NAME terminal_register_ui COMMAND ai_device_test --terminal-register)
     add_test(NAME serial_card_title COMMAND ai_device_test --serial-card-title)
     add_test(NAME transfer_pane_layout COMMAND ai_device_test --transfer-layout)
+    add_test(NAME board_smoke_layout COMMAND ai_device_test --board-smoke-layout)
+    set_tests_properties(board_smoke_layout PROPERTIES TIMEOUT 15 RUN_SERIAL TRUE LABELS "tier:integration;mod:ui")
     add_test(NAME ssh_save_layout COMMAND ai_device_test --ssh-save-layout)
     add_test(NAME log_command_ui COMMAND ai_device_test --log-command-ui)
     add_test(NAME settings_shortcuts_ui COMMAND ai_device_test --settings-shortcuts)
@@ -563,9 +579,10 @@ if(BUILD_TESTING)
         src/connections/QueuedConnection.cpp src/connections/SharedSerialConnection.cpp
         src/connections/NetworkConnect.cpp src/connections/ChildProcess.cpp)
     add_executable(transfer_controller_test tests/integration/TransferControllerTest.cpp
-        src/xfer/TransferController.cpp src/xfer/TransferProtocol.cpp ${GATEWAY_TEST_SOURCES})
+        src/xfer/TransferController.cpp src/xfer/TransferProtocol.cpp src/xfer/XferEngine.cpp ${GATEWAY_TEST_SOURCES})
     serialctl_configure_native_target(transfer_controller_test CONSOLE)
     target_link_libraries(transfer_controller_test PRIVATE ws2_32 advapi32)
+    add_dependencies(transfer_controller_test serialctl)
     add_test(NAME transfer_controller COMMAND transfer_controller_test)
     set_tests_properties(transfer_controller PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
     add_executable(xfer_gateway_fixture tests/integration/XferGatewayFixture.cpp
@@ -804,7 +821,7 @@ if(BUILD_TESTING)
         PROPERTIES LABELS "tier:fast;mod:perf")
     set_tests_properties(terminal_parse_scheduler terminal_model terminal_decoder terminal_preview
         PROPERTIES LABELS "tier:fast;mod:terminal")
-    set_tests_properties(ai_protocol local_workspace ai_pet_model workspace_instructions
+    set_tests_properties(ai_protocol local_workspace ai_pet_model workspace_instructions gateway_ai_client
         PROPERTIES LABELS "tier:fast;mod:ai")
     set_tests_properties(api_response
         PROPERTIES LABELS "tier:fast;mod:network")

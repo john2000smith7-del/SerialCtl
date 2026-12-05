@@ -1082,12 +1082,21 @@ bool AiChangesPane::ExpandCollapsedBlock(size_t blockIndex) {
     return true;
 }
 
-size_t AiChangesPane::CurrentTurnCount() const {
-    if (currentTurnSeq_ == 0)
-        return records_.size();
+size_t AiChangesPane::TotalCount() const {
     size_t count = 0;
     for (const auto &rec : records_) {
-        if (rec.turnSeq == currentTurnSeq_)
+        if (!ai::IsBuildOrIntermediateArtifactPath(rec.path))
+            ++count;
+    }
+    return count;
+}
+
+size_t AiChangesPane::CurrentTurnCount() const {
+    size_t count = 0;
+    for (const auto &rec : records_) {
+        if (ai::IsBuildOrIntermediateArtifactPath(rec.path))
+            continue;
+        if (currentTurnSeq_ == 0 || rec.turnSeq == currentTurnSeq_)
             ++count;
     }
     return count;
@@ -1185,7 +1194,7 @@ void AiChangesPane::UpdateButtons() {
         compactScopeLabel_ = scope_ == Scope::GitStatus ? L"Git 状态"
                            : scope_ == Scope::GitHistory ? L"Git 历史" : L"DIFF";
         const size_t turnCount = CurrentTurnCount();
-        const size_t allCount = records_.size();
+        const size_t allCount = TotalCount();
         const std::wstring items[] = {
             L"本轮 (" + std::to_wstring(turnCount) + L")",
             L"全部 (" + std::to_wstring(allCount) + L")",
@@ -1225,6 +1234,8 @@ void AiChangesPane::RebuildFilteredList(const std::string &preferSelectId) {
         const size_t idx = i - 1;
         const auto &rec = records[idx];
         if (scope_ == Scope::CurrentTurn && currentTurnSeq_ > 0 && rec.turnSeq != currentTurnSeq_)
+            continue;
+        if (rec.changeId != preferSelectId && ai::IsBuildOrIntermediateArtifactPath(rec.path))
             continue;
         filteredIndices_.push_back(idx);
     }
@@ -1525,7 +1536,7 @@ void AiChangesPane::RebuildLogicalLines() {
             LogicalLine marker;
             marker.kind = DiffLineKind::Collapsed;
             marker.hiddenCount = static_cast<size_t>(gapCount);
-            marker.text = L"+" + std::to_wstring(gapCount) + L" more lines";
+            marker.text = std::to_wstring(gapCount) + L" 行上下文未随差异提供";
             logicalLines_.push_back(std::move(marker));
         }
     };
@@ -2614,8 +2625,7 @@ LRESULT CALLBACK AiChangesPane::ViewerProc(HWND h, UINT message, WPARAM w, LPARA
         const TextPoint pt = self->ViewerHitTest(x, y);
         if (pt.row < self->rows_.size() && self->rows_[pt.row].kind == DiffLineKind::Collapsed) {
             const size_t blockId = self->rows_[pt.row].collapsedIndex;
-            if (blockId != SIZE_MAX)
-                self->ExpandCollapsedBlock(blockId);
+            if (blockId != SIZE_MAX) SetCursor(LoadCursorW(nullptr, IDC_HAND));
             return 0;
         }
         if ((w & MK_SHIFT) && self->hasSelection_) {

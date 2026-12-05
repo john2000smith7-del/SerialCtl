@@ -292,6 +292,16 @@ void TestPowerWhitelistAndRejections() {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     Expect(power.State().value("connected", false), "Power supply simulation must connect");
+    auto batchAction = power.Submit({
+        {"type", "batch"},
+        {"mode", "independent"},
+        {"settings", Json::array({Json{{"channels", {1}}, {"voltage", 0.0}, {"current", 0.0}}})}
+    });
+    for (int i = 0; i < 50; ++i) {
+        if (power.Action(batchAction.at("id")).value("state", "") == "completed") break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    Expect(power.State()["channels"][0].value("paramsConfirmed", false), "CH1 parameters must be saved before output");
 
     McpDispatcher dispatcher;
     dispatcher.SetTestUnlocked(true);

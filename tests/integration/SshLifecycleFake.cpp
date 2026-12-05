@@ -5,7 +5,12 @@
 #include <string>
 int wmain(int argc, wchar_t** argv) {
     bool probe = false;
-    for (int i = 1; i < argc; ++i) probe = probe || std::wstring(argv[i]) == L"exit";
+    std::wstring pinned;
+    for (int i = 1; i < argc; ++i) {
+        const std::wstring arg = argv[i];
+        probe = probe || arg == L"exit";
+        if (arg == L"-hostkey" && i + 1 < argc) pinned = argv[++i];
+    }
     const std::wstring host = argc > 1 ? argv[argc - (probe ? 2 : 1)] : L"";
     if (probe) {
         if (host.find(L"slowprobe") != std::wstring::npos) {
@@ -15,7 +20,12 @@ int wmain(int argc, wchar_t** argv) {
             HANDLE never = CreateEventW(nullptr, TRUE, FALSE, nullptr);
             WaitForSingleObject(never, INFINITE); CloseHandle(never);
         }
+        static constexpr const wchar_t* Fingerprint = L"ssh-ed25519 255 SHA256:44uodpMmNt68MktdLXKNyvUzZhOewpe0uE2NpYtDoHM";
         std::cout << "Host key fingerprint is:\nssh-ed25519 255 SHA256:44uodpMmNt68MktdLXKNyvUzZhOewpe0uE2NpYtDoHM\n" << std::flush;
+        if (!pinned.empty() && pinned != Fingerprint) {
+            std::cout << "Host key not in manually configured list\n" << std::flush;
+            return 1;
+        }
         return 0;
     }
     wchar_t name[256]{}; GetEnvironmentVariableW(L"SERIALCTL_SSH_READY", name, 256);

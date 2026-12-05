@@ -304,17 +304,17 @@ HWND AddButton(HWND parent, const Palette &ui, int id, const wchar_t *text, int 
 
 HWND AddField(HWND parent, const Palette &ui, int id, const wchar_t *label, const std::wstring &value,
               int x, int y, int width, bool number = false) {
-    AddControl(parent, ui, L"STATIC", label, -1, SS_NOPREFIX, x, y, width, 20);
+    AddControl(parent, ui, L"STATIC", label, -1, SS_NOPREFIX, x, y, width, 24);
     return AddControl(parent, ui, L"EDIT", value.c_str(), id, WS_TABSTOP | ES_AUTOHSCROLL | (number ? ES_NUMBER : 0),
-                      x, y + 22, width, 28);
+                      x, y + 26, width, 28);
 }
 
 HWND AddComboField(HWND parent, const Palette &ui, int id, const wchar_t *label, const std::vector<std::wstring> &items,
                    int selected, int x, int y, int width) {
-    AddControl(parent, ui, L"STATIC", label, -1, SS_NOPREFIX, x, y, width, 20);
+    AddControl(parent, ui, L"STATIC", label, -1, SS_NOPREFIX, x, y, width, 24);
     HWND combo = AddControl(parent, ui, L"COMBOBOX", L"", id,
                             WS_TABSTOP | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
-                            x, y + 22, width, 190);
+                            x, y + 26, width, 190);
     for (const auto &text : items)
         SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str()));
     SendMessageW(combo, CB_SETCURSEL, std::clamp(selected, 0, static_cast<int>(items.size()) - 1), 0);
@@ -735,8 +735,8 @@ INT_PTR CALLBACK PowerPane::KeywordConfigProc(HWND dialog, UINT message, WPARAM 
             toolX += btn.w + 8;
         }
         const int footerY = 386;
-        AddButton(dialog, ui, IDCANCEL, L"取消", width - 212, footerY, 92, 34);
-        AddButton(dialog, ui, IDOK, L"确定", width - 108, footerY, 92, 34);
+        AddButton(dialog, ui, IDCANCEL, L"取消", width - 212, footerY, 92, 36);
+        AddButton(dialog, ui, IDOK, L"确定", width - 108, footerY, 92, 36);
 
         PopulateRules(dialog, *data, 0, -1);
         return TRUE;
@@ -969,21 +969,21 @@ INT_PTR CALLBACK PowerPane::KeywordRuleProc(HWND dialog, UINT message, WPARAM w,
         SetWindowTextW(dialog, L"关键字规则");
         const auto &ui = data->ui;
         const auto &rule = data->rule;
-        PositionDialog(dialog, ui, 504, 336);
+        PositionDialog(dialog, ui, 520, 336);
 
         std::vector<std::wstring> actionLabels;
         actionLabels.reserve(std::size(kActions));
         for (const auto item : kActions) actionLabels.emplace_back(PowerKeywordActionLabel(item));
 
-        AddField(dialog, ui, RuleFieldId, L"关键字", rule.keyword, 16, 14, 472);
-        AddComboField(dialog, ui, RuleFieldId + 1, L"捕获动作", actionLabels, ActionToIndex(rule.hitAction), 16, 78, 312);
-        AddField(dialog, ui, RuleFieldId + 2, L"捕获动作延迟 (ms)", std::to_wstring(rule.hitDelayMs), 340, 78, 148, true);
-        AddComboField(dialog, ui, RuleFieldId + 3, L"丢失动作", actionLabels, ActionToIndex(rule.missAction), 16, 142, 312);
-        AddField(dialog, ui, RuleFieldId + 4, L"丢失动作延迟 (ms)", std::to_wstring(rule.missDelayMs), 340, 142, 148, true);
-        AddField(dialog, ui, RuleFieldId + 5, L"关键字检测开始标志（可留空）", rule.begin, 16, 206, 230);
-        AddField(dialog, ui, RuleFieldId + 6, L"关键字检测结束标志（可留空）", rule.end, 258, 206, 230);
-        AddButton(dialog, ui, IDCANCEL, L"取消", 280, 282, 98, 34);
-        AddButton(dialog, ui, IDOK, L"确定", 390, 282, 98, 34);
+        AddField(dialog, ui, RuleFieldId, L"关键字", rule.keyword, 16, 14, 488);
+        AddComboField(dialog, ui, RuleFieldId + 1, L"捕获动作", actionLabels, ActionToIndex(rule.hitAction), 16, 78, 328);
+        AddField(dialog, ui, RuleFieldId + 2, L"捕获动作延迟 (ms)", std::to_wstring(rule.hitDelayMs), 356, 78, 148, true);
+        AddComboField(dialog, ui, RuleFieldId + 3, L"丢失动作", actionLabels, ActionToIndex(rule.missAction), 16, 142, 328);
+        AddField(dialog, ui, RuleFieldId + 4, L"丢失动作延迟 (ms)", std::to_wstring(rule.missDelayMs), 356, 142, 148, true);
+        AddField(dialog, ui, RuleFieldId + 5, L"关键字检测开始标志（可留空）", rule.begin, 16, 206, 238);
+        AddField(dialog, ui, RuleFieldId + 6, L"关键字检测结束标志（可留空）", rule.end, 266, 206, 238);
+        AddButton(dialog, ui, IDCANCEL, L"取消", 296, 282, 98, 36);
+        AddButton(dialog, ui, IDOK, L"确定", 406, 282, 98, 36);
 
         const int focusId = RuleFieldId + std::clamp(data->initialFocusField, 0, 6);
         if (HWND target = GetDlgItem(dialog, focusId)) SetFocus(target);
@@ -1040,11 +1040,11 @@ INT_PTR CALLBACK PowerPane::KeywordCommandProc(HWND dialog, UINT message, WPARAM
                       {TriggerLabel(PowerKeywordCommandTrigger::OnHit),
                        TriggerLabel(PowerKeywordCommandTrigger::OnMiss),
                        TriggerLabel(PowerKeywordCommandTrigger::Both)},
-                      static_cast<int>(cmd.trigger), 16, 78, 196);
-        AddField(dialog, ui, CmdFieldId + 2, L"命令延迟 (ms)", std::to_wstring(cmd.delayMs), 224, 78, 92, true);
-        AddField(dialog, ui, CmdFieldId + 3, L"发送间隔 (ms)", std::to_wstring(cmd.intervalMs), 328, 78, 92, true);
-        AddButton(dialog, ui, IDCANCEL, L"取消", 212, 212, 98, 34);
-        AddButton(dialog, ui, IDOK, L"确定", 322, 212, 98, 34);
+                      static_cast<int>(cmd.trigger), 16, 78, 172);
+        AddField(dialog, ui, CmdFieldId + 2, L"命令延迟 (ms)", std::to_wstring(cmd.delayMs), 200, 78, 104, true);
+        AddField(dialog, ui, CmdFieldId + 3, L"发送间隔 (ms)", std::to_wstring(cmd.intervalMs), 316, 78, 104, true);
+        AddButton(dialog, ui, IDCANCEL, L"取消", 212, 212, 98, 36);
+        AddButton(dialog, ui, IDOK, L"确定", 322, 212, 98, 36);
         if (HWND target = GetDlgItem(dialog, CmdFieldId)) SetFocus(target);
         return FALSE;
     }

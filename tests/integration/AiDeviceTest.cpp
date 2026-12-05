@@ -288,30 +288,86 @@ struct AiDeviceTestAccess {
                     const auto name = std::wstring(dark ? L"settings-dark-" : L"settings-light-") + page + L".png";
                     ui_test::SaveUiEvidence(h, name);
                 };
+                const auto sameRect = [](const RECT& a, const RECT& b) {
+                    return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+                };
+                RECT generalBounds{}, generalOk{}, generalCancel{};
+                GetWindowRect(h, &generalBounds);
+                GetWindowRect(GetDlgItem(h, IDOK), &generalOk);
+                GetWindowRect(GetDlgItem(h, IDCANCEL), &generalCancel);
+                Require(generalBounds.right - generalBounds.left > generalBounds.bottom - generalBounds.top,
+                        "Settings opens as a horizontal dialog");
+                MONITORINFO mon{sizeof(mon)};
+                if (GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mon)) {
+                    const int dragX = std::clamp(static_cast<int>(generalBounds.left + 48),
+                        static_cast<int>(mon.rcWork.left + 16),
+                        std::max(static_cast<int>(mon.rcWork.left + 16),
+                                 static_cast<int>(mon.rcWork.right - (generalBounds.right - generalBounds.left) - 16)));
+                    const int dragY = std::clamp(static_cast<int>(mon.rcWork.top + 88),
+                        static_cast<int>(mon.rcWork.top + 16),
+                        std::max(static_cast<int>(mon.rcWork.top + 16),
+                                 static_cast<int>(mon.rcWork.bottom - (generalBounds.bottom - generalBounds.top) - 16)));
+                    SetWindowPos(h, nullptr, dragX, dragY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    GetWindowRect(h, &generalBounds);
+                    GetWindowRect(GetDlgItem(h, IDOK), &generalOk);
+                    GetWindowRect(GetDlgItem(h, IDCANCEL), &generalCancel);
+                }
                 Require(IsWindowVisible(GetDlgItem(h, 2501)) && !IsWindowEnabled(GetDlgItem(h, 2503)) &&
-                        !IsWindowVisible(GetDlgItem(h, 2540)), "General default, session controls disabled");
+                        !IsWindowVisible(GetDlgItem(h, 2540)) && !IsWindowVisible(GetDlgItem(h, 2570)),
+                        "General default, session controls disabled");
                 capture(L"general");
                 click(2501);
                 click(2531);
-                Require(!IsWindowVisible(GetDlgItem(h, 2501)) && IsWindowVisible(GetDlgItem(h, 2521)), "Keyboard page and F2 select visible");
-                click(2540);
+                RECT keysBounds{}, keysOk{}, keysCancel{};
+                GetWindowRect(h, &keysBounds);
+                GetWindowRect(GetDlgItem(h, IDOK), &keysOk);
+                GetWindowRect(GetDlgItem(h, IDCANCEL), &keysCancel);
+                Require(sameRect(generalBounds, keysBounds) && sameRect(generalOk, keysOk) &&
+                        sameRect(generalCancel, keysCancel), "Settings dialog and footer must stay fixed on Shortcuts page");
+                Require(!IsWindowVisible(GetDlgItem(h, 2501)) && IsWindowVisible(GetDlgItem(h, 2521)) &&
+                        IsWindowVisible(GetDlgItem(h, 2540)) && IsWindowVisible(GetDlgItem(h, 2570)) &&
+                        IsWindowVisible(GetDlgItem(h, 2550)), "Keyboard page, display box, Modify and Clear buttons visible");
+                Require(MainWindow::ControlText(GetDlgItem(h, 2570)) == L"修改" &&
+                        MainWindow::ControlText(GetDlgItem(h, 2540)) == L"Ctrl+S",
+                        "Shortcut row starts read-only with Modify button");
+                SendMessageW(GetDlgItem(h, 2540), BM_CLICK, 0, 0);
+                Require(MainWindow::ControlText(GetDlgItem(h, 2570)) == L"修改" &&
+                        MainWindow::ControlText(GetDlgItem(h, 2540)) == L"Ctrl+S",
+                        "Clicking read-only shortcut box must not clear or enter recording");
+                click(2570);
                 capture(L"record");
-                Require(GetFocus() == GetDlgItem(h, 2540) && key(GetFocus(), 'C', true), "Record captures Ctrl+C via dialog navigation");
+                Require(GetFocus() == GetDlgItem(h, 2570) &&
+                        MainWindow::ControlText(GetDlgItem(h, 2570)) == L"取消" &&
+                        MainWindow::ControlText(GetDlgItem(h, 2540)) == L"请按键…",
+                        "Clicking Modify enters recording mode with Cancel button and prompt");
+                Require(key(GetFocus(), VK_ESCAPE, false) && IsWindowVisible(h) &&
+                        MainWindow::ControlText(GetDlgItem(h, 2570)) == L"修改" &&
+                        MainWindow::ControlText(GetDlgItem(h, 2540)) == L"Ctrl+S",
+                        "Escape cancels shortcut recording without closing settings");
+                click(2570);
+                Require(GetFocus() == GetDlgItem(h, 2570) && key(GetFocus(), 'C', true), "Modify captures Ctrl+C via dialog navigation");
                 click(IDOK);
                 Require(IsWindowVisible(h) && MainWindow::ControlText(GetDlgItem(h, 2560)).find(L"Ctrl+C") != std::wstring::npos,
                         "Reserved key explains conflict without applying draft");
                 click(2522);
-                click(2540);
-                Require(key(GetFocus(), 'T', true, true), "Record duplicate action");
+                click(2570);
+                Require(key(GetFocus(), 'T', true, true), "Modify duplicate action");
                 click(IDOK);
                 Require(MainWindow::ControlText(GetDlgItem(h, 2560)).find(L"Ctrl+Shift+T") != std::wstring::npos,
                         "Duplicate binding identifies conflict");
                 click(2522);
-                click(2540);
-                Require(key(GetFocus(), 'K', true), "Record valid custom save key");
+                click(2570);
+                Require(key(GetFocus(), 'K', true), "Modify valid custom save key");
                 click(2551);
                 click(2532);
-                Require(IsWindowVisible(GetDlgItem(h, IdSettingsMcpEnabled)) && !IsWindowVisible(GetDlgItem(h, 2540)), "MCP page selected");
+                RECT mcpBounds{}, mcpOk{}, mcpCancel{};
+                GetWindowRect(h, &mcpBounds);
+                GetWindowRect(GetDlgItem(h, IDOK), &mcpOk);
+                GetWindowRect(GetDlgItem(h, IDCANCEL), &mcpCancel);
+                Require(sameRect(generalBounds, mcpBounds) && sameRect(generalOk, mcpOk) &&
+                        sameRect(generalCancel, mcpCancel), "Settings dialog and footer must stay fixed on MCP page");
+                Require(IsWindowVisible(GetDlgItem(h, IdSettingsMcpEnabled)) && !IsWindowVisible(GetDlgItem(h, 2540)) &&
+                        !IsWindowVisible(GetDlgItem(h, 2570)), "MCP page selected");
                 capture(L"mcp");
                 if (!dark) {
                     click(IdSettingsMcpStart);
@@ -625,6 +681,254 @@ struct AiDeviceTestAccess {
         std::cout << "[PASS] Native notebook geometry, comment pixels in both palettes, plain text, scroll and undo/redo state\n";
     }
 
+    static void RunBoardSmokeLayout(HWND parent) {
+        BoardSmokeTest test;
+        BoardSmokePane pane;
+        std::wstring repo, ref;
+        Require(pane.Create(parent, test, [&](const auto& url, const auto& revision) {
+            repo = url;
+            ref = revision;
+        }), "Create native board smoke workspace");
+        const auto font = reinterpret_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+        for (const auto dpi : {96, 144}) {
+            pane.Theme(dpi == 144, dpi, font, font);
+            MoveWindow(pane.Handle(), 0, 0, MulDiv(770, dpi, 96), MulDiv(508, dpi, 96), TRUE);
+            const auto edit = FindWindowExW(pane.Handle(), nullptr, L"Edit", nullptr);
+            const auto action = FindWindowExW(pane.Handle(), nullptr, L"Button", L"开始测试");
+            const auto report = FindWindowExW(pane.Handle(), nullptr, L"Button", L"测试项");
+            Require(edit && action && report && IsWindowEnabled(report), "Native test inputs and early test tab exist");
+            pane.Targets(L"COM3", L"请选择电源");
+            Require(!IsWindowEnabled(action), "No start until both existing device cards are bound");
+            pane.Targets(L"COM3", L"");
+            pane.Choices(1, {{3, L"COM3"}, {4, L"COM4"}}, 3);
+            std::uint64_t selected = 0;
+            pane.selectionChanged = [&](size_t field, std::uint64_t id) { if (field == 1) selected = id; };
+            SendMessageW(pane.selectors_[1], CB_SETCURSEL, 2, 0);
+            SendMessageW(pane.Handle(), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(pane.selectors_[1]), CBN_SELCHANGE),
+                         reinterpret_cast<LPARAM>(pane.selectors_[1]));
+            Require(selected == 4, "Native selector submits stable session ID");
+            pane.selectionChanged = {};
+            const auto previousDivider = pane.divider_;
+            SendMessageW(pane.splitter_, WM_KEYDOWN, VK_RIGHT, 0);
+            Require(pane.divider_ > previousDivider, "Divider resizes the live columns with keyboard input");
+            SendMessageW(pane.splitter_, WM_KEYDOWN, VK_HOME, 0);
+            SetWindowTextW(edit, L"https://gitlab.example.invalid/board/test");
+            RECT left{}, right{};
+            GetWindowRect(action, &left);
+            GetWindowRect(report, &right);
+            Require(IsWindowEnabled(action) && left.right < right.left && left.bottom > right.bottom,
+                    "Configuration and output controls fit in separate columns");
+            SendMessageW(action, BM_CLICK, 0, 0);
+            Require(repo == L"https://gitlab.example.invalid/board/test" && ref == L"main",
+                    "Start submits the selected workspace inputs");
+        }
+        {
+            using State = BoardSmokeTest::State;
+            using Phase = BoardSmokeTest::Phase;
+            std::lock_guard<std::mutex> lock(test.viewMutex_);
+            test.view_.stage = L"等待板卡命令提示符";
+            test.view_.startedAt = GetTickCount64() - 402000;
+            test.view_.phases[static_cast<size_t>(Phase::Ready)] = {State::Running, L"等待 board>"};
+            test.view_.results.push_back({L"读取版本", L"version", L"commit=本轮提交", {}, State::Waiting, L"src/cli.c:42"});
+            ++test.view_.revision;
+            ++test.view_.resultsRevision;
+        }
+        pane.Refresh();
+        SendMessageW(pane.tabs_[1], BM_CLICK, 0, 0);
+        Require(!pane.TerminalSelected() && GetWindowLongPtrW(pane.report_, GWL_STYLE) & WS_VISIBLE,
+                "Cases are available before execution and terminal is deselected");
+        std::wstring reportText(GetWindowTextLengthW(pane.report_) + 1, L'\0');
+        GetWindowTextW(pane.report_, reportText.data(), static_cast<int>(reportText.size()));
+        Require(reportText.find(L"src/cli.c:42") != std::wstring::npos && reportText.find(L"version") != std::wstring::npos,
+                "Cases preserve source evidence and command");
+        const auto exported = BoardSmokePane::FormatLog(test.view_);
+        Require(exported.find(L"[串口记录]") != std::wstring::npos && exported.find(L"src/cli.c:42") != std::wstring::npos,
+                "Saved log includes serial evidence and test sources");
+        SendMessageW(pane.tabs_[2], BM_CLICK, 0, 0);
+        Require(!pane.TerminalSelected() && GetWindowLongPtrW(pane.log_, GWL_STYLE) & WS_VISIBLE,
+                "Server logs have an independent view");
+        SendMessageW(pane.tabs_[0], BM_CLICK, 0, 0);
+        Require(pane.TerminalSelected(), "Return to the shared terminal");
+        {
+            BoardSmokeTest worker;
+            PowerService power;
+            const auto priorAuthorization = PowerService::testEnabled_.exchange(true);
+            Require(Wait(power, power.Submit({{"type", "connect"}, {"backend", "simulation"}}))["state"] == "completed",
+                    "Connect simulated preflight supply");
+            Require(Wait(power, power.Submit({{"type", "batch"}, {"mode", "independent"},
+                      {"settings", Json::array({Json{{"channels", {1}}, {"voltage", 3.3}, {"current", 1.0}}})}}))["state"] == "completed",
+                    "Save simulated preflight parameters");
+            auto wire = std::make_unique<Transport>();
+            auto* transport = wire.get();
+            auto serial = std::make_shared<QueuedConnection>(std::move(wire));
+            std::wstring error;
+            Require(serial->Start({}, {}, error), "Start isolated serial transport");
+            BoardSmokeTest::Input input;
+            input.repo = "https://gitlab.example.invalid/board/test";
+            input.ref = "main";
+            input.serial = serial;
+            input.serialId = 1;
+            input.powerId = power.State().at("connectionId").get<std::string>();
+            const auto addresses = TftpServer::EnumerateLocalIps();
+            Require(!addresses.empty(), "Enumerate a local address for the controlled preflight");
+            input.tftpAddress = addresses.front();
+            input.channel = 1;
+            input.remote = [](const std::wstring& command, DWORD, std::string&, std::wstring&,
+                              const std::atomic_bool& cancel, const BoardSmokeTest::Output& output) {
+                if (command.rfind(L"bash -lc", 0) != 0) return true;
+                output("Git: checked out 0123456789012345678901234567890123456789\n");
+                const Json step{{"command", "version"}, {"expect", "commit={commit}"}, {"source", "src/cli.c:42"}};
+                auto plan = Json{{"version", step}, {"buildTime", {{"command", "built"}, {"expect", "built={build_time}"}}},
+                                 {"checks", Json::array({{{"name", "GPIO"}, {"command", "gpio read"}, {"expect", "GPIO=1"}}})}};
+                output("SERIALCTL_SMOKE_PLAN " + plan.dump() + "\nDocker: selected fixture\n");
+                const auto until = GetTickCount64() + 3000;
+                while (!cancel && GetTickCount64() < until) Sleep(10);
+                return false;
+            };
+            Require(worker.Start(std::move(input), power), "Start controlled pipeline");
+            BoardSmokeTest::View snapshot;
+            const auto until = GetTickCount64() + 3000;
+            do { worker.Snapshot(snapshot); if (snapshot.results.size() == 3) break; Sleep(10); }
+            while (GetTickCount64() < until);
+            const bool earlyPlan = snapshot.results.size() == 3 && snapshot.results.front().source == L"src/cli.c:42";
+            worker.Cancel();
+            worker.Join();
+            PowerService::testEnabled_ = priorAuthorization;
+            worker.Snapshot(snapshot);
+            Require(earlyPlan && snapshot.finished, "Plan is published during compilation and cancellation completes");
+            Require(snapshot.phases[static_cast<size_t>(BoardSmokeTest::Phase::Shutdown)].state == BoardSmokeTest::State::Skipped,
+                    "No output action is claimed when the run never powered a board");
+            Require(std::all_of(snapshot.results.begin(), snapshot.results.end(), [](const auto& row) {
+                return row.state == BoardSmokeTest::State::Skipped;
+            }) && transport->writes == 0, "Canceled pre-deploy cases stay unexecuted and no physical command is sent");
+            serial->Stop();
+        }
+        {
+            using Control = BoardSmokeTest::Control;
+            BoardSmokeTest worker;
+            BoardSmokeTest::Input input;
+            auto serial = std::make_shared<QueuedConnection>(std::make_unique<Transport>());
+            std::wstring error;
+            Require(serial->Start({}, {}, error), "Start serial fixture for boundary controls");
+            input.serial = serial;
+            worker.deadline_ = GetTickCount64() + 5000;
+            worker.running_ = true;
+            worker.TogglePause();
+            Require(worker.RunControl() == Control::PauseRequested, "Pause request waits for the worker boundary");
+            std::atomic_int outcomes{0};
+            const auto boundary = [&] {
+                try { worker.PauseAtBoundary(input); outcomes += 1; }
+                catch (const std::exception&) { outcomes += 10; }
+            };
+            const auto waitPaused = [&] {
+                const auto until = GetTickCount64() + 1500;
+                while (worker.RunControl() != Control::Paused && GetTickCount64() < until) Sleep(1);
+                return worker.RunControl() == Control::Paused;
+            };
+            std::thread first(boundary);
+            const bool paused = waitPaused();
+            const bool stayedAtBoundary = outcomes.load() == 0;
+            if (paused) worker.TogglePause(); else worker.Cancel();
+            first.join();
+            Require(paused && stayedAtBoundary && outcomes == 1, "Resume releases a paused worker");
+            worker.TogglePause();
+            std::thread second(boundary);
+            const bool pausedAgain = waitPaused();
+            worker.RequestCancel();
+            second.join();
+            Require(pausedAgain && outcomes == 11, "Cancel wakes a paused worker");
+            serial->Stop();
+        }
+        MainWindow main;
+        Require(main.Create(GetModuleHandleW(nullptr), SW_SHOWNOACTIVATE), "Create real workstation window");
+        auto session = std::make_unique<MainWindow::SessionState>();
+        session->id = 900;
+        session->mode = 1;
+        session->name = L"受控串口 COM4";
+        session->connection = std::make_shared<Transport>();
+        session->logger = std::make_shared<SessionLogger>();
+        main.sessions_.push_back(std::move(session));
+        main.SwitchSession(0);
+        main.boardSmokeVisible_ = true;
+        main.boardSmokeSerialId_ = 900;
+        main.boardSmokeTest_.view_ = test.view_;
+        main.boardSmokeTest_.view_.elapsedMs = 402000;
+        main.boardSmokeTest_.view_.log = L"[受控数据]\r\nGit: checked out fixture-commit\r\nDocker: build passed\r\n镜像写入完成，等待新固件命令入口\r\n";
+        for (size_t i = 0; i < 3; ++i)
+            main.boardSmokeTest_.view_.phases[i] = {BoardSmokeTest::State::Passed, L"受控证据已确认"};
+        ++main.boardSmokeTest_.view_.revision;
+        main.RefreshConnectionList();
+        SetWindowPos(main.window_, nullptr, 0, 0, Ui::Scale(1280), Ui::Scale(900), SWP_NOZORDER | SWP_NOACTIVATE);
+        main.boardSmokePane_.Targets(L"受控 COM4", L"受控界面回归数据");
+        main.boardSmokePane_.Choices(0, {{1, L"build-fixture"}}, 1);
+        main.boardSmokePane_.Choices(2, {{1, L"IT6332A · CH1"}}, 1);
+        main.boardSmokePane_.Choices(3, {{1, L"192.0.2.2"}}, 1);
+        main.SyncTerminalVisibility();
+        const Bytes boot{'B','o','o','t','i','n','g',' ', 'a','p','p','l','i','c','a','t','i','o','n','\r','\n'};
+        main.PostData(900, boot, CP_UTF8);
+        auto pump = [] {
+            MSG message{};
+            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+                if (message.message == WM_QUIT) continue;
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        };
+        const auto ready = GetTickCount64() + 1500;
+        while (GetTickCount64() < ready) {
+            pump();
+            if (main.sessions_.front()->terminal.PlainText(false).find(L"Booting application") != std::wstring::npos) break;
+            Sleep(1);
+        }
+        Require(main.sessions_.front()->terminal.PlainText(false).find(L"Booting application") != std::wstring::npos,
+                "Real receive dispatcher and parser deliver live board output to the workstation");
+        Require(IsWindowVisible(main.terminal_) && main.ActiveTerminalViewState() == main.sessions_.front().get(),
+                "Workstation displays the selected live session through the shared terminal");
+        auto& boardPane = main.boardSmokePane_;
+        const auto content = boardPane.ContentBounds();
+        RECT terminalBounds{};
+        GetWindowRect(main.terminal_, &terminalBounds);
+        MapWindowPoints(HWND_DESKTOP, boardPane.Handle(), reinterpret_cast<POINT*>(&terminalBounds), 2);
+        Require(EqualRect(&content, &terminalBounds) && content.left == boardPane.toolsFrame_.left &&
+                    content.right == boardPane.toolsFrame_.right,
+                "Terminal and toolbar frames share the exact same horizontal bounds");
+        const auto originalDivider = boardPane.Divider();
+        const auto grip = boardPane.splitter_;
+        SendMessageW(grip, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(4, 40));
+        SendMessageW(grip, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(44, 40));
+        Require(boardPane.Divider() == originalDivider && boardPane.pendingDivider_ > originalDivider,
+                "Dragging updates preview without moving real controls");
+        SendMessageW(grip, WM_LBUTTONUP, 0, MAKELPARAM(44, 40));
+        Require(boardPane.Divider() > originalDivider && main.boardDragDivider_ < 0 && GetCapture() != grip,
+                "Release commits the divider and clears the preview");
+        SendMessageW(grip, WM_KEYDOWN, VK_HOME, 0);
+        ui_test::SaveUiEvidence(main.window_, L"board-workstation-controlled-light.png");
+        ui_test::SaveUiEvidence(main.terminal_, L"board-workstation-terminal-control.png");
+        main.darkMode_ = true;
+        main.ApplyTheme();
+        main.boardSmokePane_.SelectTab(1);
+        Require(!IsWindowVisible(main.terminal_), "Cases hide the shared terminal");
+        ui_test::SaveUiEvidence(main.window_, L"board-workstation-controlled-dark-cases.png");
+        main.boardSmokePane_.SelectTab(2);
+        ui_test::SaveUiEvidence(main.window_, L"board-workstation-controlled-dark-commands.png");
+        SetWindowPos(main.window_, nullptr, 0, 0, Ui::Scale(1024), Ui::Scale(660), SWP_NOZORDER | SWP_NOACTIVATE);
+        main.boardSmokePane_.SelectTab(0);
+        Require(IsWindowVisible(main.terminal_), "Terminal restores after tab and window size changes");
+        ui_test::SaveUiEvidence(main.window_, L"board-workstation-controlled-narrow.png");
+        main.SwitchSession(0);
+        Require(GetParent(main.terminal_) == main.window_ && IsWindowVisible(main.terminal_),
+                "Normal serial page restores the shared terminal parent and visibility");
+        SendMessageW(main.window_, WM_CLOSE, 0, 0);
+        const auto closed = GetTickCount64() + 4000;
+        while (IsWindow(main.window_) && GetTickCount64() < closed) { pump(); Sleep(1); }
+        Require(!IsWindow(main.window_), "Close controlled workstation without hardware work");
+        Require(BoardSmokeTest::ValidSource("https://gitlab.example.invalid/board/test", "topic/test") &&
+                !BoardSmokeTest::ValidSource("https://token@gitlab.example.invalid/board/test", "main") &&
+                !BoardSmokeTest::ValidSource("https://gitlab.example.invalid/board/test", "--upload-pack"),
+                "Board smoke rejects embedded credentials and argument-like revisions");
+        std::cout << "[PASS] Board smoke native inputs and layout at 96 and 144 DPI.\n";
+    }
+
     static void RunTransferPaneLayout(HWND parent) {
         constexpr int dpi = 120;
         const auto font = CreateFontW(-MulDiv(13, dpi, 96), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
@@ -746,7 +1050,9 @@ struct AiDeviceTestAccess {
                         "TFTP top label must maintain clear spacing below tabs");
                 ShowWindow(tftp.Handle(), SW_HIDE);
                 SetWindowPos(xfer.Handle(), nullptr, 0, 0, width, 680, SWP_NOZORDER | SWP_SHOWWINDOW);
-                noOverlap(xferBody, 10);
+                noOverlap(xferBody, 7);
+                for (int id : {XferPane::EngineStatus, XferPane::Source, XferPane::Help})
+                    Require(!GetDlgItem(xferBody, id), "Xfer must omit persistent help and engine labels");
             }
             ui_test::SaveUiEvidence(xfer.Handle(), dark ? L"xfer-reflow-dark.png" : L"xfer-reflow-light.png",
                 [&](HDC dc) { Require(PrintWindow(xfer.Handle(), dc, PW_CLIENTONLY), "Capture native Xfer pane"); });
@@ -1272,7 +1578,10 @@ struct AiDeviceTestAccess {
         main.window_ = parent;
         main.receiveWindow_.store(parent, std::memory_order_release);
         main.instance_ = GetModuleHandleW(nullptr);
-        RECT size{0, 0, 1400, 850};
+        HDC screenDc = GetDC(nullptr);
+        const int screenDpi = screenDc ? GetDeviceCaps(screenDc, LOGPIXELSX) : 96;
+        if (screenDc) ReleaseDC(nullptr, screenDc);
+        RECT size{0, 0, std::max(1400, MulDiv(1000, screenDpi, 96)), std::max(850, MulDiv(650, screenDpi, 96))};
         AdjustWindowRectEx(&size, WS_OVERLAPPEDWINDOW, FALSE, 0);
         SetWindowPos(parent, nullptr, 0, 0, size.right - size.left, size.bottom - size.top, SWP_NOZORDER);
         RECT viewport{};
@@ -1317,20 +1626,43 @@ struct AiDeviceTestAccess {
         rightActionsInside();
         Require(!GetDlgItem(parent, 103), "Serial toolbar retained a separate Remote Serial button");
         main.pendingMode_ = 1;
+        main.remoteSerialHistory_ = {L"192.0.2.1", L"192.0.2.2", L"192.0.2.3", L"192.0.2.4", L"192.0.2.5"};
         const auto remote = CreateDialogParamW(main.instance_, MAKEINTRESOURCEW(IDD_CONNECTION), parent,
                                                MainWindow::ConnectionDialogProc, reinterpret_cast<LPARAM>(&main));
         Require(remote != nullptr && SendDlgItemMessageW(remote, IDC_SERIAL_LOCATION, CB_GETCURSEL, 0, 0) == 0,
                 "Serial connection dialog must default to Local");
+        RECT localWindowBounds{}, localOkBounds{}, localCancelBounds{};
+        GetWindowRect(remote, &localWindowBounds);
+        GetWindowRect(GetDlgItem(remote, IDOK), &localOkBounds);
+        GetWindowRect(GetDlgItem(remote, IDCANCEL), &localCancelBounds);
         SendDlgItemMessageW(remote, IDC_SERIAL_LOCATION, CB_SETCURSEL, 1, 0);
         SendMessageW(remote, WM_COMMAND, MAKEWPARAM(IDC_SERIAL_LOCATION, CBN_SELCHANGE),
                      reinterpret_cast<LPARAM>(GetDlgItem(remote, IDC_SERIAL_LOCATION)));
+        RECT remoteWindowBounds{}, remoteOkBounds{}, remoteCancelBounds{};
+        GetWindowRect(remote, &remoteWindowBounds);
+        GetWindowRect(GetDlgItem(remote, IDOK), &remoteOkBounds);
+        GetWindowRect(GetDlgItem(remote, IDCANCEL), &remoteCancelBounds);
+        Require(EqualRect(&localWindowBounds, &remoteWindowBounds) &&
+                EqualRect(&localOkBounds, &remoteOkBounds) &&
+                EqualRect(&localCancelBounds, &remoteCancelBounds),
+                "Serial dialog size, position, and footer buttons must stay fixed when switching Local/Remote");
         Require(main.pendingMode_ == 3 && !GetDlgItem(remote, 9010) &&
                     !(GetWindowLongPtrW(GetDlgItem(remote, IDC_PORT), GWL_STYLE) & WS_VISIBLE) &&
-                    MainWindow::ControlText(GetDlgItem(remote, IDC_HOST)).empty(),
+                    !(GetWindowLongPtrW(GetDlgItem(remote, IDC_HOST), GWL_STYLE) & WS_VISIBLE) &&
+                    MainWindow::ControlText(GetDlgItem(remote, IDC_REMOTE_SERIAL_IP)).empty(),
                 "Remote serial must show a blank IP field without a manual service port");
         RECT dialogBounds{};
         GetClientRect(remote, &dialogBounds);
-        for (int id : {IDC_HOST, IDC_SERIAL_REFRESH, IDC_SERIAL, IDC_DIALOG_ERROR, IDCANCEL, IDOK}) {
+        const auto ipCombo = GetDlgItem(remote, IDC_REMOTE_SERIAL_IP);
+        const auto connectAll = GetDlgItem(remote, IDC_REMOTE_SERIAL_CONNECT_ALL);
+        COMBOBOXINFO ipParts{sizeof(ipParts)};
+        Require((GetWindowLongPtrW(ipCombo, GWL_STYLE) & 3) == CBS_DROPDOWN &&
+                    GetComboBoxInfo(ipCombo, &ipParts) && ipParts.hwndItem &&
+                    SendMessageW(ipCombo, CB_GETCOUNT, 0, 0) == 5,
+                "One editable IP combo contains the five recent addresses");
+        Require((GetWindowLongPtrW(connectAll, GWL_STYLE) & WS_VISIBLE) && !IsWindowEnabled(connectAll),
+                "Remote-only Connect All button waits for discovery");
+        for (int id : {IDC_REMOTE_SERIAL_IP, IDC_REMOTE_SERIAL_CONNECT_ALL, IDC_SERIAL, IDC_DIALOG_ERROR, IDCANCEL, IDOK}) {
             RECT control{};
             GetWindowRect(GetDlgItem(remote, id), &control);
             MapWindowPoints(nullptr, remote, reinterpret_cast<POINT *>(&control), 2);
@@ -1345,24 +1677,23 @@ struct AiDeviceTestAccess {
             if (_wcsicmp(className, L"ComboBox") == 0 && (GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE))
                 ++visibleSelectors;
         }
-        Require(visibleSelectors == 2, "Remote dialog must show the location and discovered serial selectors");
+        Require(visibleSelectors == 3, "Remote dialog shows location, discovered ports and recent IPs");
         const int compactHeight = MulDiv(28, Ui::Dpi, 96);
-        for (int id : {IDC_SERIAL_LOCATION, IDC_SERIAL}) {
+        for (int id : {IDC_SERIAL_LOCATION, IDC_SERIAL, IDC_REMOTE_SERIAL_IP}) {
             RECT field{};
             GetWindowRect(GetDlgItem(remote, id), &field);
             Require(field.bottom - field.top == compactHeight, "Remote dropdown must retain the scaled 28 px field height");
         }
-        RECT hostField{}, remoteRefresh{};
-        auto hostFrame = reinterpret_cast<HWND>(GetPropW(GetDlgItem(remote, IDC_HOST), L"SerialCtl.FieldFrame"));
-        Require(hostFrame != nullptr, "Remote IP field frame missing");
-        GetWindowRect(hostFrame, &hostField);
-        GetWindowRect(GetDlgItem(remote, IDC_SERIAL_REFRESH), &remoteRefresh);
-        std::cout << "[REMOTE GEOMETRY] IP=" << hostField.left << ',' << hostField.top << ',' << hostField.right << ','
-                  << hostField.bottom << " refresh=" << remoteRefresh.left << ',' << remoteRefresh.top << ','
-                  << remoteRefresh.right << ',' << remoteRefresh.bottom << '\n';
-        Require(hostField.bottom - hostField.top == compactHeight && remoteRefresh.top == hostField.top &&
-                    remoteRefresh.bottom == hostField.bottom && remoteRefresh.left > hostField.right,
-                "Remote Refresh must align with IP field, never overlap the device dropdown");
+        RECT hostField{}, remotePort{};
+        GetWindowRect(ipCombo, &hostField);
+        GetWindowRect(GetDlgItem(remote, IDC_SERIAL), &remotePort);
+        RECT remoteLocation{};
+        GetWindowRect(GetDlgItem(remote, IDC_SERIAL_LOCATION), &remoteLocation);
+        Require(remoteLocation.top == hostField.top && remoteLocation.right < hostField.left,
+                "Remote connection mode and IP field share the first row");
+        Require(hostField.bottom - hostField.top == compactHeight && remotePort.left == remoteLocation.left &&
+                    remotePort.right == remoteLocation.right && remotePort.top > hostField.bottom,
+                "Remote fields use a two-column grid with equal dropdown widths");
         ShowWindow(remote, SW_SHOW);
         for (const bool dark : {false, true}) {
             main.darkMode_ = dark;
@@ -1374,7 +1705,14 @@ struct AiDeviceTestAccess {
         {
             test::Wsa sockets;
             test::Fixture gateway(7000, 7015);
-            SetDlgItemTextW(remote, IDC_HOST, L"127.0.0.1");
+            SendMessageW(ipCombo, CB_SETCURSEL, 0, 0);
+            SendMessageW(remote, WM_COMMAND, MAKEWPARAM(IDC_REMOTE_SERIAL_IP, CBN_SELENDOK),
+                         reinterpret_cast<LPARAM>(ipCombo));
+            Require(MainWindow::ControlText(ipCombo) == L"192.0.2.1" && !IsWindowEnabled(connectAll),
+                    "Choosing history fills the editable IP without connecting");
+            SendMessageW(ipParts.hwndItem, EM_SETSEL, 0, -1);
+            SendMessageW(ipParts.hwndItem, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"127.0.0.1"));
+            Require(MainWindow::ControlText(ipCombo) == L"127.0.0.1", "IP can be edited in the history combo");
             auto query = [&] {
                 main.DiscoverSharedSerialPorts(remote);
                 if (main.discoveryThread_.joinable()) main.discoveryThread_.join();
@@ -1383,16 +1721,44 @@ struct AiDeviceTestAccess {
                     main.HandleMessage(notification.message, notification.wParam, notification.lParam);
             };
             query();
-            Require(IsWindowEnabled(GetDlgItem(remote, IDOK)) && !main.pendingRemoteInstance_.empty() &&
-                        SendDlgItemMessageW(remote, IDC_SERIAL, CB_GETCOUNT, 0, 0) == 2,
+            Require(IsWindowEnabled(GetDlgItem(remote, IDOK)) && IsWindowEnabled(connectAll) &&
+                        !main.pendingRemoteInstance_.empty() && SendDlgItemMessageW(remote, IDC_SERIAL, CB_GETCOUNT, 0, 0) == 2,
                     "Native remote dialog failed to discover the controlled SerialCtl COM3/COM5 service");
             std::wstring error;
             Require(main.ReadConnectionDialog(remote, error) && main.pendingRemoteSerial_ == L"COM3" &&
                         main.pendingPort_ == gateway.server.Port(),
                     "Native remote dialog did not pin the discovered SerialCtl port");
+            Require(main.ReadConnectionDialog(remote, error, true) && main.remoteSerialBatch_.size() == 2 &&
+                        main.remoteSerialBatch_[0].find(L"COM3") == 0 && main.remoteSerialBatch_[1].find(L"COM5") == 0,
+                    "Open All selects only the discovered ports in order");
+            const auto pumpUntil = [&](auto ready, const char* message) {
+                const auto deadline = GetTickCount64() + 5000;
+                while (!ready() && GetTickCount64() < deadline) {
+                    MSG msg{};
+                    while (PeekMessageW(&msg, parent, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+                    Sleep(5);
+                }
+                Require(ready(), message);
+            };
+            main.ConnectNextRemoteSerial();
+            pumpUntil([&] { return !main.pendingSession_ && main.remoteSerialBatch_.empty(); },
+                      "Remote serial batch did not finish");
+            Require(main.sessions_.size() == 2 && main.sessions_[0]->remoteCom == L"COM3" &&
+                        main.sessions_[1]->remoteCom == L"COM5" &&
+                        main.sessions_[0]->connection->IsConnected() && main.sessions_[1]->connection->IsConnected(),
+                    "Open All connects both loopback fixture ports");
+            Require(main.remoteSerialHistory_.size() == 5 && main.remoteSerialHistory_.front() == L"127.0.0.1" &&
+                        main.remoteSerialHistory_.back() == L"192.0.2.4",
+                    "Two successes on the same IP retain one recent entry and evict the oldest IP");
+            main.DisconnectAll();
+            pumpUntil([&] { return !main.connectionCleanup_.Busy() &&
+                std::all_of(main.sessions_.begin(), main.sessions_.end(), [](const auto& session) { return session->disconnected; }); },
+                "Remote serial batch cleanup did not finish");
+            main.DisconnectAll();
+            Require(main.sessions_.empty(), "Remote serial batch fixture left a connection card");
             gateway.server.Stop();
             query();
-            Require(!IsWindowEnabled(GetDlgItem(remote, IDOK)) && main.pendingRemoteInstance_.empty() &&
+            Require(!IsWindowEnabled(GetDlgItem(remote, IDOK)) && !IsWindowEnabled(connectAll) && main.pendingRemoteInstance_.empty() &&
                         MainWindow::ControlText(GetDlgItem(remote, IDC_SERIAL)) == L"未发现可连接的串口" &&
                         !main.ReadConnectionDialog(remote, error),
                     "Missing SerialCtl service fabricated a connectable UDP fallback");
@@ -1415,14 +1781,16 @@ struct AiDeviceTestAccess {
                 SendDlgItemMessageW(local, IDC_FLOW, CB_GETCURSEL, 0, 0) == 0,
                 "Local serial form lost its 115200/8N1/no-flow defaults");
         for (const auto dialog : {local}) {
-            RECT bounds{}, refresh{}, selector{};
+            RECT bounds{}, selector{}, location{};
             GetClientRect(dialog, &bounds);
-            GetWindowRect(GetDlgItem(dialog, IDC_SERIAL_REFRESH), &refresh);
+            for (const int remoteId : {IDC_REMOTE_SERIAL_IP, IDC_REMOTE_SERIAL_CONNECT_ALL})
+                Require(!(GetWindowLongPtrW(GetDlgItem(dialog, remoteId), GWL_STYLE) & WS_VISIBLE),
+                        "Local serial mode hides both remote-only controls");
             GetWindowRect(GetDlgItem(dialog, IDC_SERIAL), &selector);
-            Require(refresh.top == selector.top && refresh.bottom == selector.bottom,
-                    "Serial Refresh must match final dropdown height");
-            Require(selector.right - selector.left > refresh.right - refresh.left + 180,
-                    "Hardware selector is still squeezed by Refresh");
+            GetWindowRect(GetDlgItem(dialog, IDC_SERIAL_LOCATION), &location);
+            Require(selector.top == location.top && location.right < selector.left &&
+                        std::abs((selector.right - selector.left) - (location.right - location.left)) <= 1,
+                    "Local mode and serial selectors share one row with equal field widths");
             for (const int id : {IDC_SERIAL_LOCATION, IDC_SERIAL, IDC_BAUD, IDC_DATABITS, IDC_PARITY, IDC_STOPBITS, IDC_FLOW}) {
                 RECT field{};
                 GetWindowRect(GetDlgItem(dialog, id), &field);
@@ -1736,12 +2104,12 @@ struct AiDeviceTestAccess {
             Require(!main.macro_.Running()&&transports[4]->writes==writes+1,"Same single Run action becomes Stop without sending the remaining command");
             Require(main.statusText_.find(L"已停止后续提交")!=std::wstring::npos,"Stop reports accepted count without claiming execution finished");
             Require(!main.notebook_.Repeat(),"Repeat is off by default");
-            main.notebook_.repeat_=true; main.notebook_.SetInterval(500);
-            main.RunNotebook(main.notebook_.SelectedCommands());
+            main.notebook_.SetInterval(500);
+            main.notebook_.action(5);
             Require(main.macro_.Running()&&main.notebookRepeating_,"Repeat must stay active after first submission");
             main.notebook_.action(1);
             const auto restartWrites=transports[4]->writes;
-            main.notebook_.action(1);
+            main.notebook_.action(5);
             Require(main.macro_.Running()&&transports[4]->writes==restartWrites+1,"Explicit immediate restart is not blocked by stale double-click suppression");
             const auto repeatDeadline=GetTickCount64()+4000;
             while(transports[4]->writes<restartWrites+3&&GetTickCount64()<repeatDeadline) {
@@ -1756,7 +2124,6 @@ struct AiDeviceTestAccess {
             const auto stoppedWrites=transports[4]->writes;
             main.SendNextCommandStep();
             Require(transports[4]->writes==stoppedWrites,"Late timer after stop cannot submit another line");
-            main.notebook_.repeat_=false;
             std::wstring manyRows;for(int i=0;i<80;++i)manyRows+=L"echo row-"+std::to_wstring(i)+L"\r\n";
             main.notebook_.SetText(manyRows);main.notebook_.SelectLine(63);
             Require(main.notebook_.SelectedCommands()==std::vector<std::wstring>{L"echo row-63"},"Native paragraph offsets must map to the correct complete row after many CRLF lines");
@@ -1796,17 +2163,37 @@ struct AiDeviceTestAccess {
             SendMessageW(main.notebook_.Editor(),WM_KEYDOWN,VK_RETURN,0);
             SendMessageW(main.notebook_.Editor(),WM_CHAR,L'\n',0);SetKeyboardState(originalKeys);
             Require(transports[4]->writes==beforeWrites+1&&main.notebook_.Text()==beforeShortcut,"Ctrl+Enter sends the whole caret line without inserting a newline");
-            main.notebook_.SetText(L"    echo hit-test    ");
+            main.notebook_.SetText(L"    echo hit-test    \r\n    \r\n# comment\r\necho last-row");
             main.notebook_.SetDoubleClick(true);
             const auto hitWrites=transports[4]->writes;
-            POINTL first{},end{};
-            SendMessageW(main.notebook_.Editor(),EM_POSFROMCHAR,reinterpret_cast<WPARAM>(&first),4);
-            SendMessageW(main.notebook_.Editor(),EM_POSFROMCHAR,reinterpret_cast<WPARAM>(&end),17);
-            for(const POINT point: {POINT{1,first.y+1},POINT{end.x+30,first.y+1},POINT{first.x+3,first.y+100}})
-                SendMessageW(main.notebook_.Editor(),WM_LBUTTONDBLCLK,MK_LBUTTON,MAKELPARAM(point.x,point.y));
-            Require(transports[4]->writes==hitWrites,"Indent, trailing blank and below-text double clicks never send");
-            SendMessageW(main.notebook_.Editor(),WM_LBUTTONDBLCLK,MK_LBUTTON,MAKELPARAM(first.x+2,first.y+1));
-            Require(transports[4]->writes==hitWrites+1,"Double click on actual text submits exactly one full line");
+            const HWND editor = main.notebook_.Editor();
+            const auto position = [&](int row, int offset = 0) {
+                POINTL point{};
+                const auto start = SendMessageW(editor, EM_LINEINDEX, row, 0);
+                SendMessageW(editor, EM_POSFROMCHAR, reinterpret_cast<WPARAM>(&point), start + offset);
+                return point;
+            };
+            const auto click = [&](int x, int y) {
+                SendMessageW(editor, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(x, y));
+            };
+            const auto first = position(0, 4);
+            const auto last = position(3);
+            RECT editorClient{};
+            GetClientRect(editor, &editorClient);
+            const int right = editorClient.right - 10;
+            click(1, first.y + 1);
+            click(right, position(1).y + 1);
+            click(right, position(2).y + 1);
+            click(right, last.y + 60);
+            main.notebook_.SetDoubleClick(false);
+            click(right, first.y + 1);
+            main.notebook_.SetDoubleClick(true);
+            Require(transports[4]->writes == hitWrites,
+                    "Indent, blank rows, comments, below-text and disabled double clicks never send");
+            click(right, first.y + 1);
+            Require(transports[4]->writes == hitWrites + 1, "Right-side double click sends the clicked command once");
+            click(right, last.y + 1);
+            Require(transports[4]->writes == hitWrites + 2, "Right-side double click also sends the final unterminated command");
             main.notebook_.SetText(L"# 调试\r\necho first\r\necho second\r\n");
             const auto restoredRows=CommandLines(main.notebook_.Text());
             main.notebook_.Selection(static_cast<LONG>(restoredRows[1].start+4),static_cast<LONG>(restoredRows[2].start+4));
@@ -2000,7 +2387,16 @@ struct AiDeviceTestAccess {
         }
         change.contentPreview = preview;
         change.diffText = "@@ -1,3 +1,4 @@\n-old\n+new\n+more\n int line_3 = 3;\n@@ -35,2 +36,2 @@\n int line_35 = 35;\n-int old_tail = 0;\n+int line_36 = 36;\n";
-        main.HandleAiFileChanges({change}, 77, change.changeId, true);
+        ai::FileChangeRecord artifact{};
+        artifact.changeId = "chg-dev-artifact";
+        artifact.path = "build/main.o";
+        artifact.action = "create";
+        artifact.turnSeq = 77;
+        main.HandleAiFileChanges({change, artifact}, 77, change.changeId, true);
+        Require(main.aiChangesPane_.TotalCount() == 1 &&
+                    main.aiChangesPane_.CurrentTurnCount() == 1 &&
+                    SendMessageW(GetDlgItem(main.aiChangesPane_.Handle(), AiChangesPane::FileComboBox), CB_GETCOUNT, 0, 0) == 1,
+                "Changes pane must exclude build/intermediate artifacts from file list and counts");
         Require(main.aiSidebarTab_ == MainWindow::AiSidebarTab::Changes &&
                     IsWindowVisible(main.aiChangesPane_.Handle()) && !IsWindowVisible(main.terminal_),
                 "AI file change focus did not show Changes pane");
@@ -2206,6 +2602,15 @@ struct AiDeviceTestAccess {
         RECT powerRect{},liveRect{};
         GetWindowRect(main.powerPane_.Handle(),&powerRect);GetWindowRect(main.terminal_,&liveRect);
         Require(std::abs((powerRect.right-powerRect.left)-(liveRect.right-liveRect.left))<=1,"Power monitor must start at independent 50:50 ratio");
+        const auto previousMonitor = main.powerMonitorSession_;
+        main.powerMonitorSession_.clear();
+        main.LayoutControls(viewport.right, viewport.bottom);
+        RECT emptyMonitor{};
+        GetWindowRect(main.terminal_, &emptyMonitor);
+        Require(IsWindowVisible(main.terminal_) && !main.ActiveTerminalViewState() && EqualRect(&liveRect, &emptyMonitor),
+                "Empty power monitor keeps the same terminal frame without binding to the active session");
+        main.powerMonitorSession_ = previousMonitor;
+        main.LayoutControls(viewport.right, viewport.bottom);
         for(bool dark : {false,true}) {
             main.darkMode_=dark; main.ApplyTheme();
             for(int tab : {90,91,92,93}) {
@@ -2222,6 +2627,14 @@ struct AiDeviceTestAccess {
         for (int i = 0; i < 3; ++i)
             SendMessageW(PowerControl(main.powerPane_.Handle(), 20 + i), BM_SETCHECK, i == 1 ? BST_UNCHECKED : BST_CHECKED, 0);
         Require(Wait(main.powerService_, main.powerService_.Submit({{"type", "connect"}, {"backend", "simulation"}}))["state"] == "completed", "Controlled power backend not connected");
+        Require(Wait(main.powerService_, main.powerService_.Submit({
+            {"type", "batch"},
+            {"mode", "independent"},
+            {"settings", Json::array({
+                Json{{"channels", {1}}, {"voltage", 5.0}, {"current", 1.0}},
+                Json{{"channels", {3}}, {"voltage", 3.3}, {"current", 1.0}}
+            })}
+        }))["state"] == "completed", "Confirm CH1 and CH3 parameters before power ON");
         auto state = main.AiDeviceRequest("power.get", {});
         Require(state["connected"] == true && state["selectedChannels"] == Json::array({1,3}), "Power status/GUI channel selection not exposed");
         Require(!state.contains("logPath") && !state.contains("testWrites"), "Power response leaked unrelated state");
@@ -2402,6 +2815,28 @@ struct AiDeviceTestAccess {
         Require(main.AiDeviceRequest("mcp:ui.panel", {{"name", "tftp"}}).value("ok", false) &&
                     !main.aiVisible_ && main.tftpPanelVisible_ && !main.rightPanelCollapsed_,
                 "Built-in MCP opens the visible TFTP panel from the AI page");
+        Require(IsWindowVisible(main.tftpPane_.Handle()) && IsWindowVisible(main.xferPane_.Handle()) &&
+                    IsWindowVisible(main.sharedTransferProgress_) &&
+                    main.transferTftpFrame_.bottom < main.transferSerialFrame_.top,
+                "Combined transfer page stacks TFTP and serial controls over a shared progress bar");
+        RECT transferTab{}, sharedProgress{};
+        GetWindowRect(main.xferTabButton_, &transferTab);
+        GetWindowRect(main.sharedTransferProgress_, &sharedProgress);
+        MapWindowPoints(nullptr, main.window_, reinterpret_cast<POINT*>(&transferTab), 2);
+        MapWindowPoints(nullptr, main.window_, reinterpret_cast<POINT*>(&sharedProgress), 2);
+        Require(main.transferTftpFrame_.top - transferTab.bottom ==
+                    main.transferSerialFrame_.top - main.transferTftpFrame_.bottom &&
+                    main.transferSerialFrame_.bottom <= sharedProgress.top &&
+                    main.transferSerialFrame_.bottom - main.transferSerialFrame_.top <= Ui::Scale(272),
+                "Transfer cards use equal gaps and the serial card does not stretch to the shared progress bar");
+        const bool transferTheme = main.darkMode_;
+        for (const bool dark : {false, true}) {
+            main.darkMode_ = dark;
+            main.ApplyTheme();
+            ui_test::SaveUiEvidence(main.window_, dark ? L"combined-transfer-dark.png" : L"combined-transfer-light.png");
+        }
+        main.darkMode_ = transferTheme;
+        main.ApplyTheme();
         Require(main.AiDeviceRequest("mcp:ui.panel", {{"name", "invalid"}}).contains("error") &&
                     main.tftpPanelVisible_, "Invalid MCP panel names leave the current panel selected");
         {
@@ -2541,6 +2976,10 @@ struct AiDeviceTestAccess {
         main.ShowPowerPage();
         Require(Wait(power, power.Submit({{"type", "connect"}, {"backend", "simulation"}}))["state"] == "completed",
                 "Connect the controlled power backend");
+        Require(Wait(power, power.Submit({{"type", "batch"},
+                                          {"mode", "independent"},
+                                          {"settings", Json::array({Json{{"channels", {1}}, {"voltage", 5.0}, {"current", 1.0}}})}}))["state"] == "completed",
+                "Confirm CH1 parameters before task");
         Require(Wait(power, power.Submit({{"type", "task"}, {"channels", {1}}, {"onMs", 200}, {"offMs", 60000}, {"count", 1}}))["state"] == "completed",
                 "Power task owns CH1");
         {
@@ -2801,6 +3240,7 @@ int main(int argc, char **argv) {
         else if (mode == "--command-notebook-ui") serialctl::AiDeviceTestAccess::RunCommandNotebookUi(parent);
         else if (mode == "--settings-shortcuts") serialctl::AiDeviceTestAccess::RunSettingsShortcuts(parent);
         else if (mode == "--transfer-layout") serialctl::AiDeviceTestAccess::RunTransferPaneLayout(parent);
+        else if (mode == "--board-smoke-layout") serialctl::AiDeviceTestAccess::RunBoardSmokeLayout(parent);
         else if (mode == "--ssh-save-layout") serialctl::AiDeviceTestAccess::RunSshSaveLayout(parent);
         else if (mode == "--serial-card-title") serialctl::AiDeviceTestAccess::RunSerialCardTitle();
         else if (mode == "--terminal-register") serialctl::AiDeviceTestAccess::RunTerminalRegisterUi(parent);

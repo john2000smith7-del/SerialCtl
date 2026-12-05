@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 #include <cwctype>
+#include <cwchar>
 #include <filesystem>
 #include <sstream>
 #include <system_error>
@@ -198,7 +199,7 @@ void CloseHiddenTftpDesktop(HDESK desk) {
 
 } // namespace
 
-TftpServer::TftpServer() {
+TftpServer::TftpServer(bool readOnly) : readOnly_(readOnly) {
     WSADATA wsa{};
     if (WSAStartup(MAKEWORD(2, 2), &wsa) == 0) {
         wsaInitialized_ = true;
@@ -404,7 +405,7 @@ bool TftpServer::SyncPublishedFilesLocked(std::wstring& error) {
     return true;
 }
 
-bool TftpServer::WriteIniLocked(const std::wstring& baseDir, const std::string& bindIp, uint16_t port, std::wstring& error) {
+bool TftpServer::WriteIniLocked(const std::wstring& baseDir, const std::string& bindIp, uint16_t port, bool gauges, std::wstring& error) {
     namespace fs = std::filesystem;
     const std::wstring safeBaseDir = ToAnsiCompatiblePath(baseDir);
     bool usedDefault = false;
@@ -426,10 +427,10 @@ bool TftpServer::WriteIniLocked(const std::wstring& baseDir, const std::string& 
         << "Negociate=1\r\n"
         << "PXECompatibility=0\r\n"
         << "DirText=0\r\n"
-        << "ShowProgressBar=0\r\n"
+        << "ShowProgressBar=" << gauges << "\r\n"
         << "Timeout=2\r\n"
         << "MaxRetransmit=5\r\n"
-        << "SecurityLevel=1\r\n"
+        << "SecurityLevel=" << (readOnly_ ? 3 : 1) << "\r\n"
         << "UnixStrings=1\r\n"
         << "Beep=0\r\n"
         << "VirtualRoot=0\r\n"
@@ -532,10 +533,6 @@ bool TftpServer::StartLocked(const std::string& bindIp, uint16_t port, std::wstr
         effectiveBaseDir = (fs::path(stagingDir_) / L"published_root").native();
     }
 
-    if (!WriteIniLocked(effectiveBaseDir, requestedIp, effectivePort, error)) {
-        return false;
-    }
-
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
     if (!job) {
         error = L"创建 tftp32 进程托管作业失败: " + Win32ErrorMessage(GetLastError());
@@ -551,6 +548,11 @@ bool TftpServer::StartLocked(const std::string& bindIp, uint16_t port, std::wstr
     }
 
     HiddenDesktopHandle hiddenDesk = CreateHiddenTftpDesktop(g_tftpInstanceSeq.fetch_add(1));
+    if (!WriteIniLocked(effectiveBaseDir, requestedIp, effectivePort, hiddenDesk.desk != nullptr, error)) {
+        CloseHandle(job);
+        CloseHiddenTftpDesktop(hiddenDesk.desk);
+        return false;
+    }
 
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -796,7 +798,59 @@ size_t TftpServer::PublishedCount() const {
 }
 
 std::vector<TftpTransferStatus> TftpServer::ListTransfers() const {
-    return {};
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<TftpTransferStatus> transfers;
+    if (!running_ || !hiddenDesktop_ || !processId_) return transfers;
+    const auto user32 = LoadLibraryW(L"user32.dll");
+    if (!user32) return transfers;
+    const auto enumerate = reinterpret_cast<decltype(&EnumDesktopWindows)>(GetProcAddress(user32, "EnumDesktopWindows"));
+    struct Probe {
+        DWORD process;
+        std::vector<TftpTransferStatus>& transfers;
+        decltype(&GetWindowThreadProcessId) owner;
+        decltype(&GetDlgItem) child;
+        decltype(&GetWindowTextW) title;
+        decltype(&SendMessageTimeoutW) read;
+        ULONGLONG deadline = GetTickCount64() + 40;
+
+        static BOOL CALLBACK Visit(HWND hwnd, LPARAM context) {
+            auto& probe = *reinterpret_cast<Probe*>(context);
+            if (GetTickCount64() >= probe.deadline) return FALSE;
+            DWORD process = 0;
+            probe.owner(hwnd, &process);
+            if (process != probe.process) return TRUE;
+            // Tftpd32's server transfer dialog exposes file size and byte counters.
+            auto size = probe.child(hwnd, 1201);
+            auto stats = probe.child(hwnd, 1202);
+            if (!size || !stats) {
+                size = probe.child(hwnd, 1281);
+                stats = probe.child(hwnd, 1282);
+            }
+            if (!size || !stats) return TRUE;
+            wchar_t sizeText[80]{}, statsText[128]{}, titleText[384]{};
+            DWORD_PTR length = 0;
+            if (!probe.read(size, WM_GETTEXT, 80, reinterpret_cast<LPARAM>(sizeText), SMTO_ABORTIFHUNG, 10, &length) ||
+                wcsncmp(sizeText, L"File size : ", 12) != 0) return TRUE;
+            probe.read(stats, WM_GETTEXT, 128, reinterpret_cast<LPARAM>(statsText), SMTO_ABORTIFHUNG, 10, &length);
+            probe.title(hwnd, titleText, 384);
+            TftpTransferStatus transfer;
+            transfer.transferId = reinterpret_cast<uintptr_t>(hwnd);
+            transfer.totalBytes = wcstoull(sizeText + 12, nullptr, 10);
+            transfer.sentBytes = wcstoull(statsText, nullptr, 10);
+            transfer.phase = "running";
+            transfer.tftpName = WideToMultiByte(titleText, CP_UTF8);
+            probe.transfers.push_back(std::move(transfer));
+            return TRUE;
+        }
+    } probe{processId_, transfers,
+            reinterpret_cast<decltype(Probe::owner)>(GetProcAddress(user32, "GetWindowThreadProcessId")),
+            reinterpret_cast<decltype(Probe::child)>(GetProcAddress(user32, "GetDlgItem")),
+            reinterpret_cast<decltype(Probe::title)>(GetProcAddress(user32, "GetWindowTextW")),
+            reinterpret_cast<decltype(Probe::read)>(GetProcAddress(user32, "SendMessageTimeoutW"))};
+    if (enumerate && probe.owner && probe.child && probe.title && probe.read)
+        enumerate(hiddenDesktop_, Probe::Visit, reinterpret_cast<LPARAM>(&probe));
+    FreeLibrary(user32);
+    return transfers;
 }
 
 bool TftpServer::CancelTransfer(uint64_t /*transferId*/) {
@@ -804,7 +858,7 @@ bool TftpServer::CancelTransfer(uint64_t /*transferId*/) {
 }
 
 size_t TftpServer::ActiveTransferCount() const {
-    return 0;
+    return ListTransfers().size();
 }
 
 } // namespace serialctl

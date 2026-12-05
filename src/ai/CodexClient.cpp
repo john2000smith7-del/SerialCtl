@@ -11,19 +11,111 @@
 namespace serialctl::ai {
 namespace {
 const wchar_t *SettingsKey = L"Software\\SerialCtl\\AI";
+std::wstring TrimGatewayString(std::wstring text) {
+    while (!text.empty() && iswspace(text.front())) text.erase(text.begin());
+    while (!text.empty() && iswspace(text.back())) text.pop_back();
+    return text;
+}
 std::wstring CredentialName(const ServerSettings &s) {
     return L"SerialCtl/AI/" + s.host + L":" + std::to_wstring(s.port) + L"/" + s.username;
 }
+std::wstring GatewayCredentialName(const ServerSettings &s) {
+    return L"SerialCtl/AI/Gateway/" + NormalizeGatewayBaseUrl(s.gatewayBaseUrl);
+}
 std::wstring WorkspaceName(const ServerSettings& s) {
+    const auto mode = EffectiveConnectionMode(s);
     auto host=s.host;for(auto& ch:host)ch=static_cast<wchar_t>(towlower(ch));
-    std::wstring endpoint = s.localMode ? L"local" : (host+L":"+std::to_wstring(s.port)+L"/"+s.username);
-    if (s.provider == AiProvider::Antigravity) endpoint = L"agy:" + endpoint;
+    std::wstring endpoint;
+    if (mode == AiConnectionMode::Gateway) {
+        endpoint = L"gw:" + NormalizeGatewayBaseUrl(s.gatewayBaseUrl);
+    } else if (mode == AiConnectionMode::LocalCli) {
+        endpoint = L"local";
+        if (s.provider == AiProvider::Antigravity) endpoint = L"agy:" + endpoint;
+    } else {
+        endpoint = host + L":" + std::to_wstring(s.port) + L"/" + s.username;
+        if (s.provider == AiProvider::Antigravity) endpoint = L"agy:" + endpoint;
+    }
     // Registry value names are case-insensitive; encode account bytes so Linux
     // and linux cannot share a workspace entry accidentally.
     constexpr wchar_t digits[]=L"0123456789abcdef";
     std::wstring name;
     for(const auto ch:endpoint)for(int shift:{12,8,4,0})name+=digits[(static_cast<unsigned>(ch)>>shift)&15];
     return name;
+}
+bool ValidateGatewayUrl(const std::wstring &raw, std::wstring &error) {
+    const auto url = NormalizeGatewayBaseUrl(raw);
+    if (url.empty()) {
+        error = L"请输入 API 网关地址（例如 https://www.heiyucode.com/v1）";
+        return false;
+    }
+    if (url.size() > 2048 || std::any_of(url.begin(), url.end(), [](wchar_t c) {
+            return c <= 32 || c >= 127 || c == L'\\' || c == L'@' || c == L'?' || c == L'#';
+        })) {
+        error = L"API 网关地址包含无效字符或长度超出限制";
+        return false;
+    }
+    auto startsWithCI = [&](const wchar_t *prefix, size_t len) {
+        if (url.size() < len) return false;
+        for (size_t i = 0; i < len; ++i)
+            if (towlower(url[i]) != prefix[i]) return false;
+        return true;
+    };
+    size_t schemeLen = 0;
+    if (startsWithCI(L"https://", 8)) schemeLen = 8;
+    else if (startsWithCI(L"http://", 7)) schemeLen = 7;
+    else {
+        error = L"API 网关地址必须以 http:// 或 https:// 开头";
+        return false;
+    }
+    const size_t slash = url.find(L'/', schemeLen);
+    const std::wstring authority = slash == std::wstring::npos ? url.substr(schemeLen) : url.substr(schemeLen, slash - schemeLen);
+    if (authority.empty()) {
+        error = L"API 网关地址缺少主机名";
+        return false;
+    }
+    if (authority.front() == L'[') {
+        const size_t closeBracket = authority.find(L']');
+        if (closeBracket == std::wstring::npos || closeBracket <= 1) {
+            error = L"API 网关 IPv6 地址格式无效";
+            return false;
+        }
+        if (closeBracket + 1 < authority.size()) {
+            if (authority[closeBracket + 1] != L':' || closeBracket + 2 >= authority.size()) {
+                error = L"API 网关端口格式无效";
+                return false;
+            }
+            const auto portStr = authority.substr(closeBracket + 2);
+            unsigned long portVal = 0;
+            for (wchar_t c : portStr) {
+                if (c < L'0' || c > L'9') { error = L"API 网关端口必须为 1–65535"; return false; }
+                portVal = portVal * 10 + static_cast<unsigned long>(c - L'0');
+                if (portVal > 65535) { error = L"API 网关端口必须为 1–65535"; return false; }
+            }
+            if (portVal == 0) { error = L"API 网关端口必须为 1–65535"; return false; }
+        }
+    } else {
+        const size_t colon = authority.find(L':');
+        const std::wstring host = colon == std::wstring::npos ? authority : authority.substr(0, colon);
+        if (host.empty() || host.size() > 253) {
+            error = L"API 网关主机名无效";
+            return false;
+        }
+        if (colon != std::wstring::npos) {
+            if (authority.find(L':', colon + 1) != std::wstring::npos || colon + 1 >= authority.size()) {
+                error = L"API 网关端口格式无效";
+                return false;
+            }
+            const auto portStr = authority.substr(colon + 1);
+            unsigned long portVal = 0;
+            for (wchar_t c : portStr) {
+                if (c < L'0' || c > L'9') { error = L"API 网关端口必须为 1–65535"; return false; }
+                portVal = portVal * 10 + static_cast<unsigned long>(c - L'0');
+                if (portVal > 65535) { error = L"API 网关端口必须为 1–65535"; return false; }
+            }
+            if (portVal == 0) { error = L"API 网关端口必须为 1–65535"; return false; }
+        }
+    }
+    return true;
 }
 std::wstring ReadString(HKEY key, const wchar_t *name) {
     DWORD type = 0, size = 0;
@@ -176,6 +268,12 @@ bool ResolveLocalCli(AiProvider provider, std::wstring &application, std::wstrin
     return true;
 }
 } // namespace
+std::wstring NormalizeGatewayBaseUrl(std::wstring url) {
+    url = TrimGatewayString(std::move(url));
+    while (url.size() > 8 && url.back() == L'/')
+        url.pop_back();
+    return url;
+}
 bool IsAuthenticationFailure(const std::wstring &message) {
     return IsPuttyAuthenticationFailure(message);
 }
@@ -185,8 +283,35 @@ bool ForgetSavedServerPassword(const ServerSettings &s, std::wstring &error) {
     error = L"无法删除旧的 Windows 密码凭据：" + Win32ErrorMessage();
     return false;
 }
+bool ForgetSavedGatewayApiKey(const ServerSettings &s, std::wstring &error) {
+    if (CredDeleteW(GatewayCredentialName(s).c_str(), CRED_TYPE_GENERIC, 0) || GetLastError() == ERROR_NOT_FOUND)
+        return true;
+    error = L"无法删除旧的 Windows API Key 凭据：" + Win32ErrorMessage();
+    return false;
+}
 bool ValidateServer(const ServerSettings &s, std::wstring &error) {
-    if (s.localMode) {
+    const auto mode = EffectiveConnectionMode(s);
+    if (mode == AiConnectionMode::Gateway) {
+        if (!ValidateGatewayUrl(s.gatewayBaseUrl, error))
+            return false;
+        const auto key = TrimGatewayString(s.gatewayApiKey);
+        if (key.empty()) {
+            error = L"请输入 API Key";
+            return false;
+        }
+        if (s.gatewayApiKey.size() > 4096 || s.gatewayApiKey.find_first_of(L"\r\n") != std::wstring::npos ||
+            s.gatewayApiKey.find(L'\0') != std::wstring::npos) {
+            error = L"API Key 格式无效（不支持换行）";
+            return false;
+        }
+        if (s.gatewayModel.size() > 256 || s.gatewayModel.find_first_of(L"\r\n") != std::wstring::npos ||
+            s.gatewayModel.find(L'\0') != std::wstring::npos) {
+            error = L"模型名称格式无效";
+            return false;
+        }
+        return true;
+    }
+    if (mode == AiConnectionMode::LocalCli) {
         if (s.workingDirectory.size() > 4096 ||
             s.workingDirectory.find_first_of(L"\r\n") != std::wstring::npos ||
             s.workingDirectory.find(L'\0') != std::wstring::npos) {
@@ -220,39 +345,66 @@ ServerSettings LoadServerSettings() {
     ServerSettings s;
     s.username = L"linux";
     HKEY key = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, SettingsKey, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) {
-        s.platformMode=true;return s;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, SettingsKey, 0, KEY_QUERY_VALUE, &key) == ERROR_SUCCESS) {
+        s.host = ReadString(key, L"Host");
+        s.employeeNumber = ReadString(key, L"EmployeeNumber");
+        s.platformMode = !s.employeeNumber.empty();
+        s.username = ReadString(key, L"Username");
+        if (s.username.empty()) s.username = L"linux";
+        s.workingDirectory = ReadString(key, L"WorkingDirectory");
+        if (s.workingDirectory.empty()) s.workingDirectory = L"/home/linux/workspace";
+        DWORD port = 22, size = sizeof(port), type = REG_DWORD;
+        RegQueryValueExW(key, L"Port", nullptr, &type, reinterpret_cast<BYTE *>(&port), &size);
+        s.port = port > 0 && port <= 65535 ? port : 22;
+        DWORD provider = 0;
+        size = sizeof(provider); type = REG_DWORD;
+        if (RegQueryValueExW(key, L"Provider", nullptr, &type, reinterpret_cast<BYTE *>(&provider), &size) == ERROR_SUCCESS &&
+            type == REG_DWORD)
+            s.provider = provider == 1 ? AiProvider::Antigravity : AiProvider::Codex;
+        DWORD localMode = 0;
+        size = sizeof(localMode); type = REG_DWORD;
+        if (RegQueryValueExW(key, L"LocalMode", nullptr, &type, reinterpret_cast<BYTE *>(&localMode), &size) == ERROR_SUCCESS &&
+            type == REG_DWORD)
+            s.localMode = localMode != 0;
+        const auto gwUrl = NormalizeGatewayBaseUrl(ReadString(key, L"GatewayBaseUrl"));
+        if (!gwUrl.empty()) s.gatewayBaseUrl = gwUrl;
+        const auto gwModel = TrimGatewayString(ReadString(key, L"GatewayModel"));
+        if (!gwModel.empty()) s.gatewayModel = gwModel;
+        DWORD connMode = 0;
+        size = sizeof(connMode); type = REG_DWORD;
+        if (RegQueryValueExW(key, L"ConnectionMode", nullptr, &type, reinterpret_cast<BYTE *>(&connMode), &size) == ERROR_SUCCESS &&
+            type == REG_DWORD && connMode <= 2) {
+            s.connectionMode = static_cast<AiConnectionMode>(connMode);
+            s.localMode = (s.connectionMode == AiConnectionMode::LocalCli);
+        } else {
+            s.connectionMode = s.localMode ? AiConnectionMode::LocalCli
+                                           : (!s.host.empty() ? AiConnectionMode::RemoteSsh : AiConnectionMode::Gateway);
+        }
+        if (s.platformMode && !PlatformSshPort(s.employeeNumber, s.port)) {
+            s.platformMode = false;
+            s.employeeNumber.clear();
+        }
+        RegCloseKey(key);
     }
-    s.host = ReadString(key, L"Host");
-    s.employeeNumber=ReadString(key,L"EmployeeNumber");
-    s.platformMode=!s.employeeNumber.empty();
-    s.username = ReadString(key, L"Username");
-    if (s.username.empty()) s.username = L"linux";
-    s.workingDirectory = ReadString(key, L"WorkingDirectory");
-    if (s.workingDirectory.empty()) s.workingDirectory = L"/home/linux/workspace";
-    DWORD port = 22, size = sizeof(port), type = REG_DWORD;
-    RegQueryValueExW(key, L"Port", nullptr, &type, reinterpret_cast<BYTE *>(&port), &size);
-    s.port = port > 0 && port <= 65535 ? port : 22;
-    DWORD provider = 0;
-    size = sizeof(provider); type = REG_DWORD;
-    if (RegQueryValueExW(key, L"Provider", nullptr, &type, reinterpret_cast<BYTE *>(&provider), &size) == ERROR_SUCCESS &&
-        type == REG_DWORD)
-        s.provider = provider == 1 ? AiProvider::Antigravity : AiProvider::Codex;
-    DWORD localMode = 0;
-    size = sizeof(localMode); type = REG_DWORD;
-    if (RegQueryValueExW(key, L"LocalMode", nullptr, &type, reinterpret_cast<BYTE *>(&localMode), &size) == ERROR_SUCCESS &&
-        type == REG_DWORD)
-        s.localMode = localMode != 0;
-    if(s.platformMode && !PlatformSshPort(s.employeeNumber,s.port)) {s.platformMode=false;s.employeeNumber.clear();}
-    RegCloseKey(key);
     PCREDENTIALW credential = nullptr;
-    if (CredReadW(CredentialName(s).c_str(), CRED_TYPE_GENERIC, 0, &credential)) {
+    if (!s.host.empty() && CredReadW(CredentialName(s).c_str(), CRED_TYPE_GENERIC, 0, &credential)) {
         if (credential->CredentialBlobSize <= 2048 && credential->CredentialBlobSize % sizeof(wchar_t) == 0) {
             s.password.assign(reinterpret_cast<wchar_t *>(credential->CredentialBlob),
                               credential->CredentialBlobSize / sizeof(wchar_t));
             s.rememberPassword = true;
         }
         CredFree(credential);
+    }
+    if (!s.gatewayBaseUrl.empty()) {
+        PCREDENTIALW gwCred = nullptr;
+        if (CredReadW(GatewayCredentialName(s).c_str(), CRED_TYPE_GENERIC, 0, &gwCred)) {
+            if (gwCred->CredentialBlobSize <= 8192 && gwCred->CredentialBlobSize % sizeof(wchar_t) == 0) {
+                s.gatewayApiKey.assign(reinterpret_cast<wchar_t *>(gwCred->CredentialBlob),
+                                       gwCred->CredentialBlobSize / sizeof(wchar_t));
+                s.rememberGatewayKey = true;
+            }
+            CredFree(gwCred);
+        }
     }
     return s;
 }
@@ -266,7 +418,7 @@ std::wstring WorkspaceForServer(const ServerSettings& s) {
 }
 WorkspaceSettings LoadWorkspaceSettings(const ServerSettings *activeServer) {
     WorkspaceSettings ws;
-    ws.remoteDirectory = activeServer && !activeServer->localMode && !activeServer->host.empty()
+    ws.remoteDirectory = activeServer && UsesRemoteSsh(*activeServer) && !activeServer->host.empty()
                              ? WorkspaceForServer(*activeServer)
                              : L"/home/linux/workspace";
 
@@ -288,7 +440,7 @@ WorkspaceSettings LoadWorkspaceSettings(const ServerSettings *activeServer) {
         }
         ws.localDirectory = ReadString(key, L"LocalDirectory");
         const auto savedRemote = ReadString(key, L"RemoteDirectory");
-        if (!savedRemote.empty() && (!activeServer || activeServer->localMode || activeServer->host.empty())) {
+        if (!savedRemote.empty() && (!activeServer || !UsesRemoteSsh(*activeServer) || activeServer->host.empty())) {
             ws.remoteDirectory = savedRemote;
         }
         const auto sshSid = ReadString(key, L"RemoteSshSessionId");
@@ -328,7 +480,7 @@ bool SaveWorkspaceSettings(const WorkspaceSettings &ws, const ServerSettings *ac
                               ws.remoteSshSessionId.size(), CP_UTF8));
         RegCloseKey(key);
     }
-    if (result == ERROR_SUCCESS && activeServer && !activeServer->localMode && !activeServer->host.empty() &&
+    if (result == ERROR_SUCCESS && activeServer && UsesRemoteSsh(*activeServer) && !activeServer->host.empty() &&
         !ws.remoteDirectory.empty() && ws.remoteDirectory.front() == L'/') {
         HKEY spaces = nullptr;
         result = RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\SerialCtl\\AI\\Workspaces", 0, nullptr, 0,
@@ -348,6 +500,9 @@ bool SaveWorkspaceSettings(const WorkspaceSettings &ws, const ServerSettings *ac
 }
 bool SaveServerSettings(const ServerSettings &s, std::wstring &error) {
     const auto previous = LoadServerSettings();
+    const auto effectiveMode = EffectiveConnectionMode(s);
+    const auto normGwUrl = NormalizeGatewayBaseUrl(s.gatewayBaseUrl);
+    const auto trimmedGwModel = TrimGatewayString(s.gatewayModel);
     HKEY key = nullptr;
     LONG result = RegCreateKeyExW(HKEY_CURRENT_USER, SettingsKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr);
     if (result == ERROR_SUCCESS) {
@@ -359,19 +514,25 @@ bool SaveServerSettings(const ServerSettings &s, std::wstring &error) {
         set(L"Host", s.host);
         set(L"Username", s.username);
         set(L"WorkingDirectory", s.workingDirectory);
-        set(L"EmployeeNumber",s.platformMode?s.employeeNumber:L"");
+        set(L"EmployeeNumber", s.platformMode ? s.employeeNumber : L"");
+        set(L"GatewayBaseUrl", normGwUrl);
+        set(L"GatewayModel", trimmedGwModel);
+        // Never write s.gatewayApiKey or s.password to registry.
         DWORD port = s.port;
         if (result == ERROR_SUCCESS)
             result = RegSetValueExW(key, L"Port", 0, REG_DWORD, reinterpret_cast<const BYTE *>(&port), sizeof(port));
         DWORD provider = s.provider == AiProvider::Antigravity ? 1u : 0u;
         if (result == ERROR_SUCCESS)
             result = RegSetValueExW(key, L"Provider", 0, REG_DWORD, reinterpret_cast<const BYTE *>(&provider), sizeof(provider));
-        DWORD localMode = s.localMode ? 1u : 0u;
+        DWORD localMode = effectiveMode == AiConnectionMode::LocalCli ? 1u : 0u;
         if (result == ERROR_SUCCESS)
             result = RegSetValueExW(key, L"LocalMode", 0, REG_DWORD, reinterpret_cast<const BYTE *>(&localMode), sizeof(localMode));
+        DWORD connMode = static_cast<DWORD>(effectiveMode);
+        if (result == ERROR_SUCCESS)
+            result = RegSetValueExW(key, L"ConnectionMode", 0, REG_DWORD, reinterpret_cast<const BYTE *>(&connMode), sizeof(connMode));
         RegCloseKey(key);
     }
-    if (result == ERROR_SUCCESS && !s.workingDirectory.empty()) {
+    if (result == ERROR_SUCCESS && effectiveMode == AiConnectionMode::RemoteSsh && !s.workingDirectory.empty()) {
         HKEY spaces=nullptr;
         result=RegCreateKeyExW(HKEY_CURRENT_USER,L"Software\\SerialCtl\\AI\\Workspaces",0,nullptr,0,KEY_SET_VALUE,nullptr,&spaces,nullptr);
         if(result==ERROR_SUCCESS) {
@@ -396,6 +557,26 @@ bool SaveServerSettings(const ServerSettings &s, std::wstring &error) {
         c.CredentialBlobSize = static_cast<DWORD>(s.password.size() * sizeof(wchar_t));
         if (!CredWriteW(&c, 0)) {
             error = L"Windows 凭据存储失败；未将密码写入设置：" + Win32ErrorMessage();
+            return false;
+        }
+    }
+    const auto prevGwName = GatewayCredentialName(previous);
+    const auto currGwName = GatewayCredentialName(s);
+    if (!s.rememberGatewayKey || prevGwName != currGwName) {
+        CredDeleteW(prevGwName.c_str(), CRED_TYPE_GENERIC, 0);
+        CredDeleteW(currGwName.c_str(), CRED_TYPE_GENERIC, 0);
+    }
+    if (s.rememberGatewayKey && !normGwUrl.empty()) {
+        CREDENTIALW gc{};
+        gc.Type = CRED_TYPE_GENERIC;
+        gc.Persist = CRED_PERSIST_LOCAL_MACHINE;
+        auto gname = currGwName;
+        gc.TargetName = gname.data();
+        gc.UserName = const_cast<wchar_t *>(L"gateway");
+        gc.CredentialBlob = reinterpret_cast<BYTE *>(const_cast<wchar_t *>(s.gatewayApiKey.data()));
+        gc.CredentialBlobSize = static_cast<DWORD>(s.gatewayApiKey.size() * sizeof(wchar_t));
+        if (!CredWriteW(&gc, 0)) {
+            error = L"Windows 凭据存储失败；未将 API Key 写入设置：" + Win32ErrorMessage();
             return false;
         }
     }
@@ -426,6 +607,8 @@ bool CodexClient::Connect(ServerSettings settings, Event event, HostKeyConfirmat
         }
         if (!settings.password.empty())
             SecureZeroMemory(settings.password.data(), settings.password.size() * sizeof(wchar_t));
+        if (!settings.gatewayApiKey.empty())
+            SecureZeroMemory(settings.gatewayApiKey.data(), settings.gatewayApiKey.size() * sizeof(wchar_t));
         ready_ = false;
         running_ = false;
         Emit({{"event", "disconnected"}});
@@ -458,6 +641,12 @@ bool CodexClient::Send(Json message) {
 }
 void CodexClient::Run(ServerSettings settings, HostKeyConfirmation confirm, bool reverifyHostKey) {
     std::wstring error;
+    const auto mode = EffectiveConnectionMode(settings);
+    if (mode == AiConnectionMode::Gateway) {
+        Emit({{"event", "error"}, {"message", u8"API 网关模式不使用 Codex SSH/CLI 进程"}});
+        return;
+    }
+    const bool isLocal = mode == AiConnectionMode::LocalCli;
     if (!ValidateServer(settings, error)) {
         Emit({{"event", "error"}, {"message", WideToMultiByte(error, CP_UTF8)}});
         return;
@@ -466,7 +655,7 @@ void CodexClient::Run(ServerSettings settings, HostKeyConfirmation confirm, bool
     PasswordPipe password;
     const wchar_t *currentDir = nullptr;
     std::wstring localDir;
-    if (settings.localMode) {
+    if (isLocal) {
         Emit({{"event", "status"},
               {"message", settings.provider == AiProvider::Antigravity
                               ? u8"正在本机启动 Antigravity ACP…"
@@ -582,7 +771,7 @@ void CodexClient::Run(ServerSettings settings, HostKeyConfirmation confirm, bool
                         CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, currentDir, startup.StartupInfo(),
                         &pi)) {
         Emit({{"event", "error"},
-              {"message", settings.localMode ? u8"无法启动本机 AI 进程" : u8"无法启动 SSH App Server 进程"}});
+              {"message", isLocal ? u8"无法启动本机 AI 进程" : u8"无法启动 SSH App Server 进程"}});
         return;
     }
     process = pi.hProcess;
@@ -696,7 +885,7 @@ void CodexClient::Run(ServerSettings settings, HostKeyConfirmation confirm, bool
                          lowerStderr.find("prohibited") != std::string::npos ||
                          lowerStderr.find("rejected") != std::string::npos ||
                          lowerStderr.find("denied") != std::string::npos);
-                    if (!tunnelRefusedNotified && settings.provider == AiProvider::Antigravity && !settings.localMode &&
+                    if (!tunnelRefusedNotified && settings.provider == AiProvider::Antigravity && !isLocal &&
                         hasForwardingError) {
                         tunnelRefusedNotified = true;
                         Emit({{"event", "status"},
@@ -725,7 +914,7 @@ void CodexClient::Run(ServerSettings settings, HostKeyConfirmation confirm, bool
                                   ? u8"SSH 可连接，但登录环境中找不到 Codex；请在服务器为该用户配置 PATH"
                               : stderrText.find("SERIALCTL_AGY_NOT_FOUND") != std::string::npos
                                   ? u8"SSH 可连接，但登录环境中找不到 agy（Antigravity CLI）；请在服务器安装 agy 或配置 PATH"
-                                  : settings.localMode
+                                  : isLocal
                                         ? u8"本机 AI 服务已退出；请检查本机 CLI 安装、登录状态或工作目录"
                                         : u8"SSH / AI 服务已退出；请检查认证、服务器配置和服务状态"}});
             break;

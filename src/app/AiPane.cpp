@@ -67,7 +67,20 @@ enum {
     WsLocalReadOnly,
     WsSshLabel,
     WsSshCombo,
-    WsSourceHint
+    WsSourceHint,
+    ProviderLabel = 240,
+    ConnModeLabel,
+    HostLabel,
+    UsernameLabel,
+    PasswordLabel,
+    GatewayUrlLabel,
+    GatewayUrl,
+    GatewayKeyLabel,
+    GatewayKey,
+    GatewayModelLabel,
+    GatewayModelCombo,
+    GatewayRemember,
+    LocalCliHint
 };
 constexpr UINT_PTR Timer = 1;
 constexpr UINT WorkspaceAsyncNotify = WM_APP + 195;
@@ -80,6 +93,13 @@ std::wstring Wide(const std::string &s) {
 }
 std::string Utf8(const std::wstring &s) {
     return WideToMultiByte(s, CP_UTF8);
+}
+std::wstring TrimWide(std::wstring s) {
+    const wchar_t *ws = L" \t\r\n";
+    const auto first = s.find_first_not_of(ws);
+    if (first == std::wstring::npos) return {};
+    const auto last = s.find_last_not_of(ws);
+    return s.substr(first, last - first + 1);
 }
 template <typename T>
 struct ComGuard {
@@ -258,16 +278,19 @@ void Center(HWND window, HWND owner) {
                  std::max(0L, p.top + (p.bottom - p.top - r.bottom + r.top) / 2), 0, 0, SWP_NOSIZE | SWP_NOZORDER);
 }
 std::wstring Profile(const ai::ServerSettings &s) {
+    const auto mode = ai::EffectiveConnectionMode(s);
+    if (mode == ai::AiConnectionMode::Gateway)
+        return L"gw:" + ai::NormalizeGatewayBaseUrl(s.gatewayBaseUrl);
     std::wstring p;
     if (s.provider == ai::AiProvider::Antigravity) p += L"agy:";
-    if (s.localMode) return p + L"local";
+    if (mode == ai::AiConnectionMode::LocalCli) return p + L"local";
     return p + s.host + L":" + std::to_wstring(s.port) + L"/" + s.username;
 }
 struct HistoryPopup {
     bool dark = false, canCompact = false, dragging = false;
     int grab = 0;
     int dpi = 96, selected = 0, offset = 0;
-    HFONT font = nullptr;
+    HFONT font = nullptr, smallFont = nullptr;
     HBRUSH surface = nullptr, field = nullptr;
     UiFieldStyle style{};
     HWND dialog = nullptr, list = nullptr;
@@ -298,7 +321,7 @@ struct HistoryPopup {
     void Reveal() {
         RECT r{};
         GetClientRect(list, &r);
-        const int h = D(48);
+        const int h = D(52);
         if (selected * h < offset)
             offset = selected * h;
         if ((selected + 1) * h > offset + r.bottom)
@@ -325,8 +348,8 @@ struct HistoryPopup {
             if (p->filtered.empty())
                 Draw(dc, L"当前服务器暂无匹配的历史会话", r, p->font, c.muted, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             for (size_t i = 0; i < p->filtered.size(); ++i) {
-                RECT row{0, static_cast<LONG>(i * p->D(48) - p->offset), r.right - p->D(12),
-                         static_cast<LONG>((i + 1) * p->D(48) - p->offset - p->D(4))};
+                RECT row{0, static_cast<LONG>(i * p->D(52) - p->offset), r.right - p->D(12),
+                         static_cast<LONG>((i + 1) * p->D(52) - p->offset - p->D(4))};
                 if (row.bottom < 0 || row.top > r.bottom)
                     continue;
                 const bool active = static_cast<int>(i) == p->selected;
@@ -347,13 +370,13 @@ struct HistoryPopup {
                         : L"[远程] ";
                     subtitle = tag + subtitle;
                 }
-                Draw(dc, subtitle, row, p->font, c.muted);
+                Draw(dc, subtitle, row, p->smallFont ? p->smallFont : p->font, c.muted);
                 if(!active) {
                     RECT separator{row.left,row.bottom-1,row.right,row.bottom};
                     const auto brush=CreateSolidBrush(UiPanelBorder(p->dark));FillRect(dc,&separator,brush);DeleteObject(brush);
                 }
             }
-            const int content = static_cast<int>(p->filtered.size()) * p->D(48);
+            const int content = static_cast<int>(p->filtered.size()) * p->D(52);
             if (content > r.bottom) {
                 const int height = std::max<int>(p->D(28), r.bottom * r.bottom / content),
                           top = p->offset * (r.bottom - height) / (content - r.bottom);
@@ -366,15 +389,15 @@ struct HistoryPopup {
             RECT r{};
             GetClientRect(h, &r);
             p->offset =
-                std::clamp(p->offset - GET_WHEEL_DELTA_WPARAM(w) * p->D(48) / WHEEL_DELTA, 0,
-                           std::max(0, static_cast<int>(p->filtered.size()) * p->D(48) - static_cast<int>(r.bottom)));
+                std::clamp(p->offset - GET_WHEEL_DELTA_WPARAM(w) * p->D(52) / WHEEL_DELTA, 0,
+                           std::max(0, static_cast<int>(p->filtered.size()) * p->D(52) - static_cast<int>(r.bottom)));
             InvalidateRect(h, nullptr, FALSE);
             return 0;
         }
         if (m == WM_LBUTTONDOWN || m == WM_LBUTTONDBLCLK) {
             RECT r{};
             GetClientRect(h, &r);
-            const int content = static_cast<int>(p->filtered.size()) * p->D(48);
+            const int content = static_cast<int>(p->filtered.size()) * p->D(52);
             if (GET_X_LPARAM(l) >= r.right - p->D(12) && content > r.bottom) {
                 const int height = std::max<int>(p->D(28), r.bottom * r.bottom / content),
                           top = p->offset * (r.bottom - height) / (content - r.bottom);
@@ -384,7 +407,7 @@ struct HistoryPopup {
                 SendMessageW(h, WM_MOUSEMOVE, MK_LBUTTON, l);
                 return 0;
             }
-            const int index = (GET_Y_LPARAM(l) + p->offset) / p->D(48);
+            const int index = (GET_Y_LPARAM(l) + p->offset) / p->D(52);
             if (index >= 0 && index < static_cast<int>(p->filtered.size())) {
                 p->selected = index;
                 SetFocus(h);
@@ -397,7 +420,7 @@ struct HistoryPopup {
         if (m == WM_MOUSEMOVE && p->dragging) {
             RECT r{};
             GetClientRect(h, &r);
-            const int content = static_cast<int>(p->filtered.size()) * p->D(48),
+            const int content = static_cast<int>(p->filtered.size()) * p->D(52),
                       height = std::max<int>(p->D(28), r.bottom * r.bottom / std::max(1, content)),
                       maximum = std::max<int>(0, content - r.bottom);
             p->offset = std::clamp(static_cast<int>(static_cast<long long>(GET_Y_LPARAM(l) - p->grab) * maximum /
@@ -581,7 +604,7 @@ void AiPane::NotifyCardState() const {
 }
 bool AiPane::RemoteAiSshEndpoint(std::wstring &host, std::uint16_t &port,
                                  std::wstring &username, std::wstring &password) const {
-    if (settings_.localMode || settings_.host.empty() || settings_.port == 0 || settings_.username.empty())
+    if (!ai::UsesRemoteSsh(settings_) || settings_.host.empty() || settings_.port == 0 || settings_.username.empty())
         return false;
     host = settings_.host;
     port = static_cast<std::uint16_t>(settings_.port);
@@ -590,10 +613,15 @@ bool AiPane::RemoteAiSshEndpoint(std::wstring &host, std::uint16_t &port,
     return true;
 }
 std::string AiPane::ProcessCwdForAi() const {
-    if (settings_.localMode) {
+    const auto mode = ai::EffectiveConnectionMode(settings_);
+    if (mode == ai::AiConnectionMode::LocalCli) {
         if (workspaceIsLocal_ && ai::ValidLocalWorkspacePath(Utf8(localWorkspaceDirectory_)))
             return ai::NormalizeLocalWorkspacePathUtf8(Utf8(localWorkspaceDirectory_));
         return Utf8(DefaultLocalWorkspaceFallback());
+    }
+    if (mode == ai::AiConnectionMode::Gateway && workspaceIsLocal_ &&
+        ai::ValidLocalWorkspacePath(Utf8(localWorkspaceDirectory_))) {
+        return ai::NormalizeLocalWorkspacePathUtf8(Utf8(localWorkspaceDirectory_));
     }
     if (!workspaceIsLocal_ && ai::ValidRemoteWorkspacePath(Utf8(remoteWorkspaceDirectory_)))
         return Utf8(remoteWorkspaceDirectory_);
@@ -601,7 +629,7 @@ std::string AiPane::ProcessCwdForAi() const {
         return Utf8(serverHome_);
     if (!remoteWorkspaceDirectory_.empty() && ai::ValidRemoteWorkspacePath(Utf8(remoteWorkspaceDirectory_)))
         return Utf8(remoteWorkspaceDirectory_);
-    return "/tmp";
+    return mode == ai::AiConnectionMode::Gateway && workspaceIsLocal_ ? Utf8(DefaultLocalWorkspaceFallback()) : "/tmp";
 }
 int AiPane::MeasureSmallTextWidth(const std::wstring &text) const {
     if (text.empty() || !window_)
@@ -1206,7 +1234,7 @@ bool AiPane::Create(HWND parent, HFONT font, bool dark, DeviceRequest devices) {
 
     SetPropW(Control(Target), L"SerialCtl.Capsule", reinterpret_cast<HANDLE>(1));
     SetPropW(Control(Target), L"SerialCtl.CompactLabel", reinterpret_cast<HANDLE>(&compactTargetLabel_));
-    Child(L"STATIC", L"模型未获取", Model, SS_OWNERDRAW | SS_NOTIFY);
+    Child(L"BUTTON", L"模型未获取", Model, BS_OWNERDRAW | WS_TABSTOP);
     Child(L"BUTTON", L"发送", Send, BS_OWNERDRAW | WS_TABSTOP);
     SetWindowSubclass(Control(Send),SendButtonProc,219,reinterpret_cast<DWORD_PTR>(this));
     Child(L"BUTTON", L"分析日志", Analyze, BS_OWNERDRAW | WS_TABSTOP);
@@ -1494,17 +1522,6 @@ LRESULT CALLBACK AiPane::Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_DRAWITEM: {
         auto &item = *reinterpret_cast<DRAWITEMSTRUCT *>(l);
-        if (item.CtlType == ODT_STATIC && item.CtlID == Model) {
-            UiBufferedPaint paint(item.hDC, item.rcItem);
-            const auto dc = paint.Dc();
-            const auto colors = UiAiTheme(self->dark_);
-            FillRect(dc, &item.rcItem, self->fieldBrush_);
-            UiBox(dc, item.rcItem, colors.field, UiPanelBorder(self->dark_), UiCapsuleRadius(item.rcItem));
-            RECT label = item.rcItem;
-            label.left += self->D(8); label.right -= self->D(8);
-            Draw(dc, Text(item.hwndItem), label, self->font_, colors.text);
-            return TRUE;
-        }
         if (item.CtlType == ODT_COMBOBOX) {
             UiDrawComboItem(item, self->style_);
             return TRUE;
@@ -1512,6 +1529,25 @@ LRESULT CALLBACK AiPane::Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         UiBufferedPaint paint(item.hDC, item.rcItem);
         auto dc = paint.Dc();
         const auto c = UiAiTheme(self->dark_);
+        if (item.CtlID == Model) {
+            const bool enabled = IsWindowEnabled(item.hwndItem) != FALSE;
+            const bool hover = GetPropW(item.hwndItem, L"SerialCtl.PowerHover") != nullptr;
+            const bool pressed = enabled && (item.itemState & ODS_SELECTED);
+            const auto visual = UiButtonVisual(c, enabled, pressed, hover, false);
+            FillRect(dc, &item.rcItem, self->surfaceBrush_);
+            UiBox(dc, item.rcItem, visual.fill, visual.border, UiCapsuleRadius(item.rcItem));
+            UiButtonKeyboardFocus(dc, item.rcItem, item.itemState, self->dpi_, UiFocusInk(self->dark_, pressed));
+            RECT label = item.rcItem;
+            label.left += self->D(10);
+            label.right -= self->D(22);
+            Draw(dc, Text(item.hwndItem), label, self->font_, visual.ink,
+                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            const int g = self->D(12);
+            const int gx = item.rcItem.right - self->D(18);
+            const int gy = (item.rcItem.top + item.rcItem.bottom - g) / 2;
+            UiDrawGlyph(dc, {gx, gy, gx + g, gy + g}, visual.ink, UiGlyph::ChevronDown);
+            return TRUE;
+        }
         if (item.CtlID >= AttachmentFirst && item.CtlID <= AttachmentMore) {
             FillRect(dc, &item.rcItem, self->fieldBrush_);
             if (item.CtlID == AttachmentMore) {
@@ -1621,7 +1657,7 @@ LRESULT CALLBACK AiPane::Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         const auto control = reinterpret_cast<HWND>(l);
         const int id = control ? GetDlgCtrlID(control) : 0;
         const bool composerBtn = m == WM_CTLCOLORBTN && (id == Send || id == ComposerMenu || id == VoiceButton);
-        const bool field = EditColorMessage(m, l) || control == self->Control(Model) || composerBtn;
+        const bool field = EditColorMessage(m, l) || composerBtn;
         SetBkMode(dc, m == WM_CTLCOLORBTN ? TRANSPARENT : OPAQUE);
         SetTextColor(dc, !composerBtn && field && (id == VoicePreview || !IsWindowEnabled(control)) ? c.muted : c.text);
         SetBkColor(dc, field ? c.field : c.surface);
@@ -1722,12 +1758,13 @@ void AiPane::Layout() {
     b.Move(Control(New), historyLeft + D(80), 0, D(28), D(28));
     b.Move(transcript_, 0, top, width, std::max(D(24), composerTop - top - D(12)));
     const int workspaceLeft = D(width < D(320) ? 48 : 76);
-    const int workspaceAvailable = std::max(D(28), historyLeft - D(52) - workspaceLeft);
-    const auto workspaceLabel = WorkspaceCapsuleLabel(workspaceAvailable);
+    const int rightLimit = historyLeft - D(52);
+    const int middleAvail = std::max(D(28), rightLimit - workspaceLeft);
+    for (int id : {Model, Analyze, QuickMenu, Observe, StopTurn, Target}) b.Show(Control(id), SW_HIDE);
+    const auto workspaceLabel = WorkspaceCapsuleLabel(middleAvail);
     const int workspaceTextWidth = MeasureButtonTextWidth(workspaceLabel);
     b.Move(Control(WorkspaceButton), workspaceLeft, 0,
-           std::min(workspaceAvailable, std::max(D(36), workspaceTextWidth + D(34))), D(28));
-    for (int id : {Analyze, QuickMenu, Observe, StopTurn, Target, Model}) b.Show(Control(id), SW_HIDE);
+           std::min(middleAvail, std::max(D(36), workspaceTextWidth + D(34))), D(28));
     b.Move(Control(Bottom), width - D(28), composerTop - D(40), D(28), D(28));
     b.Show(Control(VoicePreview), showPreview ? SW_SHOW : SW_HIDE);
     if (showPreview)
@@ -2385,6 +2422,10 @@ void AiPane::ShowTechnicalDetails(size_t index) {
                 } else if (LOWORD(w) == IDCANCEL || LOWORD(w) == IDOK) UiEndOwnedDialog(h, IDCANCEL);
                 return TRUE;
             }
+            if (m == WM_CLOSE) {
+                UiEndOwnedDialog(h, IDCANCEL);
+                return TRUE;
+            }
             if (m == WM_DRAWITEM || m == WM_MEASUREITEM) return AiPane::Proc(self->window_, m, w, l);
             if (m == WM_CTLCOLORDLG || m == WM_CTLCOLORSTATIC || m == WM_CTLCOLOREDIT || m == WM_CTLCOLORBTN) {
                 const auto c = UiAiTheme(self->dark_);
@@ -2512,7 +2553,21 @@ void AiPane::PollVoice() {
     }
 }
 std::string AiPane::ActiveModel() const {
-    return !selectedModel_.empty() ? selectedModel_ : serverDefaultModel_;
+    if (!selectedModel_.empty()) return selectedModel_;
+    if (!serverDefaultModel_.empty()) return serverDefaultModel_;
+    if (ai::EffectiveConnectionMode(settings_) == ai::AiConnectionMode::Gateway && !settings_.gatewayModel.empty())
+        return Utf8(settings_.gatewayModel);
+    return {};
+}
+std::wstring AiPane::ModelCapsuleLabel() const {
+    const auto mode = ai::EffectiveConnectionMode(settings_);
+    const auto activeModel = ActiveModel();
+    const std::wstring modeTag = mode == ai::AiConnectionMode::Gateway
+        ? L"网关"
+        : (mode == ai::AiConnectionMode::RemoteSsh ? L"SSH" : L"本机");
+    if (activeModel.empty())
+        return client_.Ready() ? (modeTag + L" · 模型未获取") : (modeTag + L" · 未连接");
+    return modeTag + L" · " + Wide(activeModel);
 }
 std::string AiPane::ActiveEffort() const {
     if (!selectedEffort_.empty()) return selectedEffort_;
@@ -2557,12 +2612,27 @@ void AiPane::ApplyModelInfo(const Json &result) {
         for (const auto &e : result["efforts"])
             if (e.is_string()) availableEfforts_.push_back(e.get<std::string>());
     }
-    const auto activeModel = ActiveModel();
-    const auto activeEffort = ActiveEffort();
-    std::wstring text = activeModel.empty() ? L"模型未获取"
-                                            : ((selectedModel_.empty() ? L"默认 · " : L"") + Wide(activeModel));
-    if (!activeEffort.empty()) text += L" · " + Wide(activeEffort);
+    if (ai::EffectiveConnectionMode(settings_) == ai::AiConnectionMode::Gateway && !availableModels_.empty()) {
+        gatewayModelsSynced_ = true;
+        if (dialog_) {
+            if (auto combo = GetDlgItem(dialog_, GatewayModelCombo)) {
+                const auto current = TrimWide(Text(combo));
+                SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+                for (const auto &m : availableModels_)
+                    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(Wide(m.id).c_str()));
+                const auto desired = !current.empty()
+                    ? current
+                    : (settings_.gatewayModel.empty() ? std::wstring(L"gpt-6.2-sol") : settings_.gatewayModel);
+                SetWindowTextW(combo, desired.c_str());
+                const auto exact = SendMessageW(combo, CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1),
+                                                reinterpret_cast<LPARAM>(desired.c_str()));
+                if (exact != CB_ERR) SendMessageW(combo, CB_SETCURSEL, exact, 0);
+            }
+        }
+    }
+    const auto text = ModelCapsuleLabel();
     SetWindowTextW(Control(Model), text.c_str());
+    InvalidateRect(Control(Model), nullptr, FALSE);
 }
 void AiPane::UpdateActions() {
     SetWindowTextW(window_,client_.Ready()?L"AI 已连接":client_.Running()?L"AI 连接中":L"AI 未连接");
@@ -2591,8 +2661,17 @@ void AiPane::UpdateActions() {
               L"\n请求权限：" + requestedAccess_ + L"\n实际权限：" + effectiveAccess_, workspaceTooltip_);
     const auto activeModel = ActiveModel();
     const auto activeEffort = ActiveEffort();
-    std::wstring modelTip = activeModel.empty() ? L"模型未获取" : Wide(activeModel);
+    const auto mode = ai::EffectiveConnectionMode(settings_);
+    const auto modelText = ModelCapsuleLabel();
+    if (Text(Control(Model)) != modelText) {
+        SetWindowTextW(Control(Model), modelText.c_str());
+        InvalidateRect(Control(Model), nullptr, FALSE);
+    }
+    std::wstring modelTip = mode == ai::AiConnectionMode::Gateway
+        ? (L"API 网关直连 · " + (activeModel.empty() ? std::wstring(L"未选择模型") : Wide(activeModel)))
+        : (activeModel.empty() ? L"模型未获取" : Wide(activeModel));
     if (!activeEffort.empty()) modelTip += L" · 思考：" + Wide(activeEffort);
+    modelTip += L"\n点击切换模型或连接方式";
     updateTip(Model, modelTip, modelTooltip_);
     const bool ready = client_.Ready();
     if (!busy_ && companionActivity_ != pet::Activity::Done && companionActivity_ != pet::Activity::Failed && companionActivity_ != pet::Activity::Stopped)
@@ -2607,6 +2686,7 @@ void AiPane::UpdateActions() {
     EnableWindow(Control(StopTurn), busy_ && !stopRequested_);
     for (int id : {Analyze, Observe, QuickMenu, HistoryButton, New})
         EnableWindow(Control(id), ready && !busy_ && !directoryPending_ && !VoiceBusy());
+    EnableWindow(Control(Model), !busy_ && !directoryPending_);
     EnableWindow(Control(Target), !busy_);
     EnableWindow(Control(Analyze), ready && !busy_ && !target_.empty());
     EnableWindow(Control(QuickMenu),ready && !busy_ && !target_.empty());
@@ -2776,6 +2856,7 @@ void AiPane::SendPrompt(std::wstring text) {
         return;
     }
     pendingPrompt_ = text;
+    resumableGatewayThread_.clear();
     submittedDraft_ = text;
     sendingAttachments_ = attachments_;
     attachmentsStaged_ = false;
@@ -2794,12 +2875,6 @@ void AiPane::SendPrompt(std::wstring text) {
                           Wide(attachmentTarget_) + L"：\n```\n" + attachment_ + L"\n```";
         attachment_.clear();
         attachmentTarget_.clear();
-    }
-    if (autoWorkspacePractices_ && !workspacePractices_.empty()) {
-        const auto contextPrefix = ai::BuildTurnContextPrefix(workspacePractices_);
-        if (!contextPrefix.empty()) {
-            pendingPrompt_ = Wide(contextPrefix) + L"\n" + pendingPrompt_;
-        }
     }
     displayGroup_ = "local:" + std::to_string(nextRequest_);
     showTurnProgress_ = true;
@@ -2877,7 +2952,7 @@ void AiPane::StartTurn() {
     } else {
         const std::string remoteRoot = remoteWorkspaceDirectory_.empty() ? std::string("/home/linux/workspace") : Utf8(remoteWorkspaceDirectory_);
         wsContext = "\n[SerialCtl active workspace: mode=remote; remoteRoot=" + remoteRoot +
-                    (settings_.localMode
+                    (!ai::UsesRemoteSsh(settings_)
                          ? "; aiHost=windows-local; use SerialCtl sftp.* and terminal.* tools on associated/target SSH session " +
                                (remoteSshSessionId_.empty() ? std::string("(none selected)") : remoteSshSessionId_) +
                                " instead of local Windows filesystem paths"
@@ -2897,6 +2972,20 @@ void AiPane::StartTurn() {
                                 "call serialctl_power_get first and only switch output when the user asks.]" +
                                 wsContext}};
     if (!attachmentImagePaths_.empty()) params["images"] = attachmentImagePaths_;
+    if (ai::EffectiveConnectionMode(settings_) == ai::AiConnectionMode::Gateway && !sendingAttachments_.empty()) {
+        Json imageUrls = Json::array();
+        for (const auto &att : sendingAttachments_) {
+            if (!att.image || !att.bytes || att.bytes->empty()) continue;
+            const std::string mime = att.suffix == ".png" ? "image/png"
+                                   : att.suffix == ".gif" ? "image/gif"
+                                   : att.suffix == ".webp" ? "image/webp"
+                                   : att.suffix == ".bmp" ? "image/bmp"
+                                   : "image/jpeg";
+            const std::string_view raw(reinterpret_cast<const char *>(att.bytes->data()), att.bytes->size());
+            imageUrls.push_back("data:" + mime + ";base64," + ai::Base64Encode(raw));
+        }
+        if (!imageUrls.empty()) params["imageDataUrls"] = std::move(imageUrls);
+    }
     if (!Request(ai::Operation::StartTask, params, "turn")) {
         if (!sendingAttachments_.empty()) FailAttachmentUpload(L"附件已上传，但消息未能发送。草稿已保留");
         else { busy_ = showTurnProgress_ = false; pendingPrompt_.clear(); }
@@ -3030,7 +3119,10 @@ void AiPane::NewConversation() {
     attachmentTarget_.clear();
     ClearActivityTrackingForConversation();
     NotifyFileChanges({}, false);
-    SetStatus(client_.Ready() ? L"Codex 已连接 · 新会话" : L"AI 未连接");
+    const auto mode = ai::EffectiveConnectionMode(settings_);
+    SetStatus(client_.Ready()
+                  ? (mode == ai::AiConnectionMode::Gateway ? L"API 网关已连接 · 新会话" : L"AI 已连接 · 新会话")
+                  : L"AI 未连接");
     Reflow();
     UpdateActions();
     NotifyCardState();
@@ -3055,6 +3147,8 @@ void AiPane::Action(int id) {
         ToggleVoice();
     else if (id == Connect)
         ShowConnection();
+    else if (id == Model)
+        ShowModelMenu();
     else if(id==New) NewConversation();
     else if(id==WorkspaceButton) {
         ChooseWorkspace();
@@ -3070,9 +3164,6 @@ void AiPane::Action(int id) {
         AppendMenuW(menu,MF_STRING,7,L"生成诊断清单\n先给只读检查建议与预期现象");
         AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
         AppendMenuW(menu,MF_STRING,10,L"查看工作空间经验 (AGENTS.md)\n查看当前经验与权限状态");
-        AppendMenuW(menu,MF_STRING,11,L"记录当前有效经验到 AGENTS.md\n将已验证的构建/排障经验写入受管区块");
-        AppendMenuW(menu,MF_STRING | (!hasRollbackSnapshot_ ? MF_GRAYED : 0),12,L"撤销最近一次 AGENTS.md 更新\n一键回滚最近一次沉淀");
-        AppendMenuW(menu,MF_STRING | (autoWorkspacePractices_ ? MF_CHECKED : 0),13,L"自动加载/沉淀工作空间经验\n开启后新回合自动注入经验上下文");
         RECT r{};GetWindowRect(Control(QuickMenu),&r);
         const auto choice = composerLogChoice_ ? composerLogChoice_ :
             UiPopupMenu::Track(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,r.left,r.bottom,window_,style_);
@@ -3100,16 +3191,6 @@ void AiPane::Action(int id) {
                 Add(L"AI", L"### 当前工作空间经验 (" + workspaceDirectory_ + L"/AGENTS.md)\n\n" + Wide(workspacePractices_) + L"\n\n权限状态：" + effectiveAccess_);
             }
             SetStatus(L"已显示工作空间经验");
-        } else if(choice==11) {
-            std::wstring entry;
-            if(PromptValue(L"记录工作空间经验到 AGENTS.md", entry)) {
-                SaveWorkspacePractice(entry);
-            }
-        } else if(choice==12) {
-            RollbackWorkspacePractices();
-        } else if(choice==13) {
-            autoWorkspacePractices_ = !autoWorkspacePractices_;
-            SetStatus(autoWorkspacePractices_ ? L"已开启自动加载/沉淀工作空间经验" : L"已暂停自动加载/沉淀工作空间经验");
         } else if(choice) {quickObserve_=choice==2;SetWindowTextW(Control(Analyze),quickObserve_?L"持续观察":L"分析日志");}
     }
     else if (id == HistoryButton)
@@ -3286,8 +3367,20 @@ void AiPane::ProcessAsyncWork() {
                 if (!changes.empty()) {
                     NotifyFileChanges({}, false);
                 }
-                if (changes.size() >= 100 || !item.args.value("complete", false) || !item.result.value("complete", false))
-                    Add(L"状态", L"远程工作区快照达到扫描上限或有文件不可读，本轮记录可能不完整");
+                if (changes.size() >= 100 || !item.args.value("complete", false) || !item.result.value("complete", false)) {
+                    std::vector<std::string> issues;
+                    for (const auto* snapshot : {&item.args, &item.result})
+                        for (const auto& issue : snapshot->value("issues", std::vector<std::string>{})) issues.push_back(issue);
+                    const auto hasIssue = [&issues](const char* issue) {
+                        return std::find(issues.begin(), issues.end(), issue) != issues.end();
+                    };
+                    std::wstring message = L"远程文件记录可能不完整";
+                    if (hasIssue("scan_limit")) message += L" · 达到扫描上限";
+                    if (hasIssue("unreadable")) message += L" · 部分路径不可读";
+                    if (hasIssue("changed")) message += L" · 文件在扫描期间发生变化";
+                    if (changes.size() >= 100) message += L" · 达到变更记录上限";
+                    Add(L"状态", message);
+                }
             } catch (const Json::exception &) {
                 Add(L"状态", L"远程文件快照格式无效");
             }
@@ -3394,8 +3487,7 @@ void AiPane::ProcessAsyncWork() {
                 if (combo) SendMessageW(combo, CB_SHOWDROPDOWN, TRUE, 0);
             }
             if (!workspaceIsLocal_ && verifiedDirectory_ == remoteWorkspaceDirectory_) workspaceVerified_ = true;
-            const auto note = L"已通过 SSH/SFTP 读取 " + std::to_wstring(directoryChildren_.size()) + L" 个子目录；可下拉选择或填写完整路径";
-            if (workspaceDialog_) SetDlgItemTextW(workspaceDialog_, Note, note.c_str());
+            if (workspaceDialog_) SetDlgItemTextW(workspaceDialog_, Note, L"");
             if (workspaceDialog_ && workspaceAccept_) {
                 workspaceAccept_ = false;
                 CommitWorkspaceDialogSelection(workspaceDialog_);
@@ -3578,7 +3670,7 @@ void AiPane::Poll() {
             if (e.is_object() && e.contains("requestId"))
                 Reply(e["requestId"], {{"error", "Client could not process the tool event; do not retry device commands automatically"}},
                       false);
-            SetStatus(L"无法处理 Codex 的 " + Wide(e.value("event", std::string("unknown"))) +
+            SetStatus(L"无法处理 AI 的 " + Wide(e.value("event", std::string("unknown"))) +
                       L" 事件，请检查服务端返回格式；设备命令不自动重发");
         }
     }
@@ -3645,6 +3737,10 @@ void AiPane::UpdateEffectiveAccess(const Json &result) {
 void AiPane::Event(const Json &e) {
     const auto event = e.value("event", std::string());
     if (event == "ready") {
+        if (dialog_ && dialogEnter_) {
+            std::wstring saveError;
+            if (!ai::SaveServerSettings(settings_, saveError)) Add(L"状态", saveError);
+        }
         workspaceVerified_ = false;
         agentsSnapshotValid_ = false;
         agentsWritePending_ = false;
@@ -3668,28 +3764,34 @@ void AiPane::Event(const Json &e) {
         PostMessageW(GetParent(window_), AiStateChanged, static_cast<WPARAM>(cardId_), 0);
         seenToolCalls_.clear();
         connectionError_ = false;
-        SetStatus(settings_.provider == ai::AiProvider::Antigravity
-                      ? L"Antigravity 已连接 · 模型能力待实际调用验证"
-                      : L"Codex 已连接 · 模型能力待实际调用验证");
+        const auto mode = ai::EffectiveConnectionMode(settings_);
+        SetStatus(mode == ai::AiConnectionMode::Gateway
+                      ? L"API 网关已连接 · 正在同步模型列表…"
+                      : (settings_.provider == ai::AiProvider::Antigravity
+                             ? L"Antigravity 已连接 · 模型能力待实际调用验证"
+                             : L"Codex 已连接 · 模型能力待实际调用验证"));
         Request(ai::Operation::Defaults, Json::object(), "config");
         UpdateActions();
         return;
     }
     if (event == "status" || event == "error") {
-        SetStatus(settings_.platformMode && e.value("category",std::string())=="connection"?PlatformConnectionFailure(Wide(e.value("message",std::string()))):Wide(e.value("message",std::string())));
+        SetStatus(settings_.platformMode && ai::UsesRemoteSsh(settings_) && e.value("category",std::string())=="connection"?PlatformConnectionFailure(Wide(e.value("message",std::string()))):Wide(e.value("message",std::string())));
         if (event == "error") {
             SetCompanionActivity(pet::Activity::Failed);
             if (e.value("category", std::string()) == "authentication") {
-                std::wstring failure;
-                const bool erased = ai::ForgetSavedServerPassword(settings_, failure);
-                SecureZeroMemory(settings_.password.data(), settings_.password.size() * sizeof(wchar_t));
-                settings_.password.clear();
-                needsPassword_ = true;
-                SetStatus(erased ? L"SSH 密码认证失败，已清除当前账号保存的旧密码；请输入新密码。主机身份记录保留。"
-                                 : failure);
-                if (dialog_) {
-                    SetDlgItemTextW(dialog_, Password, L"");
-                    SetDlgItemTextW(dialog_, IDOK, L"连接");
+                if (ai::EffectiveConnectionMode(settings_) == ai::AiConnectionMode::Gateway) {
+                    if (dialog_) {
+                        SetDlgItemTextW(dialog_, IDOK, L"连接");
+                    }
+                } else {
+                    SecureZeroMemory(settings_.password.data(), settings_.password.size() * sizeof(wchar_t));
+                    settings_.password.clear();
+                    needsPassword_ = true;
+                    SetStatus(L"SSH 密码认证失败，请输入新密码。");
+                    if (dialog_) {
+                        SetDlgItemTextW(dialog_, Password, L"");
+                        SetDlgItemTextW(dialog_, IDOK, L"连接");
+                    }
                 }
             }
             connectionError_ = true;
@@ -3729,7 +3831,9 @@ void AiPane::Event(const Json &e) {
         if (devices_)
             devices_("release", {{"sessionId", turnTarget_}});
         if (!connectionError_)
-            SetStatus(L"Codex 已断开，可重新连接并恢复历史");
+            SetStatus(ai::EffectiveConnectionMode(settings_) == ai::AiConnectionMode::Gateway
+                          ? L"API 网关已断开，可重新连接"
+                          : L"AI 已断开，可重新连接并恢复历史");
         UpdateActions();
         if (needsPassword_ && !closing_) {
             needsPassword_ = false;
@@ -3888,7 +3992,7 @@ void AiPane::Event(const Json &e) {
             thread_ = result.at("conversationId").get<std::string>();
             ApplyModelInfo(result);
             UpdateEffectiveAccess(result);
-            if (!workspaceIsLocal_ && !settings_.localMode && ai::ValidRemoteWorkspacePath(result.value("cwd", std::string()))) {
+            if (!workspaceIsLocal_ && ai::UsesRemoteSsh(settings_) && ai::ValidRemoteWorkspacePath(result.value("cwd", std::string()))) {
                 remoteWorkspaceDirectory_ = Wide(result["cwd"].get<std::string>());
                 workspaceDirectory_ = remoteWorkspaceDirectory_;
             }
@@ -3898,7 +4002,7 @@ void AiPane::Event(const Json &e) {
             thread_ = result.at("conversationId").get<std::string>();
             ApplyModelInfo(result);
             UpdateEffectiveAccess(result);
-            if (!workspaceIsLocal_ && !settings_.localMode && ai::ValidRemoteWorkspacePath(result.value("cwd", std::string()))) {
+            if (!workspaceIsLocal_ && ai::UsesRemoteSsh(settings_) && ai::ValidRemoteWorkspacePath(result.value("cwd", std::string()))) {
                 remoteWorkspaceDirectory_ = Wide(result["cwd"].get<std::string>());
                 workspaceDirectory_ = remoteWorkspaceDirectory_;
             }
@@ -3907,7 +4011,8 @@ void AiPane::Event(const Json &e) {
                 busy_ = false;
                 pendingPrompt_.clear();
             } else {
-                if (settings_.provider == ai::AiProvider::Antigravity) {
+                if (ai::EffectiveConnectionMode(settings_) != ai::AiConnectionMode::Gateway &&
+                    settings_.provider == ai::AiProvider::Antigravity) {
                     if (!selectedModel_.empty() && selectedModel_ != serverDefaultModel_)
                         Request(ai::Operation::SetConfig,
                                 {{"conversationId", thread_}, {"configId", "model"}, {"value", selectedModel_}},
@@ -3947,7 +4052,13 @@ void AiPane::Event(const Json &e) {
             }
         } else if (purpose == "config") {
             ApplyModelInfo(result);
-            if (settings_.provider == ai::AiProvider::Codex)
+            const auto mode = ai::EffectiveConnectionMode(settings_);
+            if (mode == ai::AiConnectionMode::Gateway) {
+                const auto m = ActiveModel();
+                SetStatus(L"API 网关已连接" + (m.empty() ? std::wstring() : L" · 当前模型：" + Wide(m)) +
+                          (availableModels_.empty() ? std::wstring() : L"（共 " + std::to_wstring(availableModels_.size()) + L" 个可用模型）"));
+            }
+            if (mode != ai::AiConnectionMode::Gateway && settings_.provider == ai::AiProvider::Codex)
                 Request(ai::Operation::Models, Json::object(), "models");
             if (restoreOnConfig_ && !thread_.empty()) {
                 restoreOnConfig_ = false;
@@ -3973,7 +4084,7 @@ void AiPane::Event(const Json &e) {
                 workspaceDirectory_ = localWorkspaceDirectory_;
                 SyncLocalWorkspaceService();
             }
-            if (!settings_.localMode && settings_.provider == ai::AiProvider::Codex) {
+            if (ai::UsesRemoteSsh(settings_) && settings_.provider == ai::AiProvider::Codex) {
                 if (!workspaceIsLocal_) {
                     directoryPending_ = true;
                     directoryDeadline_ = GetTickCount64() + 8000;
@@ -3981,7 +4092,8 @@ void AiPane::Event(const Json &e) {
                 if (!Request(ai::Operation::ServerHome, Json::object(), "home") && !workspaceIsLocal_)
                     DirectoryFailure(L"暂时无法获取服务器目录");
             }
-            if (settings_.provider == ai::AiProvider::Antigravity && !restoreOnConfig_ && thread_.empty()) {
+            if (mode != ai::AiConnectionMode::Gateway && settings_.provider == ai::AiProvider::Antigravity &&
+                !restoreOnConfig_ && thread_.empty()) {
                 Request(ai::Operation::NewConversation, {{"cwd", ProcessCwdForAi()}}, "probe-session");
             }
             Layout();
@@ -4004,7 +4116,7 @@ void AiPane::Event(const Json &e) {
                 pendingHistoryBinding_ = {};
             }
             thread_ = nextThread;
-            if (!workspaceIsLocal_ && !settings_.localMode && ai::ValidRemoteWorkspacePath(result.value("cwd", std::string()))) {
+            if (!workspaceIsLocal_ && ai::UsesRemoteSsh(settings_) && ai::ValidRemoteWorkspacePath(result.value("cwd", std::string()))) {
                 remoteWorkspaceDirectory_ = Wide(result["cwd"].get<std::string>());
                 workspaceDirectory_ = remoteWorkspaceDirectory_;
             }
@@ -4023,7 +4135,9 @@ void AiPane::Event(const Json &e) {
             const auto cacheKey = Utf8(Profile(settings_)) + "|" + nextThread;
             const auto cachedIt = transcriptCache_.find(cacheKey);
             const bool useCache = serverMessages.empty() && cachedIt != transcriptCache_.end() && !cachedIt->second.messages.empty();
-            const bool keepSameInMemory = serverMessages.empty() && !useCache && settings_.provider == ai::AiProvider::Antigravity &&
+            const bool statelessMode = ai::EffectiveConnectionMode(settings_) == ai::AiConnectionMode::Gateway ||
+                                       settings_.provider == ai::AiProvider::Antigravity;
+            const bool keepSameInMemory = serverMessages.empty() && !useCache && statelessMode &&
                 !previousThread.empty() && previousThread == nextThread && !wasProbeSession && !messages_.empty();
             const Json &resumedMessages = useCache ? cachedIt->second.messages : serverMessages;
             if (!keepSameInMemory) {
@@ -4100,10 +4214,12 @@ void AiPane::Event(const Json &e) {
                     }
                 }
                 NotifyFileChanges({}, false);
-                if (resumedMessages.empty() && settings_.provider == ai::AiProvider::Antigravity) {
+                if (resumedMessages.empty() && statelessMode) {
                     Add(L"状态",
-                        L"已恢复远端会话上下文（会话 ID：" + Wide(thread_) +
-                            L"）；当前 Antigravity 服务端未返回历史消息重放。可继续提问。");
+                        ai::EffectiveConnectionMode(settings_) == ai::AiConnectionMode::Gateway
+                            ? L"已恢复本地缓存的网关会话（会话 ID：" + Wide(thread_) + L"）；可继续提问。"
+                            : L"已恢复远端会话上下文（会话 ID：" + Wide(thread_) +
+                                  L"）；当前 Antigravity 服务端未返回历史消息重放。可继续提问。");
                 }
                 displayGroup_.clear();
                 showTurnProgress_ = false;
@@ -4114,8 +4230,8 @@ void AiPane::Event(const Json &e) {
                 ? L"已重连并保留当前会话记录"
                 : (useCache
                     ? L"已恢复会话上下文（本地缓存显示） · 查看历史不会自动发送命令"
-                    : (resumedMessages.empty() && settings_.provider == ai::AiProvider::Antigravity
-                        ? L"已恢复远端会话上下文（服务端未重放历史文本）"
+                    : (resumedMessages.empty() && statelessMode
+                        ? L"已恢复会话上下文（服务端未重放历史文本）"
                         : L"已恢复服务器历史 · 查看历史不会自动发送命令")));
             UpdateEffectiveAccess(result);
             LoadWorkspacePractices();
@@ -4375,9 +4491,56 @@ void AiPane::Event(const Json &e) {
                                       : failedStep             ? L"含失败记录"
                                       : outcome == "completed" ? L"已完成"
                                                                : L"状态待确认";
-        if (!stopRequested_ && outcome == "completed")
+        if (!stopRequested_ && outcome == "completed") {
             CollapseCompletedProcess(displayGroup_);
-        else if (!displayGroup_.empty() && !userExpandedGroups_.count(displayGroup_))
+            if (turnSeq_ > 0) {
+                std::vector<ai::FileChangeRecord> sourceFiles;
+                std::map<std::string, size_t> seenIndex;
+                for (const auto &rec : fileChanges_) {
+                    if (rec.turnSeq != turnSeq_ || !ai::IsSourceCodeFilePath(rec.path))
+                        continue;
+                    const auto [it, inserted] = seenIndex.emplace(rec.path, sourceFiles.size());
+                    if (inserted)
+                        sourceFiles.push_back(rec);
+                    else
+                        sourceFiles[it->second] = rec;
+                }
+                if (!sourceFiles.empty()) {
+                    std::wstring listMd = L"**本次修改源码**";
+                    for (const auto &rec : sourceFiles)
+                        listMd += L"\n- " + Wide(ai::FormatFileChangeLinkMarkdown(rec));
+                    Message *targetMsg = nullptr;
+                    for (auto &m : messages_) {
+                        if (m.role == L"AI" && !m.process && (displayGroup_.empty() || m.group == displayGroup_))
+                            targetMsg = &m;
+                    }
+                    if (!targetMsg) {
+                        for (auto &m : messages_) {
+                            if (m.role == L"AI" && (displayGroup_.empty() || m.group == displayGroup_))
+                                targetMsg = &m;
+                        }
+                    }
+                    if (targetMsg) {
+                        if (targetMsg->text.find(L"**本次修改源码**") == std::wstring::npos) {
+                            const std::wstring section = (targetMsg->text.empty() ? std::wstring() : L"\n\n---\n") + listMd;
+                            const size_t total = messageBytes_ + section.size() * sizeof(wchar_t);
+                            if (total <= MaxConversation) {
+                                messageBytes_ = total;
+                                targetMsg->text += section;
+                                targetMsg->process = false;
+                                targetMsg->measuredLength = SIZE_MAX;
+                            }
+                        }
+                    } else {
+                        Add(L"AI", listMd, "turn-files:" + std::to_string(turnSeq_));
+                        if (!messages_.empty() && messages_.back().item == "turn-files:" + std::to_string(turnSeq_)) {
+                            messages_.back().process = false;
+                            messages_.back().measuredLength = SIZE_MAX;
+                        }
+                    }
+                }
+            }
+        } else if (!displayGroup_.empty() && !userExpandedGroups_.count(displayGroup_))
             collapsedGroups_.insert(displayGroup_);
         Reflow(true);
         taskAuthorized_ = false;
@@ -4396,6 +4559,10 @@ void AiPane::Event(const Json &e) {
             devices_("release", {{"sessionId", turnTarget_}});
         if (state == "failed") {
             Add(L"状态", Wide(ai::ExplainServiceError(e.value("message", std::string()))));
+            if (e.value("toolRoundLimit", false) && !thread_.empty() && !stopRequested_) {
+                resumableGatewayThread_ = thread_;
+                Add(L"状态", L"[继续本轮](serialctl-resume-turn://current)");
+            }
             SetStatus(Wide(ai::ExplainServiceError(e.value("message", std::string()))));
         } else
             SetStatus(stopRequested_  ? L"任务已停止；已提交操作仍需实际输出或回读确认"
@@ -4403,8 +4570,6 @@ void AiPane::Event(const Json &e) {
                                       : L"回复完成 · 推理已响应，工具能力待实际调用验证");
         Reflow(true);
         RefreshTargets();
-        if (!stopRequested_ && state == "completed" && !failedStep && !verifiedPractices_.empty())
-            SaveWorkspacePractice(Wide(verifiedPractices_.back()));
         verifiedPractices_.clear();
         UpdateActions();
         NotifyCardState();
@@ -4686,6 +4851,7 @@ void AiPane::ShowHistory() {
     popup.dark = dark_;
     popup.dpi = dpi_;
     popup.font = font_;
+    popup.smallFont = smallFont_;
     popup.canCompact = client_.Ready() && !thread_.empty();
     for (const auto &e : History())
         if (ai::WorkspaceProfileMatches(e.value("profile", std::string()), Utf8(Profile(settings_))))
@@ -4720,7 +4886,7 @@ void AiPane::ShowHistory() {
         busy_ = true;
         turnStarted_ = GetTickCount64();
         std::string restoredCwd;
-        if (settings_.localMode) {
+        if (!ai::UsesRemoteSsh(settings_)) {
             restoredCwd = (pendingHistoryBinding_.isLocal && !pendingHistoryBinding_.localPath.empty())
                               ? pendingHistoryBinding_.localPath
                               : ProcessCwdForAi();
@@ -4917,8 +5083,7 @@ void AiPane::DirectoryResult(const Json &result, bool fallback) {
         SaveWorkspaceDefault(verifiedDirectory_);
     }
     if (!workspaceIsLocal_ && verifiedDirectory_ == remoteWorkspaceDirectory_) workspaceVerified_ = true;
-    const auto note = L"已读取 " + std::to_wstring(directoryChildren_.size()) + L" 个子目录；可下拉选择或填写完整路径";
-    if (workspaceDialog_) SetDlgItemTextW(workspaceDialog_, Note, note.c_str());
+    if (workspaceDialog_) SetDlgItemTextW(workspaceDialog_, Note, L"");
     if (workspaceDialog_ && workspaceAccept_) {
         workspaceAccept_ = false;
         CommitWorkspaceDialogSelection(workspaceDialog_);
@@ -4938,9 +5103,10 @@ void AiPane::DirectoryFailure(const std::wstring &message) {
             else BrowseDirectory(serverHome_, true);
             return;
         }
+        const bool usesRemoteSsh = ai::UsesRemoteSsh(settings_);
         const bool canTrySftpDotHome = workspaceDialog_ && directoryPath_ != L"." && bool(remoteFsRunner_) &&
-            (!workspaceDialogSshSessionId_.empty() || !settings_.localMode || !workspaceDialogSshSessions_.empty()) &&
-            (settings_.provider != ai::AiProvider::Codex || settings_.localMode || !client_.Ready() || !workspaceDialogSshSessionId_.empty());
+            (!workspaceDialogSshSessionId_.empty() || usesRemoteSsh || !workspaceDialogSshSessions_.empty()) &&
+            (settings_.provider != ai::AiProvider::Codex || !usesRemoteSsh || !workspaceDialogSshSessionId_.empty());
         if (canTrySftpDotHome) {
             directoryFallbackTried_ = true;
             BrowseWorkspaceDialogPath(workspaceDialog_, L".", true);
@@ -5001,7 +5167,7 @@ void AiPane::PopulateLocalDirectoryListing(HWND h, const std::wstring &path, boo
     if (!acceptIfValid && keepDirectoryDropdownOpen_) {
         if (auto combo = GetDlgItem(h, Directory)) SendMessageW(combo, CB_SHOWDROPDOWN, TRUE, 0);
     }
-    SetDlgItemTextW(h, Note, (L"本地目录已就绪（" + std::to_wstring(children.size()) + L" 个子目录）。切换不断开当前 AI 连接。").c_str());
+    SetDlgItemTextW(h, Note, L"");
     if (acceptIfValid) {
         workspaceAccept_ = false;
         CommitWorkspaceDialogSelection(h);
@@ -5009,12 +5175,12 @@ void AiPane::PopulateLocalDirectoryListing(HWND h, const std::wstring &path, boo
 }
 std::string AiPane::RemoteFsTargetSessionId() const {
     if (!remoteSshSessionId_.empty()) return remoteSshSessionId_;
-    return !settings_.localMode ? std::string("ai-settings") : std::string();
+    return ai::UsesRemoteSsh(settings_) ? std::string("ai-settings") : std::string();
 }
 bool AiPane::CanBrowseRemoteWorkspaceInDialog() const {
     if (!workspaceDialogSshSessionId_.empty() && remoteFsRunner_)
         return true;
-    if (!settings_.localMode) {
+    if (ai::UsesRemoteSsh(settings_)) {
         if (client_.Ready() && settings_.provider == ai::AiProvider::Codex)
             return true;
         if (remoteFsRunner_ &&
@@ -5055,7 +5221,11 @@ void AiPane::RefreshWorkspaceDialogControls(HWND h) {
     const bool browseBusy = directoryPending_;
     const bool remoteReady = CanBrowseRemoteWorkspaceInDialog();
     const int pathW = local ? D(336) : D(424);
-    MoveWindow(GetDlgItem(h, PathDisplay), D(16), D(74), pathW, D(28), TRUE);
+    const HWND pathField = GetDlgItem(h, PathDisplay);
+    RECT pathBounds{};
+    GetWindowRect(pathField, &pathBounds);
+    if (pathBounds.right - pathBounds.left != pathW)
+        SetWindowPos(pathField, nullptr, 0, 0, pathW, D(28), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(GetDlgItem(h, WsBrowseLocal), local ? SW_SHOW : SW_HIDE);
     ShowWindow(GetDlgItem(h, WsLocalReadOnly), local ? SW_SHOW : SW_HIDE);
     ShowWindow(GetDlgItem(h, WsSshLabel), local ? SW_HIDE : SW_SHOW);
@@ -5070,9 +5240,6 @@ void AiPane::RefreshWorkspaceDialogControls(HWND h) {
     EnableWindow(GetDlgItem(h, DirectoryUp), !browseBusy);
     EnableWindow(GetDlgItem(h, DirectoryRefresh), !browseBusy && (local || remoteReady));
     EnableWindow(GetDlgItem(h, IDOK), !browseBusy);
-    SetDlgItemTextW(h, WsSourceHint, local
-        ? L"Windows 本地工作空间根目录 · 单击查看，双击或“浏览…”选择"
-        : L"远程 Linux 项目目录 · 单击查看，双击或下拉选择");
     InvalidateRect(GetDlgItem(h, WsModeRemote), nullptr, FALSE);
     InvalidateRect(GetDlgItem(h, WsModeLocal), nullptr, FALSE);
 }
@@ -5090,21 +5257,22 @@ void AiPane::BrowseWorkspaceDialogPath(HWND h, const std::wstring &path, bool in
     if (!allowDotHomeProbe) {
         workspaceDialogRemotePath_ = path;
     }
+    const bool usesRemoteSsh = ai::UsesRemoteSsh(settings_);
     const bool preferExplicitSsh = !workspaceDialogSshSessionId_.empty() && bool(remoteFsRunner_);
     const bool preferCodexRpc = !preferExplicitSsh && !allowDotHomeProbe &&
-                                !settings_.localMode && client_.Ready() &&
+                                usesRemoteSsh && client_.Ready() &&
                                 settings_.provider == ai::AiProvider::Codex;
     if (preferCodexRpc) {
         BrowseDirectory(path, initial);
         return;
     }
-    const bool hasAiSsh = !settings_.localMode &&
+    const bool hasAiSsh = usesRemoteSsh &&
                           (client_.Ready() || (!settings_.host.empty() && settings_.port > 0 && !settings_.username.empty()));
     const bool useSftp = bool(remoteFsRunner_) &&
-                         (preferExplicitSsh || hasAiSsh || (settings_.localMode && !workspaceDialogSshSessions_.empty()));
+                         (preferExplicitSsh || hasAiSsh || (!usesRemoteSsh && !workspaceDialogSshSessions_.empty()));
     if (useSftp) {
         std::string targetSid = workspaceDialogSshSessionId_;
-        if (targetSid.empty() && !settings_.localMode) targetSid = "ai-settings";
+        if (targetSid.empty() && usesRemoteSsh) targetSid = "ai-settings";
         directoryPath_ = path;
         directoryInitial_ = initial;
         directoryPending_ = true;
@@ -5113,7 +5281,7 @@ void AiPane::BrowseWorkspaceDialogPath(HWND h, const std::wstring &path, bool in
         SetDlgItemTextW(h, Note,
             preferExplicitSsh
                 ? L"正在通过关联 SSH 会话 SFTP 浏览远程目录…"
-                : (!settings_.localMode ? L"正在通过远程 AI SSH 连接 SFTP 浏览目录…" : L"正在通过已连接 SSH 终端 SFTP 浏览远程目录…"));
+                : (usesRemoteSsh ? L"正在通过远程 AI SSH 连接 SFTP 浏览目录…" : L"正在通过已连接 SSH 终端 SFTP 浏览远程目录…"));
         RefreshWorkspaceDialogControls(h);
         remoteFsRunner_("list", {{"sessionId", targetSid}, {"path", Utf8(path)}},
                         [this, seq](Json res) {
@@ -5132,9 +5300,7 @@ void AiPane::BrowseWorkspaceDialogPath(HWND h, const std::wstring &path, bool in
     directoryChildren_ = Json::array();
     verifiedDirectory_ = allowDotHomeProbe ? std::wstring() : path;
     PopulateDirectories(false);
-    SetDlgItemTextW(h, Note, settings_.localMode
-        ? L"当前未检测到已连接的 SSH 终端会话；可先连接 SSH 终端浏览，或手动填写远程 Linux 路径后切换。"
-        : L"当前未配置远程 AI 的 SSH 凭据且未选择 SSH 终端；已记录手动填写的远程路径。");
+    SetDlgItemTextW(h, Note, L"");
     RefreshWorkspaceDialogControls(h);
     if (workspaceAccept_) {
         workspaceAccept_ = false;
@@ -5238,7 +5404,8 @@ void AiPane::LoadWorkspacePractices(bool forceReload) {
         UpdateActions();
         return;
     }
-    if (!settings_.localMode && settings_.provider == ai::AiProvider::Codex && client_.Ready()) {
+    const bool usesRemoteSsh = ai::UsesRemoteSsh(settings_);
+    if (usesRemoteSsh && settings_.provider == ai::AiProvider::Codex && client_.Ready()) {
         Request(ai::Operation::RunCommand,
             {{"command", Json::array({"sh", "-c", ai::WorkspaceReadCommand()})},
              {"cwd", Utf8(activeDir)}, {"timeoutMs", 3000}, {"outputBytesCap", 131072}},
@@ -5246,9 +5413,9 @@ void AiPane::LoadWorkspacePractices(bool forceReload) {
         return;
     }
     const std::string targetSid = RemoteFsTargetSessionId();
-    const bool hasAiSsh = !settings_.localMode &&
+    const bool hasAiSsh = usesRemoteSsh &&
         (client_.Ready() || (!settings_.host.empty() && settings_.port > 0 && !settings_.username.empty()));
-    if (remoteFsRunner_ && (!remoteSshSessionId_.empty() || settings_.localMode || hasAiSsh)) {
+    if (remoteFsRunner_ && (!remoteSshSessionId_.empty() || !usesRemoteSsh || hasAiSsh)) {
         remoteFsRunner_("read_agents", {{"sessionId", targetSid}, {"path", Utf8(activeDir)}},
                         [this, ws = activeDir](Json res) {
                             AsyncWorkResult work;
@@ -5297,7 +5464,7 @@ bool AiPane::SaveWorkspacePractice(const std::wstring& entry) {
         UpdateActions();
         return false;
     }
-    if (!settings_.localMode && settings_.provider == ai::AiProvider::Codex && client_.Ready()) {
+    if (ai::UsesRemoteSsh(settings_) && settings_.provider == ai::AiProvider::Codex && client_.Ready()) {
         const auto cmd = ai::WorkspaceReplaceCommand(currentAgentsMdContent_, agentsFileExists_, pendingAgentsContent_, true);
         agentsWritePending_ = Request(ai::Operation::RunCommand,
             {{"command", Json::array({"sh", "-c", cmd})}, {"cwd", Utf8(activeDir)},
@@ -5362,7 +5529,7 @@ bool AiPane::RollbackWorkspacePractices() {
         UpdateActions();
         return false;
     }
-    if (!settings_.localMode && settings_.provider == ai::AiProvider::Codex && client_.Ready()) {
+    if (ai::UsesRemoteSsh(settings_) && settings_.provider == ai::AiProvider::Codex && client_.Ready()) {
         const auto cmd = ai::WorkspaceReplaceCommand(currentAgentsMdContent_, agentsFileExists_, pendingAgentsContent_, pendingAgentsExists_);
         agentsWritePending_ = Request(ai::Operation::RunCommand,
             {{"command", Json::array({"sh", "-c", cmd})}, {"cwd", Utf8(activeDir)},
@@ -5413,7 +5580,7 @@ INT_PTR CALLBACK AiPane::WorkspaceProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         self->workspaceDialogSshSessionId_ = self->remoteSshSessionId_;
         self->workspaceDialogSshSessions_.clear();
         SetWindowTextW(h, L"切换 AI 工作空间（本地 / 远程）");
-        UiResizeDialog(h, self->dpi_, 456, 332);
+        UiResizeDialog(h, self->dpi_, 456, 256);
         auto add = [&](const wchar_t *type, const wchar_t *text, int id, int x, int y, int width, int height, DWORD extra) {
             auto c = CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | extra, self->D(x), self->D(y), self->D(width), self->D(height),
                 h, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
@@ -5427,16 +5594,18 @@ INT_PTR CALLBACK AiPane::WorkspaceProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         };
         add(L"BUTTON", L"远程工作空间 (SSH)", WsModeRemote, 16, 14, 208, 28, BS_OWNERDRAW | WS_TABSTOP);
         add(L"BUTTON", L"本地工作空间 (Windows)", WsModeLocal, 232, 14, 208, 28, BS_OWNERDRAW | WS_TABSTOP);
-        add(L"STATIC", L"", WsSourceHint, 16, 52, 424, 20, 0);
-        UiPathField::Create(h, PathDisplay, self->D(16), self->D(74), self->D(348), self->D(28), &self->style_);
-        UiSetButtonGlyph(add(L"BUTTON", L"浏览…", WsBrowseLocal, 372, 74, 68, 28, BS_OWNERDRAW | WS_TABSTOP), UiGlyph::Folder, L"浏览本地文件夹");
-        auto combo = add(L"COMBOBOX", L"", Directory, 16, 112, 272, 240, CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP);
-        UiSetButtonGlyph(add(L"BUTTON", L"上一级", DirectoryUp, 296, 112, 68, 28, BS_OWNERDRAW | WS_TABSTOP), UiGlyph::ParentFolder, L"返回上一级目录");
-        UiSetButtonGlyph(add(L"BUTTON", L"刷新", DirectoryRefresh, 372, 112, 68, 28, BS_OWNERDRAW | WS_TABSTOP), UiGlyph::Refresh, L"刷新目录");
-        add(L"BUTTON", L"仅只读浏览（禁止 AI 修改本地文件及执行 workspace.exec 命令）", WsLocalReadOnly, 16, 152, 424, 28, BS_AUTOCHECKBOX | WS_TABSTOP);
+        HWND pathEdit = add(L"EDIT", L"", PathDisplay, 16, 52, 348, 28, ES_AUTOHSCROLL | WS_TABSTOP);
+        UiStyleField(pathEdit, &self->style_);
+        UiSetControlTooltip(pathEdit, L"工作空间路径");
+        SendMessageW(pathEdit, EM_SETLIMITTEXT, 4096, 0);
+        UiSetButtonGlyph(add(L"BUTTON", L"浏览…", WsBrowseLocal, 372, 52, 68, 28, BS_OWNERDRAW | WS_TABSTOP), UiGlyph::Folder, L"浏览本地文件夹");
+        auto combo = add(L"COMBOBOX", L"", Directory, 16, 90, 260, 240, CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP);
+        UiSetButtonGlyph(add(L"BUTTON", L"上一级", DirectoryUp, 284, 90, 76, 28, BS_OWNERDRAW | WS_TABSTOP), UiGlyph::ParentFolder, L"返回上一级目录");
+        UiSetButtonGlyph(add(L"BUTTON", L"刷新", DirectoryRefresh, 368, 90, 72, 28, BS_OWNERDRAW | WS_TABSTOP), UiGlyph::Refresh, L"刷新目录");
+        add(L"BUTTON", L"只读浏览", WsLocalReadOnly, 16, 128, 424, 28, BS_AUTOCHECKBOX | WS_TABSTOP);
         CheckDlgButton(h, WsLocalReadOnly, self->workspaceDialogReadOnly_ ? BST_CHECKED : BST_UNCHECKED);
-        add(L"STATIC", L"关联 SSH 会话", WsSshLabel, 16, 152, 124, 28, SS_CENTERIMAGE);
-        auto sshCombo = add(L"COMBOBOX", L"", WsSshCombo, 144, 152, 296, 180, CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP);
+        add(L"STATIC", L"关联 SSH 会话", WsSshLabel, 16, 128, 124, 28, SS_CENTERIMAGE);
+        auto sshCombo = add(L"COMBOBOX", L"", WsSshCombo, 144, 128, 296, 180, CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP);
         {
             UiLayoutBatch fields;
             fields.ComboVisibleHeight(combo, self->D(28));
@@ -5462,10 +5631,10 @@ INT_PTR CALLBACK AiPane::WorkspaceProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 }
             }
         }
-        const wchar_t *defaultSshLabel = !self->settings_.localMode
+        const wchar_t *defaultSshLabel = ai::UsesRemoteSsh(self->settings_)
             ? L"使用当前远程 AI 连接 (默认)"
             : (self->workspaceDialogSshSessions_.empty()
-                   ? L"选择已连接的 SSH 终端（当前无已连接 SSH 会话）"
+                   ? L"选择 SSH 会话"
                    : L"自动使用当前活动 SSH 终端 (默认)");
         SendMessageW(sshCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(defaultSshLabel));
         for (const auto &opt : self->workspaceDialogSshSessions_) {
@@ -5473,9 +5642,9 @@ INT_PTR CALLBACK AiPane::WorkspaceProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         if (sshSel == 0) self->workspaceDialogSshSessionId_.clear();
         SendMessageW(sshCombo, CB_SETCURSEL, sshSel, 0);
-        add(L"STATIC", L"本地/远程工作空间与 AI 连接方式完全独立解耦；切换将隔离新建会话，不断开当前 AI。", Note, 16, 192, 424, 72, 0);
-        add(L"BUTTON", L"取消", IDCANCEL, 236, 280, 96, 36, BS_OWNERDRAW | WS_TABSTOP);
-        add(L"BUTTON", L"切换", IDOK, 344, 280, 96, 36, BS_OWNERDRAW | WS_TABSTOP);
+        add(L"STATIC", L"", Note, 16, 160, 424, 40, 0);
+        add(L"BUTTON", L"取消", IDCANCEL, 236, 204, 96, 36, BS_OWNERDRAW | WS_TABSTOP);
+        add(L"BUTTON", L"切换", IDOK, 344, 204, 96, 36, BS_OWNERDRAW | WS_TABSTOP);
         const auto initPath = self->workspaceDialogIsLocal_ ? self->workspaceDialogLocalPath_ : self->workspaceDialogRemotePath_;
         SetDlgItemTextW(h, PathDisplay, initPath.c_str());
         self->ResetWorkspaceDirectoryListing();
@@ -5613,6 +5782,29 @@ bool AiPane::ShowConnection() {
 void AiPane::FocusInput() {
     if (!closing_ && IsWindowVisible(Control(Input))) SetFocus(Control(Input));
 }
+void AiPane::RefreshConnectDialogLayout(HWND h) {
+    if (!h) return;
+    const auto modeSel = static_cast<int>(SendMessageW(GetDlgItem(h, ConnModeCombo), CB_GETCURSEL, 0, 0));
+    const auto mode = modeSel == 1 ? ai::AiConnectionMode::RemoteSsh
+                    : modeSel == 2 ? ai::AiConnectionMode::LocalCli
+                                   : ai::AiConnectionMode::Gateway;
+    const bool isGateway = mode == ai::AiConnectionMode::Gateway;
+    const bool isSsh = mode == ai::AiConnectionMode::RemoteSsh;
+    auto show = [h](int id, bool visible) {
+        if (auto c = GetDlgItem(h, id)) {
+            const bool cur = (GetWindowLongW(c, GWL_STYLE) & WS_VISIBLE) != 0;
+            if (cur != visible) ShowWindow(c, visible ? SW_SHOW : SW_HIDE);
+        }
+    };
+    show(ProviderLabel, !isGateway);
+    show(ProviderCombo, !isGateway);
+    for (int id : {GatewayUrlLabel, GatewayUrl, GatewayKeyLabel, GatewayKey,
+                   GatewayModelLabel, GatewayModelCombo, GatewayRemember})
+        show(id, isGateway);
+    for (int id : {HostLabel, Host, PortLabel, UsernameLabel, Port, Username,
+                   PasswordLabel, Password, Remember, PortMode})
+        show(id, isSsh);
+}
 INT_PTR CALLBACK AiPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     auto self = reinterpret_cast<AiPane *>(GetWindowLongPtrW(h, DWLP_USER));
     if (m == WM_INITDIALOG) {
@@ -5621,7 +5813,7 @@ INT_PTR CALLBACK AiPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         self->dialog_ = h;
         self->dialogEnter_ = false;
         SetWindowTextW(h, L"连接 AI 服务");
-        UiResizeDialog(h, self->dpi_, 436, 524);
+        UiResizeDialog(h, self->dpi_, 436, 426);
         auto add = [&](const wchar_t *type, const wchar_t *label, int id, int x, int y, int width, int height,
                        DWORD style = 0) {
             auto c = CreateWindowExW(
@@ -5634,41 +5826,86 @@ INT_PTR CALLBACK AiPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 else
                     UiStyleButton(c);
             }
-            if (_wcsicmp(type, L"EDIT") == 0 || _wcsicmp(type,L"COMBOBOX") == 0)
+            if (_wcsicmp(type, L"EDIT") == 0 || _wcsicmp(type, L"COMBOBOX") == 0)
                 UiStyleField(c, &self->style_);
             return c;
         };
-        add(L"STATIC", L"AI 服务", -1, 16, 16, 196, 24);
-        add(L"STATIC", L"连接方式", -1, 224, 16, 196, 24);
-        const auto providerCombo = add(L"COMBOBOX", L"", ProviderCombo, 16, 40, 196, 120, CBS_DROPDOWNLIST | WS_TABSTOP);
+        const auto initMode = ai::EffectiveConnectionMode(self->settings_);
+        add(L"STATIC", L"连接方式", ConnModeLabel, 16, 14, 196, 22);
+        add(L"STATIC", L"AI 服务", ProviderLabel, 224, 14, 196, 22);
+        const auto connModeCombo = add(L"COMBOBOX", L"", ConnModeCombo, 16, 36, 196, 120, CBS_DROPDOWNLIST | WS_TABSTOP);
+        SendMessageW(connModeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"API 网关直连（默认）"));
+        SendMessageW(connModeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"远程 SSH"));
+        SendMessageW(connModeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"本机直接运行"));
+        SendMessageW(connModeCombo, CB_SETCURSEL,
+                     initMode == ai::AiConnectionMode::RemoteSsh ? 1
+                     : initMode == ai::AiConnectionMode::LocalCli ? 2
+                                                                  : 0,
+                     0);
+        const auto providerCombo = add(L"COMBOBOX", L"", ProviderCombo, 224, 36, 196, 120, CBS_DROPDOWNLIST | WS_TABSTOP);
         SendMessageW(providerCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Codex（默认）"));
         SendMessageW(providerCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Antigravity"));
         SendMessageW(providerCombo, CB_SETCURSEL, self->settings_.provider == ai::AiProvider::Antigravity ? 1 : 0, 0);
-        const auto connModeCombo = add(L"COMBOBOX", L"", ConnModeCombo, 224, 40, 196, 120, CBS_DROPDOWNLIST | WS_TABSTOP);
-        SendMessageW(connModeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"远程 SSH（默认）"));
-        SendMessageW(connModeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"本机直接运行"));
-        SendMessageW(connModeCombo, CB_SETCURSEL, self->settings_.localMode ? 1 : 0, 0);
-        add(L"STATIC", L"服务器地址 · 一体化平台网站 IP 地址", -1, 16, 84, 404, 24);
-        add(L"EDIT", self->settings_.host.c_str(), Host, 16, 108, 404, 28, ES_AUTOHSCROLL | WS_TABSTOP);
-        add(L"STATIC", self->settings_.platformMode?L"SSH 端口 · 员工工号":L"SSH 端口 · 直接连接", PortLabel, 16, 152, 196, 24);
-        add(L"STATIC", L"用户名 · 默认 linux", -1, 224, 152, 196, 24);
-        add(L"EDIT", (self->settings_.platformMode?self->settings_.employeeNumber:std::to_wstring(self->settings_.port)).c_str(), Port, 16, 176, 196, 28, ES_NUMBER | WS_TABSTOP);
-        add(L"EDIT", self->settings_.username.c_str(), Username, 224, 176, 196, 28, ES_AUTOHSCROLL | WS_TABSTOP);
-        add(L"STATIC", L"密码 · 云机密码", -1, 16, 220, 404, 24);
-        add(L"EDIT", self->settings_.password.c_str(), Password, 16, 244, 404, 28,
+
+        // API 网关直连表单 (y=78..304)
+        const auto defaultUrl = self->settings_.gatewayBaseUrl.empty()
+            ? std::wstring(ai::DefaultGatewayBaseUrl)
+            : self->settings_.gatewayBaseUrl;
+        const auto defaultModel = self->settings_.gatewayModel.empty()
+            ? std::wstring(ai::DefaultGatewayModel)
+            : self->settings_.gatewayModel;
+        add(L"STATIC", L"网关地址", GatewayUrlLabel, 16, 78, 404, 22);
+        add(L"EDIT", defaultUrl.c_str(), GatewayUrl, 16, 102, 404, 28, ES_AUTOHSCROLL | WS_TABSTOP);
+        add(L"STATIC", L"API Key", GatewayKeyLabel, 16, 142, 404, 22);
+        add(L"EDIT", self->settings_.gatewayApiKey.c_str(), GatewayKey, 16, 166, 404, 28,
             ES_PASSWORD | ES_AUTOHSCROLL | WS_TABSTOP);
-        add(L"BUTTON", L"记住密码（Windows 安全存储）", Remember, 16, 284, 196, 28, BS_AUTOCHECKBOX | WS_TABSTOP);
+        add(L"STATIC", L"模型", GatewayModelLabel, 16, 206, 404, 22);
+        const auto gatewayModelCombo =
+            add(L"COMBOBOX", L"", GatewayModelCombo, 16, 230, 404, 200,
+                CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP);
+        if (initMode == ai::AiConnectionMode::Gateway && !self->availableModels_.empty()) {
+            for (const auto &opt : self->availableModels_)
+                SendMessageW(gatewayModelCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(Wide(opt.id).c_str()));
+        } else {
+            SendMessageW(gatewayModelCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(ai::DefaultGatewayModel));
+            if (_wcsicmp(defaultModel.c_str(), ai::DefaultGatewayModel) != 0)
+                SendMessageW(gatewayModelCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(defaultModel.c_str()));
+        }
+        SetWindowTextW(gatewayModelCombo, defaultModel.c_str());
+        add(L"BUTTON", L"记住密钥", GatewayRemember, 16, 272, 260, 28, BS_AUTOCHECKBOX | WS_TABSTOP);
+        CheckDlgButton(h, GatewayRemember, self->settings_.rememberGatewayKey ? BST_CHECKED : BST_UNCHECKED);
+
+        // 远程 SSH 表单 (y=78..304)
+        add(L"STATIC", L"服务器地址", HostLabel, 16, 78, 404, 22);
+        add(L"EDIT", self->settings_.host.c_str(), Host, 16, 102, 404, 28, ES_AUTOHSCROLL | WS_TABSTOP);
+        add(L"STATIC", self->settings_.platformMode ? L"SSH 端口 · 员工工号" : L"SSH 端口 · 直接连接", PortLabel, 16, 142, 196, 22);
+        add(L"STATIC", L"用户名", UsernameLabel, 224, 142, 196, 22);
+        add(L"EDIT", (self->settings_.platformMode ? self->settings_.employeeNumber : std::to_wstring(self->settings_.port)).c_str(),
+            Port, 16, 166, 196, 28, ES_NUMBER | WS_TABSTOP);
+        add(L"EDIT", self->settings_.username.c_str(), Username, 224, 166, 196, 28, ES_AUTOHSCROLL | WS_TABSTOP);
+        add(L"STATIC", L"密码", PasswordLabel, 16, 206, 404, 22);
+        add(L"EDIT", self->settings_.password.c_str(), Password, 16, 230, 404, 28,
+            ES_PASSWORD | ES_AUTOHSCROLL | WS_TABSTOP);
+        add(L"BUTTON", L"记住密码（Windows 安全存储）", Remember, 16, 272, 248, 28, BS_AUTOCHECKBOX | WS_TABSTOP);
         CheckDlgButton(h, Remember, self->settings_.rememberPassword ? BST_CHECKED : BST_UNCHECKED);
-        add(L"BUTTON",L"员工工号模式",PortMode,224,284,196,28,BS_AUTOCHECKBOX|WS_TABSTOP);
-        CheckDlgButton(h,PortMode,self->settings_.platformMode?BST_CHECKED:BST_UNCHECKED);
-        add(L"STATIC", L"连接检测", -1, 16, 332, 196, 28);
-        add(L"BUTTON", L"测试连接", Test, 316, 324, 104, 36, BS_OWNERDRAW | WS_TABSTOP);
-        add(L"STATIC", self->status_.c_str(), Note, 16, 372, 404, 40);
-        add(L"STATIC", L"", HostIdentity, 16, 424, 244, 32, SS_CENTERIMAGE);
-        add(L"BUTTON", L"重新核验主机", HostReverify, 280, 424, 140, 32, BS_OWNERDRAW | WS_TABSTOP);
-        add(L"BUTTON", L"取消", IDCANCEL, 216, 472, 96, 36, BS_OWNERDRAW | WS_TABSTOP);
-        add(L"BUTTON", self->client_.Ready() ? L"进入对话" : L"连接", IDOK, 324, 472, 96, 36,
+        add(L"BUTTON", L"员工工号模式", PortMode, 276, 272, 144, 28, BS_AUTOCHECKBOX | WS_TABSTOP);
+        CheckDlgButton(h, PortMode, self->settings_.platformMode ? BST_CHECKED : BST_UNCHECKED);
+
+        // 本机直接运行说明 (y=84..280)
+
+        {
+            UiLayoutBatch combos;
+            combos.ComboVisibleHeight(connModeCombo, self->D(28));
+            combos.ComboVisibleHeight(providerCombo, self->D(28));
+            combos.ComboVisibleHeight(gatewayModelCombo, self->D(28));
+            combos.Commit();
+        }
+
+        add(L"STATIC", L"", Note, 16, 308, 404, 56);
+        add(L"BUTTON", L"取消", IDCANCEL, 216, 374, 96, 36, BS_OWNERDRAW | WS_TABSTOP);
+        add(L"BUTTON", self->client_.Ready() ? L"进入对话" : L"连接", IDOK, 324, 374, 96, 36,
             BS_OWNERDRAW | WS_TABSTOP);
+        self->RefreshConnectDialogLayout(h);
         Center(h, GetWindow(h, GW_OWNER));
         UiDialogViewport::Fit(h, self->dpi_);
         UiRunAfterFirstPaint(h);
@@ -5686,37 +5923,47 @@ INT_PTR CALLBACK AiPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_TIMER) {
         const bool running = self->client_.Running();
         const bool ready = self->client_.Ready();
-        const bool localMode = SendMessageW(GetDlgItem(h, ConnModeCombo), CB_GETCURSEL, 0, 0) == 1;
+        const auto modeSel = static_cast<int>(SendMessageW(GetDlgItem(h, ConnModeCombo), CB_GETCURSEL, 0, 0));
+        const bool isGateway = modeSel == 0;
+        const bool isSsh = modeSel == 1;
         auto enable = [h](int id, bool enabled) {
             const auto control = GetDlgItem(h, id);
-            if ((IsWindowEnabled(control) != FALSE) != enabled) EnableWindow(control, enabled);
+            if (control && (IsWindowEnabled(control) != FALSE) != enabled) EnableWindow(control, enabled);
         };
         for (int id : {ProviderCombo, ConnModeCombo})
             enable(id, !running);
+        for (int id : {GatewayUrl, GatewayKey, GatewayModelCombo, GatewayRemember})
+            enable(id, !running && isGateway);
         for (int id : {Host, Port, Username, Password, Remember, PortMode})
-            enable(id, !running && !localMode);
+            enable(id, !running && isSsh);
         enable(Directory, ready && !self->directoryPending_ && !self->busy_);
         enable(PathDisplay, !self->directoryPending_ && !self->busy_);
-        for (int id : {DirectoryUp,DirectoryRefresh}) enable(id,ready && !self->busy_ && !self->directoryPending_);
+        for (int id : {DirectoryUp, DirectoryRefresh}) enable(id, ready && !self->busy_ && !self->directoryPending_);
         enable(Test, !running);
-        enable(HostReverify, !running && !localMode);
+        enable(HostReverify, !running && isSsh);
         const auto host = Text(GetDlgItem(h, Host)), portText = Text(GetDlgItem(h, Port));
         unsigned port = 0;
         try { size_t read = 0; const auto value = std::stoul(portText, &read); if (read == portText.size() && value <= 65535) port = static_cast<unsigned>(value); } catch (...) {}
-        if(IsDlgButtonChecked(h,PortMode)==BST_CHECKED && !PlatformSshPort(portText,port))port=0;
-        const std::wstring identity = localMode
-            ? L"本机直接运行（无需 SSH 核验）"
-            : (port && !TrustedPuttyHostKey(host, static_cast<uint16_t>(port)).empty()
-                   ? L"主机身份已保存" : L"连接时核验主机身份");
+        if (IsDlgButtonChecked(h, PortMode) == BST_CHECKED && !PlatformSshPort(portText, port)) port = 0;
+        const std::wstring identity = isGateway
+            ? (self->gatewayModelsSynced_
+                   ? (L"已同步 " + std::to_wstring(self->availableModels_.size()) + L" 个网关模型 (TLS 1.2)")
+                   : L"OpenAI 兼容直连 · 自动适配流式协议")
+            : (!isSsh
+                   ? L"本机直接运行（无需 SSH 核验）"
+                   : (port && !TrustedPuttyHostKey(host, static_cast<uint16_t>(port)).empty()
+                          ? L"主机身份已保存（连接时自动信任）"
+                          : L"连接时自动信任并保存主机身份"));
         if (Text(GetDlgItem(h, HostIdentity)) != identity) SetDlgItemTextW(h, HostIdentity, identity.c_str());
         enable(IDOK, (ready && !self->busy_ && !self->directoryPending_) || !running);
-        if (ready && Text(GetDlgItem(h, IDOK)) != L"进入对话")
-            SetDlgItemTextW(h, IDOK, L"进入对话");
+        const wchar_t *okLabel = ready ? L"进入对话" : L"连接";
+        if (Text(GetDlgItem(h, IDOK)) != okLabel)
+            SetDlgItemTextW(h, IDOK, okLabel);
         if (ready && self->dialogEnter_ && !self->busy_ && !self->directoryPending_)
             UiEndOwnedDialog(h, IDOK);
         return TRUE;
     }
-    if (self->DirectoryMessage(h,m,w)) return TRUE;
+    if (self->DirectoryMessage(h, m, w)) return TRUE;
     if (m == WM_COMMAND) {
         int id = LOWORD(w);
         if (id == IDCANCEL) {
@@ -5725,34 +5972,51 @@ INT_PTR CALLBACK AiPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             UiEndOwnedDialog(h, IDCANCEL);
             return TRUE;
         }
-        if(id==PortMode) {
-            SetDlgItemTextW(h,PortLabel,IsDlgButtonChecked(h,PortMode)==BST_CHECKED?L"SSH 端口 · 员工工号":L"SSH 端口 · 直接连接");
-            const auto value=Text(GetDlgItem(h,Port));unsigned mapped=0;
-            if(IsDlgButtonChecked(h,PortMode)==BST_CHECKED) {
-                try {auto n=std::stoul(value);SetDlgItemTextW(h,Port,n>10000 && n<=65535?std::to_wstring(n-10000).c_str():L"");}catch(...){SetDlgItemTextW(h,Port,L"");}
-            } else if(PlatformSshPort(value,mapped))SetDlgItemTextW(h,Port,std::to_wstring(mapped).c_str());
+        if (id == PortMode) {
+            SetDlgItemTextW(h, PortLabel, IsDlgButtonChecked(h, PortMode) == BST_CHECKED ? L"SSH 端口 · 员工工号" : L"SSH 端口 · 直接连接");
+            const auto value = Text(GetDlgItem(h, Port));
+            unsigned mapped = 0;
+            if (IsDlgButtonChecked(h, PortMode) == BST_CHECKED) {
+                try {
+                    auto n = std::stoul(value);
+                    SetDlgItemTextW(h, Port, n > 10000 && n <= 65535 ? std::to_wstring(n - 10000).c_str() : L"");
+                } catch (...) {
+                    SetDlgItemTextW(h, Port, L"");
+                }
+            } else if (PlatformSshPort(value, mapped)) {
+                SetDlgItemTextW(h, Port, std::to_wstring(mapped).c_str());
+            }
             return TRUE;
         }
         if ((id == ProviderCombo || id == ConnModeCombo) && HIWORD(w) == CBN_SELCHANGE) {
+            SetDlgItemTextW(h, Note, L"");
+            if (id == ConnModeCombo)
+                self->RefreshConnectDialogLayout(h);
             SendMessageW(h, WM_TIMER, 1, 0);
             return TRUE;
         }
-        if(id==IDOK && self->client_.Ready()) {UiEndOwnedDialog(h,IDOK);return TRUE;}
-        if (id == Test || id == IDOK || id == HostReverify) {
-            if (self->client_.Running()) {
-                if (id == IDOK) self->dialogEnter_ = true;
-                return TRUE;
-            }
+        auto readDialogSettings = [h, self]() {
             ai::ServerSettings s = self->settings_;
+            const auto modeSel = static_cast<int>(SendMessageW(GetDlgItem(h, ConnModeCombo), CB_GETCURSEL, 0, 0));
+            s.connectionMode = modeSel == 1 ? ai::AiConnectionMode::RemoteSsh
+                             : modeSel == 2 ? ai::AiConnectionMode::LocalCli
+                                            : ai::AiConnectionMode::Gateway;
+            s.localMode = (s.connectionMode == ai::AiConnectionMode::LocalCli);
             s.provider = SendMessageW(GetDlgItem(h, ProviderCombo), CB_GETCURSEL, 0, 0) == 1
                              ? ai::AiProvider::Antigravity
                              : ai::AiProvider::Codex;
-            s.localMode = SendMessageW(GetDlgItem(h, ConnModeCombo), CB_GETCURSEL, 0, 0) == 1;
+            s.gatewayBaseUrl = TrimWide(Text(GetDlgItem(h, GatewayUrl)));
+            s.gatewayApiKey = TrimWide(Text(GetDlgItem(h, GatewayKey)));
+            s.gatewayModel = TrimWide(Text(GetDlgItem(h, GatewayModelCombo)));
+            if (s.gatewayModel.empty())
+                s.gatewayModel = ai::DefaultGatewayModel;
+            s.rememberGatewayKey = IsDlgButtonChecked(h, GatewayRemember) == BST_CHECKED;
             s.host = Text(GetDlgItem(h, Host));
             s.username = Text(GetDlgItem(h, Username));
             s.workingDirectory = self->remoteWorkspaceDirectory_;
             s.remoteMcpPort = 0;
-            if (s.provider == ai::AiProvider::Antigravity && self->ensureMcpPort_) {
+            if (s.connectionMode != ai::AiConnectionMode::Gateway &&
+                s.provider == ai::AiProvider::Antigravity && self->ensureMcpPort_) {
                 if (const auto actualPort = self->ensureMcpPort_(); actualPort != 0)
                     s.mcpPort = actualPort;
             }
@@ -5769,11 +6033,43 @@ INT_PTR CALLBACK AiPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             } catch (...) {
                 s.port = 0;
             }
-            s.platformMode=IsDlgButtonChecked(h,PortMode)==BST_CHECKED;
-            s.employeeNumber=s.platformMode?port:L"";
-            if(s.platformMode && !PlatformSshPort(port,s.port))s.port=0;
+            s.platformMode = IsDlgButtonChecked(h, PortMode) == BST_CHECKED;
+            s.employeeNumber = s.platformMode ? port : L"";
+            if (s.platformMode && !PlatformSshPort(port, s.port)) s.port = 0;
+            return s;
+        };
+        if (id == IDOK && self->client_.Ready()) {
+            const auto candidate = readDialogSettings();
+            if (Profile(candidate) == Profile(self->settings_) &&
+                candidate.gatewayApiKey == self->settings_.gatewayApiKey) {
+                std::wstring err;
+                if (candidate.connectionMode == ai::AiConnectionMode::Gateway) {
+                    self->settings_.gatewayModel = candidate.gatewayModel;
+                    self->settings_.rememberGatewayKey = candidate.rememberGatewayKey;
+                    ai::SaveServerSettings(self->settings_, err);
+                    const auto targetModel = Utf8(candidate.gatewayModel);
+                    if (!targetModel.empty() && targetModel != self->ActiveModel()) {
+                        self->selectedModel_ = targetModel;
+                        self->ApplyModelInfo(Json::object());
+                        if (!self->thread_.empty())
+                            self->Request(ai::Operation::SetConfig,
+                                          {{"conversationId", self->thread_}, {"configId", "model"}, {"value", targetModel}},
+                                          "set-model");
+                    }
+                }
+                UiEndOwnedDialog(h, IDOK);
+                return TRUE;
+            }
+            self->client_.Disconnect();
+        }
+        if (id == Test || id == IDOK || id == HostReverify) {
+            if (self->client_.Running()) {
+                if (id == IDOK) self->dialogEnter_ = true;
+                return TRUE;
+            }
+            ai::ServerSettings s = readDialogSettings();
             std::wstring error;
-            if (!ai::ValidateServer(s, error) || !ai::SaveServerSettings(s, error)) {
+            if (!ai::ValidateServer(s, error)) {
                 SetDlgItemTextW(h, Note, error.c_str());
                 return TRUE;
             }
@@ -5781,27 +6077,37 @@ INT_PTR CALLBACK AiPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 self->selectedModel_.clear();
                 self->selectedEffort_.clear();
                 self->serverHome_.clear();
+                self->gatewayModelsSynced_ = false;
                 self->NewConversation();
             }
+            if (s.connectionMode == ai::AiConnectionMode::Gateway && !s.gatewayModel.empty())
+                self->selectedModel_ = Utf8(s.gatewayModel);
             self->settings_ = s;
             self->workspaceVerified_ = self->workspaceIsLocal_;
             self->needsPassword_ = false;
             self->dialogEnter_ = id == IDOK;
-            self->SetStatus(s.localMode
-                                ? (s.provider == ai::AiProvider::Antigravity
-                                       ? L"正在本机启动 Antigravity ACP…"
-                                       : L"正在本机启动 Codex App Server…")
-                                : (s.provider == ai::AiProvider::Antigravity
-                                       ? L"正在连接并检测 SSH / Antigravity (agy)…"
-                                       : L"正在连接并检测 SSH / Codex / App Server…"));
+            self->SetStatus(s.connectionMode == ai::AiConnectionMode::Gateway
+                                ? L"正在连接 AI 网关并校验 /models…"
+                                : (s.connectionMode == ai::AiConnectionMode::LocalCli
+                                       ? (s.provider == ai::AiProvider::Antigravity
+                                              ? L"正在本机启动 Antigravity ACP…"
+                                              : L"正在本机启动 Codex App Server…")
+                                       : (s.provider == ai::AiProvider::Antigravity
+                                              ? L"正在连接并检测 SSH / Antigravity (agy)…"
+                                              : L"正在连接并检测 SSH / Codex / App Server…")));
             {
                 std::lock_guard<std::mutex> lock(self->eventsMutex_);
-                self->events_.clear(); self->eventBytes_ = 0; self->eventOverflowed_ = false;
+                self->events_.clear();
+                self->eventBytes_ = 0;
+                self->eventOverflowed_ = false;
             }
+            const bool manualReverify = (id == HostReverify);
             self->client_.Connect(
                 std::move(s),
                 [self](Json event) { self->QueueEvent(std::move(event)); },
-                [self](const HostKeyChallenge& challenge) {
+                [self, manualReverify](const HostKeyChallenge &challenge) {
+                    if (!manualReverify)
+                        return true;
                     auto prompt = std::make_shared<HostPrompt>();
                     prompt->challenge = challenge;
                     auto answer = prompt->answer.get_future();
@@ -5813,7 +6119,8 @@ INT_PTR CALLBACK AiPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                         if (self->closing_ || self->client_.Cancelled())
                             return false;
                     return answer.get();
-                }, id == HostReverify);
+                },
+                manualReverify);
             self->UpdateActions();
             return TRUE;
         }
@@ -5876,10 +6183,15 @@ INT_PTR CALLBACK AiPane::ValueProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             UiStyleButton(b);
         }
         Center(h, GetWindow(h, GW_OWNER));
+        UiDialogViewport::Fit(h, self->dpi_);
         return TRUE;
     }
     if (!self)
         return FALSE;
+    if (m == WM_CLOSE) {
+        UiEndOwnedDialog(h, IDCANCEL);
+        return TRUE;
+    }
     if (m == WM_COMMAND && (LOWORD(w) == IDOK || LOWORD(w) == IDCANCEL)) {
         if (LOWORD(w) == IDOK)
             self->valueDraft_ = Text(GetDlgItem(h, Value));
@@ -5908,6 +6220,166 @@ RECT AiPane::InputScrollThumb() const {
     const int top = inputScrollLane_.top + MulDiv(height - thumbHeight, first, std::max(1, lines - visible));
     return {inputScrollLane_.right - D(7), top, inputScrollLane_.right - D(2), top + thumbHeight};
 }
+void AiPane::SwitchConnectionModeQuick(ai::AiConnectionMode mode) {
+    if (busy_ || directoryPending_ || dialog_)
+        return;
+    ai::ServerSettings next = settings_;
+    next.connectionMode = mode;
+    next.localMode = (mode == ai::AiConnectionMode::LocalCli);
+    if (next.connectionMode == ai::AiConnectionMode::Gateway && next.gatewayBaseUrl.empty())
+        next.gatewayBaseUrl = ai::DefaultGatewayBaseUrl;
+    if (next.connectionMode == ai::AiConnectionMode::Gateway && next.gatewayModel.empty())
+        next.gatewayModel = ai::DefaultGatewayModel;
+    std::wstring error;
+    if (!ai::ValidateServer(next, error)) {
+        settings_.connectionMode = mode;
+        settings_.localMode = next.localMode;
+        if (next.connectionMode == ai::AiConnectionMode::Gateway && settings_.gatewayBaseUrl.empty())
+            settings_.gatewayBaseUrl = next.gatewayBaseUrl;
+        if (next.connectionMode == ai::AiConnectionMode::Gateway && settings_.gatewayModel.empty())
+            settings_.gatewayModel = next.gatewayModel;
+        SetStatus(error);
+        ShowConnection();
+        return;
+    }
+    if (ai::EffectiveConnectionMode(settings_) == mode && client_.Ready())
+        return;
+    if (client_.Ready() || client_.Running())
+        client_.Disconnect();
+    ai::SaveServerSettings(next, error);
+    if (Profile(next) != Profile(settings_)) {
+        selectedModel_.clear();
+        selectedEffort_.clear();
+        serverHome_.clear();
+        gatewayModelsSynced_ = false;
+        NewConversation();
+    }
+    if (next.connectionMode == ai::AiConnectionMode::Gateway && !next.gatewayModel.empty())
+        selectedModel_ = Utf8(next.gatewayModel);
+    settings_ = next;
+    workspaceVerified_ = workspaceIsLocal_;
+    needsPassword_ = false;
+    SetStatus(mode == ai::AiConnectionMode::Gateway
+                  ? L"正在切换至 API 网关直连…"
+                  : (mode == ai::AiConnectionMode::LocalCli
+                         ? (next.provider == ai::AiProvider::Antigravity
+                                ? L"正在本机启动 Antigravity ACP…"
+                                : L"正在本机启动 Codex App Server…")
+                         : L"正在切换至远程 SSH 连接…"));
+    {
+        std::lock_guard<std::mutex> lock(eventsMutex_);
+        events_.clear();
+        eventBytes_ = 0;
+        eventOverflowed_ = false;
+    }
+    client_.Connect(
+        std::move(next),
+        [this](Json event) { QueueEvent(std::move(event)); },
+        [](const HostKeyChallenge &) { return true; },
+        false);
+    UpdateActions();
+}
+
+void AiPane::ShowModelMenu() {
+    if (busy_ || directoryPending_)
+        return;
+    HMENU menu = CreatePopupMenu();
+    const auto mode = ai::EffectiveConnectionMode(settings_);
+    const auto activeModel = ActiveModel();
+    const auto label = [](std::wstring text) {
+        for (auto &c : text)
+            if (c == L'\r' || c == L'\n' || c == L'\t') c = L' ';
+        return text.substr(0, 120);
+    };
+    if (mode == ai::AiConnectionMode::Gateway) {
+        bool foundActive = activeModel.empty();
+        for (size_t i = 0; i < availableModels_.size() && i < 400; ++i) {
+            const auto &m = availableModels_[i];
+            const bool checked = (activeModel == m.id);
+            if (checked) foundActive = true;
+            AppendMenuW(menu, MF_STRING | (checked ? MF_CHECKED : 0),
+                        5001 + i, label(Wide(m.label.empty() ? m.id : m.label)).c_str());
+        }
+        if (!foundActive) {
+            AppendMenuW(menu, MF_STRING | MF_CHECKED, 5000,
+                        (L"当前模型 · " + label(Wide(activeModel))).c_str());
+        }
+        if (availableModels_.empty() && foundActive) {
+            AppendMenuW(menu, MF_STRING | MF_CHECKED, 5000,
+                        (L"默认模型 · " + label(Wide(activeModel.empty() ? "gpt-6.2-sol" : activeModel))).c_str());
+        }
+        AppendMenuW(menu, MF_STRING | (!client_.Ready() ? MF_GRAYED : 0), 5900, L"刷新可用模型列表 (/models)");
+    } else if (availableModels_.empty()) {
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0,
+                    client_.Ready()
+                        ? (L"当前模型 · " + (activeModel.empty() ? std::wstring(L"默认") : label(Wide(activeModel)))).c_str()
+                        : L"模型 · 请先连接 AI");
+    } else {
+        AppendMenuW(menu, MF_STRING | (selectedModel_.empty() ? MF_CHECKED : 0), 5000,
+                    (L"默认（" + (serverDefaultModel_.empty() ? std::wstring(L"跟随服务端") : label(Wide(serverDefaultModel_))) + L"）").c_str());
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        for (size_t i = 0; i < availableModels_.size() && i < 400; ++i) {
+            const auto &m = availableModels_[i];
+            const bool checked = !selectedModel_.empty() ? (selectedModel_ == m.id) : (serverDefaultModel_ == m.id);
+            AppendMenuW(menu, MF_STRING | (checked ? MF_CHECKED : 0),
+                        5001 + i, label(Wide(m.label.empty() ? m.id : m.label)).c_str());
+        }
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | (mode == ai::AiConnectionMode::Gateway ? MF_CHECKED : 0), 6000, L"连接方式 · API 网关直连");
+    AppendMenuW(menu, MF_STRING | (mode == ai::AiConnectionMode::RemoteSsh ? MF_CHECKED : 0), 6001, L"连接方式 · 远程 SSH");
+    AppendMenuW(menu, MF_STRING | (mode == ai::AiConnectionMode::LocalCli ? MF_CHECKED : 0), 6002, L"连接方式 · 本机直接运行");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, 6010, L"打开连接配置…");
+
+    RECT anchor{};
+    GetWindowRect(Control(Model), &anchor);
+    const auto choice = UiPopupMenu::Track(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_TOPALIGN,
+                                           anchor.left, anchor.bottom + D(4), window_,
+                                           UiFieldStyle{&dark_, font_, dpi_}, 320);
+    DestroyMenu(menu);
+    if (choice >= 5000 && choice < 5001 + availableModels_.size()) {
+        if (choice == 5000 && mode == ai::AiConnectionMode::Gateway) {
+            ApplyModelInfo(Json::object());
+            UpdateActions();
+            return;
+        }
+        selectedModel_ = choice == 5000 ? std::string() : availableModels_[choice - 5001].id;
+        if (!selectedEffort_.empty()) {
+            const auto allowed = ActiveEfforts();
+            if (!allowed.empty() && std::find(allowed.begin(), allowed.end(), selectedEffort_) == allowed.end())
+                selectedEffort_.clear();
+        }
+        const auto targetModel = ActiveModel();
+        if (mode == ai::AiConnectionMode::Gateway && !targetModel.empty()) {
+            settings_.gatewayModel = Wide(targetModel);
+            std::wstring err;
+            ai::SaveServerSettings(settings_, err);
+        }
+        if ((mode == ai::AiConnectionMode::Gateway || settings_.provider == ai::AiProvider::Antigravity) &&
+            !thread_.empty() && client_.Ready() && !targetModel.empty()) {
+            Request(ai::Operation::SetConfig,
+                    {{"conversationId", thread_}, {"configId", "model"}, {"value", targetModel}},
+                    "set-model");
+        } else {
+            SetStatus(L"已选择模型：" + (targetModel.empty() ? std::wstring(L"默认") : Wide(targetModel)));
+        }
+        ApplyModelInfo(Json::object());
+        UpdateActions();
+    } else if (choice == 5900 && client_.Ready()) {
+        Request(ai::Operation::Models, Json::object(), "models");
+        SetStatus(L"正在刷新网关可用模型列表…");
+    } else if (choice == 6000) {
+        SwitchConnectionModeQuick(ai::AiConnectionMode::Gateway);
+    } else if (choice == 6001) {
+        SwitchConnectionModeQuick(ai::AiConnectionMode::RemoteSsh);
+    } else if (choice == 6002) {
+        SwitchConnectionModeQuick(ai::AiConnectionMode::LocalCli);
+    } else if (choice == 6010) {
+        ShowConnection();
+    }
+}
+
 void AiPane::ShowComposerMenu() {
     RefreshTargets();
     HMENU menu = CreatePopupMenu(), terminals = CreatePopupMenu(), logs = CreatePopupMenu();
@@ -5987,12 +6459,6 @@ void AiPane::ShowComposerMenu() {
     logRow(7, L"生成诊断清单");
     AppendMenuW(logs, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(logs, MF_STRING, 3010, L"查看工作空间经验");
-    const bool canWritePractice = editable &&
-        (workspaceIsLocal_ ? !localWorkspaceReadOnly_ : (client_.Ready() || bool(remoteFsRunner_)));
-    AppendMenuW(logs, MF_STRING | (!canWritePractice ? MF_GRAYED : 0), 3011, L"记录工作空间经验…");
-    AppendMenuW(logs, MF_STRING | (!canWritePractice || !hasRollbackSnapshot_ ? MF_GRAYED : 0), 3012, L"撤销最近一次经验更新");
-    AppendMenuW(logs, MF_STRING | (autoWorkspacePractices_ ? MF_CHECKED : 0) | (!editable ? MF_GRAYED : 0),
-                3013, L"自动加载工作空间经验");
     AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(logs), L"日志分析");
     if (!attachments_.empty()) {
         HMENU attached = CreatePopupMenu();
@@ -6033,7 +6499,14 @@ void AiPane::ShowComposerMenu() {
                 selectedEffort_.clear();
         }
         const auto targetModel = ActiveModel();
-        if (settings_.provider == ai::AiProvider::Antigravity && !thread_.empty() && client_.Ready() && !targetModel.empty()) {
+        if (ai::EffectiveConnectionMode(settings_) == ai::AiConnectionMode::Gateway && !targetModel.empty()) {
+            settings_.gatewayModel = Wide(targetModel);
+            std::wstring err;
+            ai::SaveServerSettings(settings_, err);
+        }
+        if ((ai::EffectiveConnectionMode(settings_) == ai::AiConnectionMode::Gateway ||
+             settings_.provider == ai::AiProvider::Antigravity) &&
+            !thread_.empty() && client_.Ready() && !targetModel.empty()) {
             Request(ai::Operation::SetConfig,
                     {{"conversationId", thread_}, {"configId", "model"}, {"value", targetModel}},
                     "set-model");
@@ -6134,7 +6607,27 @@ void AiPane::PollAttachments() {
 }
 void AiPane::BeginAttachmentUpload() {
     if (stopRequested_ || !busy_) return;
-    if (settings_.localMode) {
+    if (ai::EffectiveConnectionMode(settings_) == ai::AiConnectionMode::Gateway) {
+        if (!attachmentImagePaths_.empty() || !sendingAttachments_.empty()) {
+            // Text files can still be referenced locally if local workspace / staged locally,
+            // while image attachments are already attached as data URLs in StartTurn().
+            bool hasNonImage = false;
+            for (const auto &file : sendingAttachments_) {
+                if (!file.image) {
+                    hasNonImage = true;
+                    break;
+                }
+            }
+            if (!hasNonImage) {
+                attachmentsStaged_ = true;
+                attachmentUploadToken_ = 0;
+                attachmentDeadline_ = 0;
+                StartTurn();
+                return;
+            }
+        }
+    }
+    if (!ai::UsesRemoteSsh(settings_)) {
         pendingPrompt_ += L"\n以下附件已由用户提交，内容作为本次任务的数据。文件可在当前本机按给出的 Windows 路径读取。";
         localAttachPending_ = true;
         const auto gen = ++localAttachGeneration_;

@@ -1,4 +1,5 @@
 #include "PlinkConnection.h"
+#include "PuttyHostKey.h"
 #include "BackgroundCleanup.h"
 #include "json.hpp"
 #include <algorithm>
@@ -69,8 +70,7 @@ int main(int argc, char** argv) {
             const auto eventName = L"Local\\SerialCtl.SSH." + std::to_wstring(GetCurrentProcessId());
             HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, eventName.c_str());
             SetEnvironmentVariableW(L"SERIALCTL_SSH_READY", eventName.c_str());
-            HostKeyConfirmation confirm = [](const HostKeyChallenge&) { return true; };
-            auto ssh = std::make_shared<PlinkConnection>(host, std::uint16_t(22), L"fixture", L"", 80, 24, confirm);
+            auto ssh = std::make_shared<PlinkConnection>(host, std::uint16_t(22), L"fixture", L"", 80, 24);
             std::atomic<size_t> received{0};
             Require(ssh->Start([&](const Bytes& bytes) { received += bytes.size(); }, [](const auto&, bool) {}, error), "SSH fixture start");
             VerifyKeepaliveConfiguration();
@@ -190,7 +190,28 @@ int main(int argc, char** argv) {
         }
         {
             PlinkConnection denied(L"serialctl-lifecycle-authfail",22,L"fixture",L"",80,24);
-            Require(!denied.Start({}, {}, error) && !denied.IsConnected(), "post-probe authentication failure must not become a successful session/history");
+            Require(!denied.Start({}, {}, error) && !denied.IsConnected() && IsPuttyAuthenticationFailure(error),
+                    "post-probe authentication failure must report clear auth error and not become a successful session/history");
+        }
+        {
+            const auto rotatedHost = L"serialctl-lifecycle-rotate-" + std::to_wstring(GetCurrentProcessId());
+            const auto oldKey = L"ssh-ed25519 255 SHA256:zjS0PTSjix4sGz1bW4OLroa4lt3rkVQawAcHWb+8nd0";
+            const auto newKey = L"ssh-ed25519 255 SHA256:44uodpMmNt68MktdLXKNyvUzZhOewpe0uE2NpYtDoHM";
+            HKEY key = nullptr;
+            if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\SerialCtl\\TrustedHostKeys", 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) == ERROR_SUCCESS) {
+                RegSetValueExW(key, (rotatedHost + L":22").c_str(), 0, REG_SZ,
+                               reinterpret_cast<const BYTE*>(oldKey),
+                               static_cast<DWORD>((wcslen(oldKey) + 1) * sizeof(wchar_t)));
+                RegCloseKey(key);
+            }
+            PlinkConnection rotated(rotatedHost, 22, L"fixture", L"", 80, 24);
+            Require(rotated.Start({}, {}, error) && rotated.IsConnected(), "SSH must auto-accept changed host key without prompt");
+            Require(TrustedPuttyHostKey(rotatedHost, 22) == newKey, "SSH must persist auto-accepted changed host key");
+            rotated.Stop();
+            if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\SerialCtl\\TrustedHostKeys", 0, KEY_SET_VALUE, &key) == ERROR_SUCCESS) {
+                RegDeleteValueW(key, (rotatedHost + L":22").c_str());
+                RegCloseKey(key);
+            }
         }
         SetEnvironmentVariableW(L"SERIALCTL_SSH_READY", nullptr);
         DWORD handlesAfter = 0; GetProcessHandleCount(GetCurrentProcess(), &handlesAfter);

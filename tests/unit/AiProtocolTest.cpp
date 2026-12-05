@@ -923,6 +923,27 @@ int main() {
                         linkMd.find("serialctl-change://chg-9") != std::string::npos &&
                         cardMd.find("serialctl-change://chg-9") != std::string::npos,
                     "File change formatters must emit clickable serialctl-change markdown links with stats");
+
+            Require(!IsBuildOrIntermediateArtifactPath("src/main.c") &&
+                        !IsBuildOrIntermediateArtifactPath("include/app.h") &&
+                        !IsBuildOrIntermediateArtifactPath("CMakeLists.txt") &&
+                        IsBuildOrIntermediateArtifactPath("build/main.o") &&
+                        IsBuildOrIntermediateArtifactPath("Debug\\app.obj") &&
+                        IsBuildOrIntermediateArtifactPath("out/fw.elf") &&
+                        IsBuildOrIntermediateArtifactPath("fw.map") &&
+                        IsBuildOrIntermediateArtifactPath("main.d") &&
+                        IsBuildOrIntermediateArtifactPath("app.exe") &&
+                        IsBuildOrIntermediateArtifactPath("build/src/gen.c"),
+                    "IsBuildOrIntermediateArtifactPath must classify build outputs and intermediate directories");
+
+            Require(IsSourceCodeFilePath("src/main.c") &&
+                        IsSourceCodeFilePath("include/app.h") &&
+                        IsSourceCodeFilePath("CMakeLists.txt") &&
+                        !IsSourceCodeFilePath("build/main.o") &&
+                        !IsSourceCodeFilePath("build/src/gen.c") &&
+                        !IsSourceCodeFilePath("out/fw.bin") &&
+                        !IsSourceCodeFilePath("notes/readme.txt"),
+                    "IsSourceCodeFilePath must include C/H/source files and exclude build artifacts");
         }
 
         std::cout

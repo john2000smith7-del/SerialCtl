@@ -393,6 +393,7 @@ bool PowerService::AuthorizeTest(const std::wstring& password) {
 void PowerService::DisableTest() {
     testEnabled_=false;++recoveryCancelEpoch_;
     std::lock_guard<std::mutex> lock(mutex_);
+    if (boardSmokeCancel_) *boardSmokeCancel_ = true;
     CancelKeywordCycle(L"电源 Test 已锁定");
     for(const auto& item:queue_)actions_[item.id]["state"]="canceled";
     queue_.clear();lockRequested_=true;wake_.notify_all();
@@ -503,8 +504,39 @@ void PowerService::CancelKeywordCycle(const wchar_t *reason) {
     if (auto cycle = keywordCycle_.lock()) cycle->Cancel(reason);
 }
 
+bool PowerService::ReserveBoardSmoke(const std::string& owner, const std::string& connectionId,
+                                     int channel, std::atomic_bool& cancel) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto task = state_.value("task", Json::object());
+    if (owner.empty() || channel < 1 || channel > 3 || cancel || stopping_ || !ConnectionAvailable() ||
+        !boardSmokeOwner_.empty() || !state_.value("connected", false) ||
+        state_.value("connectionId", std::string()) != connectionId ||
+        state_.value("mode", std::string()) != "independent" || state_.value("readbackStale", false) ||
+        (task.is_object() && task.value("running", false)) ||
+        std::any_of(actions_.begin(), actions_.end(), [](const auto& entry) {
+            const auto state = entry.second.value("state", std::string());
+            return state == "queued" || state == "running";
+        }))
+        return false;
+    const auto& selected = state_.at("channels").at(channel - 1);
+    if (!selected.value("paramsConfirmed", false)) return false;
+    const auto& output = selected.at("output");
+    if (!output.is_boolean() || output.get<bool>()) return false;
+    boardSmokeOwner_ = owner;
+    boardSmokeCancel_ = &cancel;
+    return true;
+}
+
+void PowerService::ReleaseBoardSmoke(const std::string& owner) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (boardSmokeOwner_ == owner) {
+        boardSmokeOwner_.clear();
+        boardSmokeCancel_ = nullptr;
+    }
+}
+
 Json PowerService::Submit(const Json &command, const std::string &connectionId, const std::string &expectedMode,
-                          std::shared_ptr<PowerCycleObserver> cycle) {
+                          std::shared_ptr<PowerCycleObserver> cycle, const std::string& boardSmokeOwner) {
     try {
         const std::string type = command.at("type").get<std::string>();
         Require(!cycle || (type == "task" && connectionId.empty()), "Keyword rules require a local power cycle");
@@ -526,7 +558,7 @@ Json PowerService::Submit(const Json &command, const std::string &connectionId, 
         }
         Require(type == "connect" || type == "disconnect" || type == "recover" || type == "output" ||
                     type == "parameters" || type == "task" || type == "stop" || type == "mode" || type == "batch" ||
-                    type == "interval",
+                    type == "clear" || type == "interval",
                 "Unknown power action");
         if (type == "output" || type == "parameters" || type == "task" || type == "recover") {
             auto channels = ValidateChannels(command);
@@ -563,8 +595,10 @@ Json PowerService::Submit(const Json &command, const std::string &connectionId, 
                     "Unknown channel mode");
         if (type == "batch") {
             const auto src = command.value("source", std::string("local"));
-            Require(connectionId.empty() && (src == "local" || src == "gui"),
-                    "Batch parameter updates require local GUI authorization");
+            const bool localGui = connectionId.empty() && (src == "local" || src == "gui");
+            const bool remotePower = !connectionId.empty() && src.rfind("remote-power:", 0) == 0;
+            Require(localGui || remotePower,
+                    "Batch parameter updates require local GUI or authorized remote power");
             Require(command.at("settings").is_array() && !command["settings"].empty() &&
                         command["settings"].size() <= 3,
                     "Invalid parameter batch");
@@ -593,6 +627,15 @@ Json PowerService::Submit(const Json &command, const std::string &connectionId, 
             bounded("milliseconds", 1000, 10000);
         std::lock_guard<std::mutex> lock(mutex_);
         Require(!stopping_, "Power service is shutting down");
+        const bool emergency = type == "stop" || type == "disconnect" ||
+            (type == "output" && !command.at("enabled").get<bool>());
+        if (!boardSmokeOwner.empty()) {
+            Require(boardSmokeOwner == boardSmokeOwner_, "Board smoke power reservation was released");
+            Require(emergency || (boardSmokeCancel_ && !*boardSmokeCancel_), "Board smoke test was stopped");
+        } else if (boardSmokeCancel_) {
+            Require(emergency, u8"电源通道正在进行板卡测试");
+            *boardSmokeCancel_ = true;
+        }
         if (!connectionId.empty()) {
             Require(state_.value("connected", false) && state_.value("connectionId", std::string()) == connectionId,
                     u8"远端电源连接已变化");
@@ -644,6 +687,7 @@ Json PowerService::Submit(const Json &command, const std::string &connectionId, 
         if (priority) CancelKeywordCycle(L"电源测试已停止或断开");
         if (cycle) keywordCycle_ = cycle;
         auto queued = command;
+        if (!boardSmokeOwner.empty() && !emergency) queued["_boardSmokeOwner"] = boardSmokeOwner;
         if (!connectionId.empty()) {
             queued["_connectionId"] = connectionId;
             if (type != "stop") queued["_connectionMode"] = expectedMode;
@@ -993,6 +1037,11 @@ void PowerService::Execute(const std::string &id, const Json &command,
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (actions_[id]["state"] == "canceled") return;
+        if (command.contains("_boardSmokeOwner") &&
+            (command["_boardSmokeOwner"] != boardSmokeOwner_ || !boardSmokeCancel_ || *boardSmokeCancel_)) {
+            actions_[id]["state"] = "canceled";
+            return;
+        }
         if (command.contains("_connectionId") &&
             (!state_.value("connected", false) || state_.value("connectionId", std::string()) != command["_connectionId"])) {
             actions_[id]["state"] = "canceled";
@@ -1107,34 +1156,7 @@ void PowerService::Execute(const std::string &id, const Json &command,
             transport_ = std::move(connectingTransport);
             connectStage = "read_mode";
             ReadMode();
-            const std::string activeMode = State().value("mode", std::string("independent"));
-            const bool combinedMode = activeMode != "independent";
-            for (int ch : {1, 2, 3}) {
-                connectStage = "zero_outputs_ch" + std::to_string(ch);
-                Select(ch);
-                if (!combinedMode || ch != 2)
-                    Command("CHAN:OUTP OFF");
-                const double out = Number("CHAN:OUTP?");
-                Require(out == 0, ("CH" + std::to_string(ch) + " output OFF readback failed").c_str());
-            }
-            for (int ch : {1, 2, 3}) {
-                if (combinedMode && ch == 2)
-                    continue;
-                connectStage = "zero_parameters_ch" + std::to_string(ch);
-                Select(ch);
-                Command("VOLT 0");
-                Command("CURR 0");
-            }
-            for (int ch : {1, 2, 3}) {
-                connectStage = "verify_zero_ch" + std::to_string(ch);
-                Select(ch);
-                Require(Number("CHAN:OUTP?") == 0,
-                        ("CH" + std::to_string(ch) + " output is not OFF after zeroing").c_str());
-                Require(std::abs(Number("VOLT?")) < 0.01,
-                        ("CH" + std::to_string(ch) + " voltage setpoint is not 0 V after zeroing").c_str());
-                Require(std::abs(Number("CURR?")) < 0.01,
-                        ("CH" + std::to_string(ch) + " current limit is not 0 A after zeroing").c_str());
-            }
+            ZeroAllChannels(&connectStage);
             connectStage = "beep";
             Command("SYST:BEEP");
             std::wstring error;
@@ -1154,7 +1176,7 @@ void PowerService::Execute(const std::string &id, const Json &command,
                 state_.erase("error");
                 state_.erase("logError");
                 for (auto &ch : state_["channels"])
-                    ch["paramsConfirmed"] = true;
+                    ch["paramsConfirmed"] = false;
                 state_["csvPath"] = WideToMultiByte(measurements_.Path(), CP_UTF8);
                 if (!csvError.empty())
                     state_["logError"] = WideToMultiByte(csvError, CP_UTF8);
@@ -1235,6 +1257,14 @@ void PowerService::Execute(const std::string &id, const Json &command,
         else if (type == "output") {
             if (command["enabled"].get<bool>()) {
                 Require(task_.is_null() || task_.empty(), "Stop the running task before manual output ON");
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    for (const auto &channel : command.at("channels")) {
+                        const int ch = channel.get<int>();
+                        Require(state_["channels"][ch - 1].value("paramsConfirmed", false),
+                                ("CH" + std::to_string(ch) + " parameters must be set and saved before turning output ON").c_str());
+                    }
+                }
                 for (const auto &channel : command.at("channels"))
                     Require(GetTickCount64() >= recoveryNotBefore_[channel.get<int>() - 1], "Recovery requires at least 10 seconds after OFF confirmation");
             }
@@ -1248,6 +1278,21 @@ void PowerService::Execute(const std::string &id, const Json &command,
             }
             communication = true;
             Outputs(command["channels"], command["enabled"], action["channels"]);
+        } else if (type == "clear") {
+            Require(transport_ != nullptr, "Supply disconnected");
+            communication = true;
+            StopTask();
+            ReadMode();
+            ZeroAllChannels();
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                for (auto &ch : state_["channels"]) {
+                    ch["paramsConfirmed"] = false;
+                    ch["setVoltage"] = 0.0;
+                    ch["setCurrent"] = 0.0;
+                }
+            }
+            Poll();
         } else if (type == "parameters") {
             Require(task_.is_null() || task_.empty(), "Stop the running task before changing parameters");
             communication = true;
@@ -1524,6 +1569,7 @@ void PowerService::Run() {
 void PowerService::RequestShutdown() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (boardSmokeCancel_) *boardSmokeCancel_ = true;
         if (!stopping_) {
             stopping_ = true;
             ++recoveryCancelEpoch_;
@@ -1567,6 +1613,36 @@ void PowerService::ReadMode() {
     std::lock_guard<std::mutex> lock(mutex_);
     state_["mode"] = parallel ? "parallel" : series ? "series" : track ? "tracking" : "independent";
 }
+void PowerService::ZeroAllChannels(std::string *stage) {
+    const std::string activeMode = State().value("mode", std::string("independent"));
+    const bool combinedMode = activeMode != "independent";
+    for (int ch : {1, 2, 3}) {
+        if (stage) *stage = "zero_outputs_ch" + std::to_string(ch);
+        Select(ch);
+        if (!combinedMode || ch != 2)
+            Command("CHAN:OUTP OFF");
+        const double out = Number("CHAN:OUTP?");
+        Require(out == 0, ("CH" + std::to_string(ch) + " output OFF readback failed").c_str());
+    }
+    for (int ch : {1, 2, 3}) {
+        if (combinedMode && ch == 2)
+            continue;
+        if (stage) *stage = "zero_parameters_ch" + std::to_string(ch);
+        Select(ch);
+        Command("VOLT 0");
+        Command("CURR 0");
+    }
+    for (int ch : {1, 2, 3}) {
+        if (stage) *stage = "verify_zero_ch" + std::to_string(ch);
+        Select(ch);
+        Require(Number("CHAN:OUTP?") == 0,
+                ("CH" + std::to_string(ch) + " output is not OFF after zeroing").c_str());
+        Require(std::abs(Number("VOLT?")) < 0.01,
+                ("CH" + std::to_string(ch) + " voltage setpoint is not 0 V after zeroing").c_str());
+        Require(std::abs(Number("CURR?")) < 0.01,
+                ("CH" + std::to_string(ch) + " current limit is not 0 A after zeroing").c_str());
+    }
+}
 void PowerService::ChangeMode(const std::string &mode) {
     StopTask();
     Json off;
@@ -1585,6 +1661,11 @@ void PowerService::ChangeMode(const std::string &mode) {
     ReadMode();
     Require(State()["mode"] == mode, "Mode readback differs");
     Outputs(Json::array({1, 2, 3}), false, off);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto &ch : state_["channels"])
+            ch["paramsConfirmed"] = false;
+    }
     Poll();
 }
 void PowerService::SetParameters(const Json &settings) {

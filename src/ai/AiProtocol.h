@@ -215,7 +215,10 @@ inline std::string ExplainServiceError(const std::string &message) {
     }
     if (message.find("web_search") != std::string::npos && message.find("expected string") != std::string::npos)
         return u8"服务器拒绝 web_search 配置类型；客户端应使用字符串 disabled，请确认运行的是最新版本。";
-    return std::string(u8"Codex 请求失败：") + message.substr(0, 512);
+    if (message.rfind(u8"网关", 0) == 0 || message.rfind(u8"AI 网关", 0) == 0 ||
+        message.find("API Key") != std::string::npos)
+        return message.substr(0, 512);
+    return std::string(u8"AI 请求失败：") + message.substr(0, 512);
 }
 
 inline Json ToolResult(const Json &data, bool success = true) {

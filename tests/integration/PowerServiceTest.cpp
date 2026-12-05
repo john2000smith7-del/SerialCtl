@@ -23,6 +23,9 @@ struct PowerServiceTestAccess {
         std::lock_guard<std::mutex> lock(power.mutex_);
         return power.queue_.size();
     }
+    static void SetBoardSmokeTestAuthorization(bool authorized) {
+        PowerService::testEnabled_ = authorized;
+    }
     static void FailNextOutputReadback(PowerService &power) {
         power.FailNextOutputReadbackForTest();
     }
@@ -84,6 +87,11 @@ void TestKeywordCycle() {
     PowerService power;
     Expect(Wait(power, power.Submit({{"type", "connect"}, {"backend", "simulation"}})).value("state", "") == "completed",
            "Connect keyword test fixture");
+    Expect(Wait(power, power.Submit({{"type", "batch"},
+                                     {"mode", "independent"},
+                                     {"settings", Json::array({Json{{"channels", {1}}, {"voltage", 5.0}, {"current", 1.0}}})}}))
+               .value("state", "") == "completed",
+           "Save CH1 parameters before keyword cycle");
     using Run = PowerKeywordRun;
     std::vector<Run::Rule> rules{
         {{L"READY", L"go", L"", L"START", L"END", 10, 0}, "READY", "START", "END", {'g', 'o'}, {}},
@@ -240,6 +248,14 @@ void TestBoundRemoteCommands() {
     PowerService power;
     const Json connect{{"type", "connect"}, {"backend", "simulation"}};
     Expect(Wait(power, power.Submit(connect)).value("state", "") == "completed", "Connect remote power fixture");
+    Expect(Wait(power, power.Submit({{"type", "batch"},
+                                     {"mode", "independent"},
+                                     {"settings", Json::array({
+                                         Json{{"channels", {1}}, {"voltage", 5.0}, {"current", 1.0}},
+                                         Json{{"channels", {2}}, {"voltage", 5.0}, {"current", 1.0}}
+                                     })}}))
+               .value("state", "") == "completed",
+           "Save CH1 and CH2 parameters before remote output test");
     const auto connection = power.State().at("connectionId").get<std::string>();
     const Json remoteOn{{"type", "output"}, {"channels", {1}}, {"enabled", true}, {"source", "remote-power:1"}};
     Expect(power.Submit(remoteOn, connection, "series").contains("error"), "Reject a stale remote mode");
@@ -338,6 +354,9 @@ void TestConnectScpiDiagnostics() {
 void TestNativeRecoveryTimingAndCancel() {
     PowerService power;
     Expect(Wait(power,power.Submit({{"type","connect"},{"backend","simulation"}})).value("state","")=="completed", "Recovery fixture uses controlled device transport only");
+    Expect(Wait(power,power.Submit({{"type","batch"},{"mode","independent"},
+        {"settings",Json::array({Json{{"channels",{1}},{"voltage",5.0},{"current",1.0}}})}})).value("state","")=="completed",
+        "Confirm CH1 parameters before recovery test");
     const auto ready=power.State();
     auto recovery=power.Submit({{"type","recover"},{"channels",{1}},{"identity",ready["identity"]},{"mode",ready["mode"]}});
     Json result;
@@ -432,6 +451,14 @@ void TestSafetyAtCapacity(Json safety) {
     PowerService power;
     Expect(Wait(power, power.Submit({{"type", "connect"}, {"backend", "simulation"}}))["state"] == "completed",
            "capacity test connects the production simulated backend");
+    Expect(Wait(power, power.Submit({{"type", "batch"},
+                                     {"mode", "independent"},
+                                     {"settings", Json::array({
+                                         Json{{"channels", {1}}, {"voltage", 5.0}, {"current", 1.0}},
+                                         Json{{"channels", {2}}, {"voltage", 5.0}, {"current", 1.0}},
+                                         Json{{"channels", {3}}, {"voltage", 3.3}, {"current", 1.0}}
+                                     })}}))["state"] == "completed",
+           "capacity test saves parameters before output ON");
     Wait(power, power.Submit({{"type", "output"}, {"channels", {3}}, {"enabled", true}}));
     Wait(power, power.Submit({{"type", "task"}, {"channels", {1}},
                              {"onMs", 10000}, {"offMs", 10000}, {"count", 10}}));
@@ -549,6 +576,13 @@ void TestDisconnectOutputConfirmation(const std::string &scenario) {
     PowerService power;
     Expect(Wait(power, power.Submit({{"type", "connect"}, {"backend", "simulation"}})).value("state", "") == "completed",
            "Connected simulation for disconnect test");
+    Expect(Wait(power, power.Submit({{"type", "batch"},
+                                     {"mode", "independent"},
+                                     {"settings", Json::array({
+                                         Json{{"channels", {1}}, {"voltage", 5.0}, {"current", 1.0}},
+                                         Json{{"channels", {2}}, {"voltage", 5.0}, {"current", 1.0}}
+                                     })}})).value("state", "") == "completed",
+           "Save CH1/CH2 parameters for disconnect test");
     Expect(Wait(power, power.Submit({{"type", "output"}, {"channels", {1, 2}}, {"enabled", true}})).value("state", "") == "completed",
            "Both owned and unowned channel start with verified ON readback");
     Expect(Wait(power, power.Submit({{"type", "task"}, {"channels", {1}}, {"onMs", 200}, {"offMs", 60000}, {"count", 1}})).value("state", "") == "completed",
@@ -630,12 +664,14 @@ void TestConnectZeroingAndFailures() {
         const auto st = power.State();
         Expect(st["connected"] == true, "Connected flag is true after zeroing");
         for (int i = 0; i < 3; ++i) {
-            Expect(st["channels"][i]["paramsConfirmed"] == true &&
+            Expect(st["channels"][i]["paramsConfirmed"] == false &&
                        st["channels"][i]["output"] == false &&
                        st["channels"][i]["setVoltage"] == 0.0 &&
                        st["channels"][i]["setCurrent"] == 0.0,
-                   "Each channel is confirmed OFF / 0 V / 0 A after connect");
+                   "Each channel is OFF / 0 V / 0 A and unconfirmed after connect");
         }
+        Expect(Wait(power, power.Submit({{"type", "output"}, {"channels", {1}}, {"enabled", true}})).value("state", "") == "failed",
+               "Direct output ON is rejected before saving parameters");
         const auto writes = st.value("testWrites", Json::array());
         Expect(std::count(writes.begin(), writes.end(), Json("SYST:BEEP")) == 1,
                "Connect triggers SYST:BEEP exactly once after zeroing readback");
@@ -702,7 +738,36 @@ void TestConnectZeroingAndFailures() {
     }
 }
 
+void TestBoardSmokeReservation() {
+    std::atomic_bool cancel{false};
+    PowerService power;
+    const auto connected = Wait(power, power.Submit({{"type", "connect"}, {"backend", "simulation"}}));
+    Expect(connected.value("state", "") == "completed", "Connect board smoke power fixture");
+    const auto id = power.State().value("connectionId", std::string());
+    const Json on{{"type", "output"}, {"channels", {1}}, {"enabled", true}};
+    const Json off{{"type", "output"}, {"channels", {1}}, {"enabled", false}};
+    Expect(!power.ReserveBoardSmoke("locked", id, 1, cancel), "Board smoke respects the local authorization gate");
+    PowerServiceTestAccess::SetBoardSmokeTestAuthorization(true);
+    Expect(!power.ReserveBoardSmoke("stale", "old connection", 1, cancel), "Reject stale power binding");
+    Expect(!power.ReserveBoardSmoke("unsaved", id, 1, cancel), "Board smoke rejects unconfirmed power parameters");
+    Expect(Wait(power, power.Submit({{"type", "parameters"}, {"channels", {1}},
+                                     {"voltage", 3.3}, {"current", 1.0}})).value("state", "") == "completed",
+           "Save board smoke channel parameters before reserving power");
+    Expect(power.ReserveBoardSmoke("smoke", id, 1, cancel), "Reserve observed OFF channel");
+    Expect(power.Submit(on).contains("error"), "Independent ON cannot race a board smoke run");
+    Expect(Wait(power, power.Submit(on, id, "independent", {}, "smoke")).value("state", "") == "completed",
+           "Board smoke owner can turn on the selected output");
+    Expect(Wait(power, power.Submit(off)).value("state", "") == "completed" && cancel,
+           "Emergency OFF overrides a board smoke run and signals cancellation");
+    Expect(power.Submit(on, id, "independent", {}, "smoke").contains("error"), "Canceled owner cannot turn power back on");
+    power.ReleaseBoardSmoke("smoke");
+    Expect(Wait(power, power.Submit(on)).value("state", "") == "completed", "Normal controls resume after release");
+    Expect(Wait(power, power.Submit(off)).value("state", "") == "completed", "Restore fixture output to OFF");
+    PowerServiceTestAccess::SetBoardSmokeTestAuthorization(false);
+}
+
 int main() {
+    TestBoardSmokeReservation();
     TestConnectZeroingAndFailures();
     TestKeywordCycle();
     TestBoundRemoteCommands();
@@ -738,8 +803,16 @@ int main() {
         "fractional integer timing rejected");
     auto set = Wait(
         power,
-        power.Submit({{"type", "parameters"}, {"channels", Json::array({1})}, {"voltage", 12.0}, {"current", 2.0}}));
-    Expect(set["state"] == "completed" && power.State()["channels"][0]["setVoltage"] == 12.0, "parameter readback");
+        power.Submit({{"type", "batch"},
+                      {"mode", "independent"},
+                      {"settings", Json::array({
+                          Json{{"channels", {1}}, {"voltage", 12.0}, {"current", 2.0}},
+                          Json{{"channels", {2}}, {"voltage", 5.0}, {"current", 1.0}},
+                          Json{{"channels", {3}}, {"voltage", 3.3}, {"current", 1.0}}
+                      })}}));
+    Expect(set["state"] == "completed" && power.State()["channels"][0]["setVoltage"] == 12.0 &&
+               power.State()["channels"][0]["paramsConfirmed"] == true,
+           "parameter readback");
     Json on = {{"type", "output"}, {"channels", Json::array({1, 3})}, {"enabled", true}, {"requestId", "test-on"}};
     auto action = Wait(power, power.Submit(on));
     Expect(action["state"] == "completed", "batch output on");
@@ -798,8 +871,15 @@ int main() {
            "query timeout does not claim connection");
     PowerService interrupted;
     auto ready = Wait(interrupted,
-                      interrupted.Submit({{"type", "connect"}, {"backend", "simulation"}, {"testFailAfterReads", 49}}));
+                      interrupted.Submit({{"type", "connect"}, {"backend", "simulation"}, {"testFailAfterReads", 80}}));
     Expect(ready["state"] == "completed", "fault injection leaves initial readback intact");
+    Expect(Wait(interrupted, interrupted.Submit({{"type", "batch"},
+                                                 {"mode", "independent"},
+                                                 {"settings", Json::array({
+                                                     Json{{"channels", {1}}, {"voltage", 5.0}, {"current", 1.0}},
+                                                     Json{{"channels", {2}}, {"voltage", 5.0}, {"current", 1.0}}
+                                                 })}}))["state"] == "completed",
+           "Save parameters before partial energize fault injection");
     auto partial = Wait(interrupted,
                         interrupted.Submit({{"type", "output"}, {"channels", Json::array({1, 2})}, {"enabled", true}}));
     Expect(partial["state"] == "failed" && partial["channels"][0].contains("shutdownAttempt") &&
@@ -871,7 +951,47 @@ int main() {
         "");
     Expect(rejectedRemoteSourceBatch.contains("error") &&
                !rejectedRemoteSourceBatch["error"].get<std::string>().empty(),
-           "batch power commands reject non-local source");
+           "batch power commands reject unbound remote source");
+
+    // Verify clear resets all parameters & paramsConfirmed, and blocks output ON until re-saved.
+    Expect(Wait(extended, extended.Submit({{"type", "output"}, {"channels", {1}}, {"enabled", true}}))["state"] == "completed",
+           "Turn CH1 ON after batch save");
+    const auto cleared = Wait(extended, extended.Submit({{"type", "clear"}}));
+    Expect(cleared["state"] == "completed", "Clear power parameters completes");
+    for (int i = 0; i < 3; ++i) {
+        Expect(extended.State()["channels"][i]["output"] == false &&
+                   extended.State()["channels"][i]["setVoltage"] == 0.0 &&
+                   extended.State()["channels"][i]["setCurrent"] == 0.0 &&
+                   extended.State()["channels"][i]["paramsConfirmed"] == false,
+               "Clear zeroes V/I, turns outputs OFF, and unlocks paramsConfirmed");
+    }
+    Expect(Wait(extended, extended.Submit({{"type", "output"}, {"channels", {1}}, {"enabled", true}}))["state"] == "failed",
+           "Output ON is rejected after clear until re-saved");
+
+    // Verify bound remote-power:* client has 1:1 access to batch, output, and clear.
+    const auto connId = extended.State().at("connectionId").get<std::string>();
+    const auto remoteBatch = Wait(extended, extended.Submit(
+        Json{{"type", "batch"},
+             {"mode", "independent"},
+             {"source", "remote-power:1"},
+             {"settings", Json::array({Json{{"channels", {1}}, {"voltage", 6.0}, {"current", 1.5}}})}},
+        connId, "independent"));
+    Expect(remoteBatch["state"] == "completed" &&
+               extended.State()["channels"][0]["paramsConfirmed"] == true &&
+               extended.State()["channels"][0]["setVoltage"] == 6.0,
+           "Authorized remote-power client can save batch parameters");
+    const auto remoteOn = Wait(extended, extended.Submit(
+        Json{{"type", "output"}, {"channels", {1}}, {"enabled", true}, {"source", "remote-power:1"}},
+        connId, "independent"));
+    Expect(remoteOn["state"] == "completed" && extended.State()["channels"][0]["output"] == true,
+           "Authorized remote-power client can turn output ON after save");
+    const auto remoteClear = Wait(extended, extended.Submit(
+        Json{{"type", "clear"}, {"source", "remote-power:1"}},
+        connId, "independent"));
+    Expect(remoteClear["state"] == "completed" &&
+               extended.State()["channels"][0]["output"] == false &&
+               extended.State()["channels"][0]["paramsConfirmed"] == false,
+           "Authorized remote-power client can clear parameters");
     for (const auto *removed : {"protection", "deviceTimer", "trigger", "sequence", "schedule", "step", "settings", "diagnostic"})
         Expect(extended.Submit({{"type", removed}}).contains("error"), "removed power action is rejected");
     Expect(!extended.State()["records"].empty(), "bounded action history includes local operations");

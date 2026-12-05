@@ -17,8 +17,24 @@
 namespace serialctl {
 namespace {
 
+struct CachedHostKey {
+    std::wstring fingerprint;
+    std::wstring username;
+    std::uint64_t passwordTag = 0;
+    size_t passwordLength = 0;
+};
+
+std::uint64_t PasswordTag(const std::wstring& value) {
+    std::uint64_t hash = 14695981039346656037ULL;
+    for (wchar_t ch : value) {
+        hash ^= static_cast<std::uint64_t>(ch);
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
 std::mutex cacheMutex;
-std::map<std::wstring, std::wstring> hostKeyCache;
+std::map<std::wstring, CachedHostKey> hostKeyCache;
 std::map<std::wstring, unsigned long long> hostKeyRevisions;
 
 const wchar_t* TrustRegistryPath = L"Software\\SerialCtl\\TrustedHostKeys";
@@ -280,21 +296,26 @@ bool ResolvePuttyHostKey(const std::wstring& executable, const std::wstring& hos
     const std::wstring cacheKey = EndpointName(host, port);
     std::wstring previous;
     unsigned long long revision = 0;
+    const std::uint64_t passwordTag = PasswordTag(password);
     {
         std::lock_guard<std::mutex> lock(cacheMutex);
+        previous = ReadTrustedKey(cacheKey);
         const auto found = hostKeyCache.find(cacheKey);
-        if (found != hostKeyCache.end() && !confirm && !reverify) {
-            hostKey = found->second;
+        if (found != hostKeyCache.end() && found->second.fingerprint == previous &&
+            found->second.username == username && found->second.passwordTag == passwordTag &&
+            found->second.passwordLength == password.size() &&
+            !confirm && !reverify) {
+            hostKey = found->second.fingerprint;
             // The explicit fingerprint is still validated by every subsequent
             // plink/psftp process. Avoid an additional login probe for each
-            // queued SFTP operation once this process has verified the key.
+            // queued SFTP operation once this process has verified the key
+            // with the same credentials.
             return true;
         }
-        previous = ReadTrustedKey(cacheKey);
         revision = hostKeyRevisions[cacheKey];
     }
 
-    if (!previous.empty() && !ValidFingerprint(previous) && !reverify) {
+    if (!previous.empty() && !ValidFingerprint(previous) && !reverify && confirm) {
         error = L"已保存的 SSH 主机指纹格式无效，请在连接窗口选择“重新核验主机”。";
         return false;
     }
@@ -315,7 +336,7 @@ bool ResolvePuttyHostKey(const std::wstring& executable, const std::wstring& hos
             ++hostKeyRevisions[cacheKey];
             hostKeyCache.erase(cacheKey);
         }
-        if (cache) hostKeyCache[cacheKey] = fingerprint;
+        if (cache) hostKeyCache[cacheKey] = {fingerprint, username, passwordTag, password.size()};
         hostKey = fingerprint;
         return true;
     };
@@ -337,7 +358,7 @@ bool ResolvePuttyHostKey(const std::wstring& executable, const std::wstring& hos
     if (!discovered.empty() && (exitCode == 0 || unknownHost || changedHost)) {
         HostKeyChallenge challenge{host, port, previous, discovered,
             changedHost ? HostKeyReason::Changed : reverify && !unknownHost ? HostKeyReason::Reverify : HostKeyReason::FirstConnection};
-        if (!confirm || !confirm(challenge) || (cancel && cancel->load())) {
+        if ((confirm && !confirm(challenge)) || (cancel && cancel->load())) {
             error = changedHost ? L"SSH 主机身份已变化，未更新原记录。请重新连接并核对新指纹。"
                                 : L"未信任该 SSH 主机。请通过独立渠道核对主机指纹后再连接。";
             return false;

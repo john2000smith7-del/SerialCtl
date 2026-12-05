@@ -1,0 +1,616 @@
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+
+#include "CodexClient.h"
+#include "CodexSession.h"
+#include "GatewayAiClient.h"
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <iostream>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using serialctl::ai::AiConnectionMode;
+using serialctl::ai::CodexSession;
+using serialctl::ai::ForgetSavedGatewayApiKey;
+using serialctl::ai::Json;
+using serialctl::ai::LoadServerSettings;
+using serialctl::ai::Operation;
+using serialctl::ai::SaveServerSettings;
+using serialctl::ai::ServerSettings;
+
+void Require(bool cond, const char *msg) {
+    if (!cond)
+        throw std::runtime_error(msg);
+}
+
+struct MockHttpRequest {
+    std::string method;
+    std::string path;
+    std::string authorization;
+    std::string body;
+};
+
+struct MockHttpResponse {
+    int statusCode = 200;
+    std::string statusText = "OK";
+    std::string contentType = "application/json";
+    std::vector<std::string> chunks;
+    HANDLE holdAfterFirstChunkEvent = nullptr;
+};
+
+class LoopbackHttpServer {
+public:
+    using Handler = std::function<MockHttpResponse(const MockHttpRequest &)>;
+
+    explicit LoopbackHttpServer(Handler handler) : handler_(std::move(handler)) {
+        WSADATA wsa{};
+        Require(WSAStartup(MAKEWORD(2, 2), &wsa) == 0, "WSAStartup failed");
+        wsaStarted_ = true;
+
+        listenSock_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        Require(listenSock_ != INVALID_SOCKET, "Failed to create listen socket");
+
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        Require(bind(listenSock_, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0, "bind failed");
+        int len = sizeof(addr);
+        Require(getsockname(listenSock_, reinterpret_cast<sockaddr *>(&addr), &len) == 0, "getsockname failed");
+        port_ = ntohs(addr.sin_port);
+        Require(listen(listenSock_, SOMAXCONN) == 0, "listen failed");
+
+        thread_ = std::thread([this] { ServeLoop(); });
+    }
+
+    ~LoopbackHttpServer() {
+        Stop();
+        if (wsaStarted_)
+            WSACleanup();
+    }
+
+    uint16_t Port() const { return port_; }
+
+    std::wstring BaseUrlW() const {
+        return L"http://127.0.0.1:" + std::to_wstring(port_) + L"/v1";
+    }
+
+    void Stop() {
+        stopping_.store(true);
+        if (listenSock_ != INVALID_SOCKET) {
+            closesocket(listenSock_);
+            listenSock_ = INVALID_SOCKET;
+        }
+        {
+            std::lock_guard<std::mutex> lock(clientSockMutex_);
+            for (SOCKET s : activeSockets_)
+                closesocket(s);
+            activeSockets_.clear();
+        }
+        if (thread_.joinable())
+            thread_.join();
+    }
+
+private:
+    void ServeLoop() {
+        while (!stopping_.load()) {
+            sockaddr_in clientAddr{};
+            int clientLen = sizeof(clientAddr);
+            SOCKET client = accept(listenSock_, reinterpret_cast<sockaddr *>(&clientAddr), &clientLen);
+            if (client == INVALID_SOCKET)
+                break;
+            {
+                std::lock_guard<std::mutex> lock(clientSockMutex_);
+                activeSockets_.push_back(client);
+            }
+            std::thread(&LoopbackHttpServer::HandleClient, this, client).detach();
+        }
+    }
+
+    void HandleClient(SOCKET client) {
+        auto closeClient = [&]() {
+            {
+                std::lock_guard<std::mutex> lock(clientSockMutex_);
+                activeSockets_.erase(
+                    std::remove(activeSockets_.begin(), activeSockets_.end(), client),
+                    activeSockets_.end());
+            }
+            closesocket(client);
+        };
+
+        std::string raw;
+        char buf[4096];
+        size_t headerEnd = std::string::npos;
+        while ((headerEnd = raw.find("\r\n\r\n")) == std::string::npos) {
+            int n = recv(client, buf, sizeof(buf), 0);
+            if (n <= 0) {
+                closeClient();
+                return;
+            }
+            raw.append(buf, n);
+        }
+
+        const std::string headerPart = raw.substr(0, headerEnd);
+        std::string body = raw.substr(headerEnd + 4);
+
+        size_t contentLength = 0;
+        std::string auth;
+        const size_t firstLineEnd = headerPart.find("\r\n");
+        const std::string requestLine = headerPart.substr(0, firstLineEnd);
+        size_t sp1 = requestLine.find(' ');
+        size_t sp2 = sp1 == std::string::npos ? std::string::npos : requestLine.find(' ', sp1 + 1);
+        MockHttpRequest req;
+        if (sp1 != std::string::npos && sp2 != std::string::npos) {
+            req.method = requestLine.substr(0, sp1);
+            req.path = requestLine.substr(sp1 + 1, sp2 - sp1 - 1);
+        }
+
+        size_t pos = firstLineEnd == std::string::npos ? headerPart.size() : firstLineEnd + 2;
+        while (pos < headerPart.size()) {
+            size_t next = headerPart.find("\r\n", pos);
+            std::string line = next == std::string::npos ? headerPart.substr(pos) : headerPart.substr(pos, next - pos);
+            size_t colon = line.find(':');
+            if (colon != std::string::npos) {
+                std::string name = line.substr(0, colon);
+                for (auto &ch : name)
+                    ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
+                std::string val = line.substr(colon + 1);
+                while (!val.empty() && (val.front() == ' ' || val.front() == '\t'))
+                    val.erase(val.begin());
+                if (name == "content-length") {
+                    try {
+                        contentLength = std::stoull(val);
+                    } catch (...) {
+                    }
+                } else if (name == "authorization") {
+                    auth = val;
+                }
+            }
+            if (next == std::string::npos)
+                break;
+            pos = next + 2;
+        }
+        req.authorization = std::move(auth);
+
+        while (body.size() < contentLength) {
+            int n = recv(client, buf, sizeof(buf), 0);
+            if (n <= 0)
+                break;
+            body.append(buf, n);
+        }
+        if (body.size() > contentLength)
+            body.resize(contentLength);
+        req.body = std::move(body);
+
+        const MockHttpResponse resp = handler_(req);
+
+        std::string header = "HTTP/1.1 " + std::to_string(resp.statusCode) + " " + resp.statusText + "\r\n";
+        header += "Content-Type: " + resp.contentType + "\r\n";
+        header += "Connection: close\r\n";
+        if (!resp.holdAfterFirstChunkEvent && resp.chunks.size() <= 1) {
+            const size_t totalLen = resp.chunks.empty() ? 0 : resp.chunks[0].size();
+            header += "Content-Length: " + std::to_string(totalLen) + "\r\n";
+        }
+        header += "\r\n";
+        send(client, header.data(), static_cast<int>(header.size()), 0);
+
+        for (size_t i = 0; i < resp.chunks.size(); ++i) {
+            const auto &chunk = resp.chunks[i];
+            if (!chunk.empty())
+                send(client, chunk.data(), static_cast<int>(chunk.size()), 0);
+            if (i == 0 && resp.holdAfterFirstChunkEvent) {
+                while (!stopping_.load()) {
+                    const DWORD waitRes = WaitForSingleObject(resp.holdAfterFirstChunkEvent, 50);
+                    if (waitRes == WAIT_OBJECT_0)
+                        break;
+                    // Also check if client closed socket via non-blocking peek.
+                    char peekBuf = 0;
+                    u_long nonBlocking = 1;
+                    ioctlsocket(client, FIONBIO, &nonBlocking);
+                    const int p = recv(client, &peekBuf, 1, MSG_PEEK);
+                    if (p == 0 || (p == SOCKET_ERROR && WSAGetLastError() != WSAEWOULDBLOCK))
+                        break;
+                }
+                break;
+            }
+        }
+        closeClient();
+    }
+
+    Handler handler_;
+    bool wsaStarted_ = false;
+    SOCKET listenSock_ = INVALID_SOCKET;
+    uint16_t port_ = 0;
+    std::atomic<bool> stopping_{false};
+    std::thread thread_;
+    std::mutex clientSockMutex_;
+    std::vector<SOCKET> activeSockets_;
+};
+
+class EventCollector {
+public:
+    void Push(Json e) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        events_.push_back(std::move(e));
+        cv_.notify_all();
+    }
+
+    Json WaitFor(const std::function<bool(const Json &)> &pred, int timeoutMs = 8000) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+        while (true) {
+            for (; cursor_ < events_.size(); ++cursor_) {
+                if (pred(events_[cursor_])) {
+                    Json found = events_[cursor_];
+                    ++cursor_;
+                    return found;
+                }
+            }
+            if (cv_.wait_until(lock, deadline) == std::cv_status::timeout) {
+                std::string dump = "Timed out waiting for Gateway event. Seen events(" +
+                    std::to_string(events_.size()) + ", cursor=" + std::to_string(cursor_) + "):";
+                for (size_t i = 0; i < events_.size(); ++i)
+                    dump += "\n  [" + std::to_string(i) + "] " + events_[i].dump();
+                throw std::runtime_error(dump);
+            }
+        }
+    }
+
+    void Clear() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        events_.clear();
+        cursor_ = 0;
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::vector<Json> events_;
+    size_t cursor_ = 0;
+};
+
+ServerSettings MakeGatewaySettings(const LoopbackHttpServer &srv, const std::wstring &model = L"gpt-6.2-sol") {
+    ServerSettings s;
+    s.connectionMode = AiConnectionMode::Gateway;
+    s.localMode = false;
+    s.gatewayBaseUrl = srv.BaseUrlW();
+    s.gatewayModel = model;
+    s.gatewayApiKey = L"sk-test-gateway-key";
+    s.rememberGatewayKey = false;
+    return s;
+}
+
+void TestCredentialRoundTrip() {
+    const ServerSettings backup = LoadServerSettings();
+    ServerSettings s;
+    s.connectionMode = AiConnectionMode::Gateway;
+    s.gatewayBaseUrl = L"https://serialctl-unit-test-" + std::to_wstring(GetCurrentProcessId()) + L".invalid/v1/";
+    s.gatewayModel = L"gpt-6.2-sol";
+    s.gatewayApiKey = L"sk-secret-unit-key";
+    s.rememberGatewayKey = true;
+
+    std::wstring err;
+    Require(SaveServerSettings(s, err), "SaveServerSettings failed in unit test");
+    ServerSettings loaded = LoadServerSettings();
+    Require(loaded.connectionMode == AiConnectionMode::Gateway &&
+                loaded.gatewayBaseUrl == L"https://serialctl-unit-test-" + std::to_wstring(GetCurrentProcessId()) + L".invalid/v1" &&
+                loaded.gatewayApiKey == L"sk-secret-unit-key" &&
+                loaded.rememberGatewayKey,
+            "Gateway Credential Manager round-trip failed");
+    Require(ForgetSavedGatewayApiKey(s, err), "ForgetSavedGatewayApiKey failed");
+    SaveServerSettings(backup, err);
+}
+
+void TestResponsesSseAndModels() {
+    std::mutex reqMutex;
+    std::vector<MockHttpRequest> requests;
+    LoopbackHttpServer srv([&](const MockHttpRequest &req) -> MockHttpResponse {
+        {
+            std::lock_guard<std::mutex> lock(reqMutex);
+            requests.push_back(req);
+        }
+        if (req.method == "GET" && req.path == "/v1/models") {
+            Require(req.authorization == "Bearer sk-test-gateway-key", "Missing Bearer auth on /models");
+            return {200, "OK", "application/json",
+                    {Json{{"object", "list"},
+                          {"data", Json::array({{{"id", "gpt-6.2-sol"}}, {{"id", "gpt-5.4"}}})}}.dump()}};
+        }
+        if (req.method == "POST" && req.path == "/v1/responses") {
+            const Json body = Json::parse(req.body);
+            Require(body.value("model", "") == "gpt-6.2-sol" && body.value("stream", false) &&
+                        !body.value("store", true) && body.contains("tools") && !body["tools"].empty(),
+                    "/responses payload missing expected fields or tools");
+            const std::string sse =
+                "event: response.reasoning_summary_text.delta\n"
+                "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Thinking...\"}\n\n"
+                "event: response.output_text.delta\n"
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello \"}\n\n"
+                "event: response.output_text.delta\n"
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Gateway!\"}\n\n"
+                "event: response.completed\n"
+                "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n";
+            return {200, "OK", "text/event-stream", {sse}};
+        }
+        return {404, "Not Found", "application/json", {"{\"error\":{\"message\":\"Not found\"}}"}};
+    });
+
+    CodexSession session;
+    EventCollector collector;
+    Require(session.Connect(
+                MakeGatewaySettings(srv),
+                [&](Json e) { collector.Push(std::move(e)); },
+                [](const serialctl::HostKeyChallenge &) { return false; }),
+            "Gateway Connect failed");
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "ready"; });
+
+    Require(session.Request(Operation::Defaults, 1, Json::object()), "Defaults request failed");
+    const auto cfg = collector.WaitFor([](const Json &e) { return e.value("token", Json()) == 1; });
+    Require(cfg["result"]["models"].size() == 2 && cfg["result"]["models"][0]["id"] == "gpt-6.2-sol",
+            "Defaults response missing /models list");
+
+    Require(session.Request(Operation::NewConversation, 2, {{"cwd", "D:\\ws"}}), "NewConversation failed");
+    const auto started = collector.WaitFor([](const Json &e) { return e.value("token", Json()) == 2; });
+    const std::string cid = started["result"]["conversationId"].get<std::string>();
+
+    Require(session.Request(Operation::StartTask, 3, {{"conversationId", cid}, {"text", "Say hi"}}),
+            "StartTask failed");
+    collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "thinkingDelta" && e.value("text", "") == "Thinking...";
+    });
+    collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "textDelta" && e.value("text", "") == "Hello ";
+    });
+    collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "textComplete" && e.value("final", false) && e.value("text", "") == "Hello Gateway!";
+    });
+    collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "taskFinished" && e.value("status", "") == "completed";
+    });
+    session.Shutdown();
+}
+
+void TestChatCompletionsFallbackAndTools() {
+    int chatTurn = 0;
+    LoopbackHttpServer srv([&](const MockHttpRequest &req) -> MockHttpResponse {
+        if (req.method == "GET" && req.path == "/v1/models") {
+            return {200, "OK", "application/json",
+                    {Json{{"data", Json::array({{{"id", "custom-chat-model"}}})}}.dump()}};
+        }
+        if (req.method == "POST" && req.path == "/v1/responses") {
+            return {404, "Not Found", "application/json", {"{\"error\":{\"message\":\"responses unsupported\"}}"}};
+        }
+        if (req.method == "POST" && req.path == "/v1/chat/completions") {
+            const Json body = Json::parse(req.body);
+            ++chatTurn;
+            if (chatTurn == 1) {
+                Require(body.contains("tools") && !body["tools"].empty(),
+                        "/chat/completions request missing tool schemas");
+                const std::string sse =
+                    "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"Checking serial...\",\"tool_calls\":[{\"index\":0,\"id\":\"call_ser_1\",\"type\":\"function\",\"function\":{\"name\":\"serialctl_read\",\"arguments\":\"{\\\"sessionId\\\":\\\"s1\\\"\"}}]}}]}\n\n"
+                    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\",\\\"lines\\\":20}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n"
+                    "data: [DONE]\n\n";
+                return {200, "OK", "text/event-stream", {sse}};
+            }
+            if (chatTurn == 2) {
+                bool sawToolMsg = false;
+                for (const auto &msg : body["messages"]) {
+                    if (msg.value("role", "") == "tool" && msg.value("tool_call_id", "") == "call_ser_1" &&
+                        msg.value("content", "").find("UART_BOOT_OK") != std::string::npos) {
+                        sawToolMsg = true;
+                    }
+                }
+                Require(sawToolMsg, "Second /chat/completions round did not include tool output");
+                const std::string sse =
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Boot succeeded.\"},\"finish_reason\":\"stop\"}]}\n\n"
+                    "data: [DONE]\n\n";
+                return {200, "OK", "text/event-stream", {sse}};
+            }
+        }
+        return {500, "Internal Error", "application/json", {"{}"}};
+    });
+
+    CodexSession session;
+    EventCollector collector;
+    Require(session.Connect(
+                MakeGatewaySettings(srv, L"custom-chat-model"),
+                [&](Json e) { collector.Push(std::move(e)); },
+                [](const serialctl::HostKeyChallenge &) { return false; }),
+            "Fallback Gateway Connect failed");
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "ready"; });
+
+    Require(session.Request(Operation::NewConversation, 10, Json::object()), "NewConversation failed");
+    const auto started = collector.WaitFor([](const Json &e) { return e.value("token", Json()) == 10; });
+    const std::string cid = started["result"]["conversationId"].get<std::string>();
+
+    Require(session.Request(Operation::StartTask, 11, {{"conversationId", cid}, {"text", "Check boot log"}}),
+            "StartTask failed");
+    const auto toolReq = collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "serialToolRequest" && e.value("tool", "") == "serialctl_read";
+    });
+    Require(toolReq["arguments"]["sessionId"] == "s1" && toolReq["arguments"]["lines"] == 20,
+            "Tool request arguments mismatch in /chat/completions");
+    Require(session.ReplyTool(toolReq["requestId"], {{"ok", true}, {"text", "UART_BOOT_OK"}}, true),
+            "ReplyTool failed");
+
+    collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "textComplete" && e.value("final", false) && e.value("text", "") == "Boot succeeded.";
+    });
+    collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "taskFinished" && e.value("status", "") == "completed";
+    });
+    session.Shutdown();
+}
+
+void TestResponsesToolLoopAnd401() {
+    int respRound = 0;
+    LoopbackHttpServer srv([&](const MockHttpRequest &req) -> MockHttpResponse {
+        if (req.method == "GET" && req.path == "/v1/models") {
+            if (req.authorization == "Bearer sk-bad")
+                return {401, "Unauthorized", "application/json", {"{\"error\":{\"message\":\"Invalid API key provided\"}}"}};
+            return {200, "OK", "application/json", {"{\"data\":[{\"id\":\"gpt-6.2-sol\"}]}"}};
+        }
+        if (req.method == "POST" && req.path == "/v1/responses") {
+            const Json body = Json::parse(req.body);
+            ++respRound;
+            if (respRound == 1) {
+                const std::string sse =
+                    "event: response.output_item.done\n"
+                    "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"call_id\":\"fc_1\",\"name\":\"mcp_workspace_read_file\",\"arguments\":\"{\\\"path\\\":\\\"README.md\\\"}\"}}\n\n"
+                    "event: response.completed\n"
+                    "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+                return {200, "OK", "text/event-stream", {sse}};
+            }
+            if (respRound == 2) {
+                bool sawFunctionCallOutput = false;
+                for (const auto &item : body["input"]) {
+                    if (item.value("type", "") == "function_call_output" && item.value("call_id", "") == "fc_1" &&
+                        item.value("output", "").find("PERMISSION_DENIED") != std::string::npos) {
+                        sawFunctionCallOutput = true;
+                    }
+                }
+                Require(sawFunctionCallOutput, "Second /responses round missing function_call_output");
+                const std::string sse =
+                    "event: response.output_text.delta\n"
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Read blocked properly.\"}\n\n"
+                    "event: response.completed\n"
+                    "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+                return {200, "OK", "text/event-stream", {sse}};
+            }
+        }
+        return {404, "Not Found", "application/json", {"{}"}};
+    });
+
+    // 1. Test /responses multi-round tool execution including failed tool reply
+    CodexSession session;
+    EventCollector collector;
+    Require(session.Connect(
+                MakeGatewaySettings(srv),
+                [&](Json e) { collector.Push(std::move(e)); },
+                [](const serialctl::HostKeyChallenge &) { return false; }),
+            "Connect failed");
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "ready"; });
+    session.Request(Operation::NewConversation, 20, Json::object());
+    const auto started = collector.WaitFor([](const Json &e) { return e.value("token", Json()) == 20; });
+    const std::string cid = started["result"]["conversationId"].get<std::string>();
+    session.Request(Operation::StartTask, 21, {{"conversationId", cid}, {"text", "Read README"}});
+    const auto req = collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "serialToolRequest" && e.value("tool", "") == "mcp_workspace_read_file";
+    });
+    Require(session.ReplyTool(req["requestId"], {{"error", "PERMISSION_DENIED"}}, false), "ReplyTool(false) failed");
+    collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "textComplete" && e.value("text", "") == "Read blocked properly.";
+    });
+    collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "taskFinished" && e.value("status", "") == "completed";
+    });
+    session.Shutdown();
+
+    // 2. Test 401 authentication failure message
+    collector.Clear();
+    ServerSettings bad = MakeGatewaySettings(srv);
+    bad.gatewayApiKey = L"sk-bad";
+    Require(session.Connect(
+                bad,
+                [&](Json e) { collector.Push(std::move(e)); },
+                [](const serialctl::HostKeyChallenge &) { return false; }),
+            "Connect with bad key rejected synchronously");
+    const auto errEv = collector.WaitFor([](const Json &e) { return e.value("event", "") == "error"; });
+    Require(errEv.value("category", "") == "authentication" &&
+                errEv.value("message", "").find("Invalid API key provided") != std::string::npos,
+            "401 error event missing authentication category or server detail");
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "disconnected"; });
+    session.Shutdown();
+}
+
+void TestMidStreamCancel() {
+    HANDLE releaseEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    Require(releaseEvent != nullptr, "CreateEventW failed");
+    struct EventGuard {
+        HANDLE h;
+        ~EventGuard() {
+            if (h) {
+                SetEvent(h);
+                CloseHandle(h);
+            }
+        }
+    } guard{releaseEvent};
+
+    LoopbackHttpServer srv([&](const MockHttpRequest &req) -> MockHttpResponse {
+        if (req.method == "GET" && req.path == "/v1/models") {
+            return {200, "OK", "application/json", {"{\"data\":[{\"id\":\"gpt-6.2-sol\"}]}"}};
+        }
+        if (req.method == "POST" && req.path == "/v1/responses") {
+            const std::string chunk =
+                "event: response.output_text.delta\n"
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Partial \"}\n\n";
+            return {200, "OK", "text/event-stream", {chunk}, releaseEvent};
+        }
+        return {404, "Not Found", "application/json", {"{}"}};
+    });
+
+    CodexSession session;
+    EventCollector collector;
+    Require(session.Connect(
+                MakeGatewaySettings(srv),
+                [&](Json e) { collector.Push(std::move(e)); },
+                [](const serialctl::HostKeyChallenge &) { return false; }),
+            "Cancel test Connect failed");
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "ready"; });
+    session.Request(Operation::NewConversation, 30, Json::object());
+    const auto started = collector.WaitFor([](const Json &e) { return e.value("token", Json()) == 30; });
+    const std::string cid = started["result"]["conversationId"].get<std::string>();
+
+    session.Request(Operation::StartTask, 31, {{"conversationId", cid}, {"text", "Stream long output"}});
+    const auto delta = collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "textDelta" && e.value("text", "") == "Partial ";
+    });
+    const std::string tid = delta.value("taskId", "");
+
+    const auto t0 = std::chrono::steady_clock::now();
+    Require(session.Request(Operation::StopTask, 32, {{"conversationId", cid}, {"taskId", tid}}),
+            "StopTask failed");
+    collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "taskFinished" && e.value("status", "") == "interrupted";
+    }, 3000);
+    const auto stopMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    Require(stopMs < 2500, "Mid-stream StopTask took too long to abort WinHTTP request");
+
+    const auto t1 = std::chrono::steady_clock::now();
+    session.Shutdown();
+    const auto shutMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t1).count();
+    Require(shutMs < 2500, "Shutdown blocked after mid-stream cancel");
+}
+
+} // namespace
+
+int main() {
+    try {
+        TestCredentialRoundTrip();
+        TestResponsesSseAndModels();
+        TestChatCompletionsFallbackAndTools();
+        TestResponsesToolLoopAnd401();
+        TestMidStreamCancel();
+        std::cout << "GatewayAiClient: CredManager, /models, /responses SSE, /chat/completions fallback, "
+                     "multi-round Function Calling, 401 auth error and mid-stream cancel passed\n";
+        return 0;
+    } catch (const std::exception &e) {
+        std::cerr << "GatewayAiClientTest FAILED: " << e.what() << '\n';
+        return 1;
+    }
+}

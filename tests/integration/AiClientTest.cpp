@@ -17,6 +17,8 @@ int main() {
     std::condition_variable wake;
     std::vector<Json> events;
     ServerSettings settings;
+    settings.connectionMode = AiConnectionMode::RemoteSsh;
+    settings.localMode = false;
     settings.host = L"serialctl-offline-" + std::to_wstring(GetCurrentProcessId()) + L".invalid";
     settings.username = L"fixture";
     settings.password = L"fixture-only-π";
@@ -47,10 +49,28 @@ int main() {
         Require(!ValidateServer(settings, validation), "Multiline project directory accepted");
         settings.workingDirectory = L"/srv/fixture code";
         Require(ValidateServer(settings, validation), "Absolute directory with spaces rejected");
-        Require(settings.provider == AiProvider::Codex && !settings.localMode,
-                "ServerSettings must default to Codex and remote SSH mode");
+        {
+            ServerSettings gatewayDefaults;
+            Require(gatewayDefaults.provider == AiProvider::Codex &&
+                        gatewayDefaults.connectionMode == AiConnectionMode::Gateway &&
+                        gatewayDefaults.gatewayBaseUrl == DefaultGatewayBaseUrl &&
+                        gatewayDefaults.gatewayModel == DefaultGatewayModel,
+                    "ServerSettings must default to Codex and AI Gateway mode");
+            Require(!ValidateServer(gatewayDefaults, validation),
+                    "Gateway mode must reject empty API key");
+            gatewayDefaults.gatewayApiKey = L"sk-test-123";
+            gatewayDefaults.gatewayBaseUrl = L"ftp://bad.example/v1";
+            Require(!ValidateServer(gatewayDefaults, validation),
+                    "Gateway mode must reject non-http/https base URL");
+            gatewayDefaults.gatewayBaseUrl = L"https://www.heiyucode.com/v1///";
+            Require(ValidateServer(gatewayDefaults, validation),
+                    "Gateway mode must accept valid HTTPS base URL with trailing slashes");
+            Require(NormalizeGatewayBaseUrl(gatewayDefaults.gatewayBaseUrl) == L"https://www.heiyucode.com/v1",
+                    "NormalizeGatewayBaseUrl must trim trailing slashes");
+        }
         {
             ServerSettings localSettings;
+            localSettings.connectionMode = AiConnectionMode::LocalCli;
             localSettings.localMode = true;
             localSettings.provider = AiProvider::Antigravity;
             localSettings.workingDirectory = L"D:\\workspace\\proj";

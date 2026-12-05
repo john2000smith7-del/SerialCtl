@@ -1,6 +1,7 @@
 #include "TftpFileSource.h"
 #include "TftpServer.h"
 #include <cstring>
+#include <functional>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -81,6 +82,18 @@ public:
         return recvd;
     }
 
+    bool RejectsWrite(uint16_t port) {
+        sockaddr_in destination{};
+        destination.sin_family = AF_INET;
+        destination.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        destination.sin_port = htons(port);
+        const char request[] = "\0\2firmware.bin\0octet";
+        if (sendto(sock_, request, sizeof(request), 0, reinterpret_cast<const sockaddr*>(&destination),
+                   sizeof(destination)) != sizeof(request)) return false;
+        std::vector<uint8_t> reply;
+        return RecvPacket(reply, destination) >= 4 && reply[0] == 0 && reply[1] == 5;
+    }
+
     void SendAck(const sockaddr_in& to, uint16_t blockNum) {
         uint8_t pkt[4]{};
         pkt[0] = 0; pkt[1] = 4; // ACK
@@ -92,7 +105,8 @@ public:
 
     bool DownloadFile(uint16_t serverPort, const std::string& filename,
                       size_t blksize, std::vector<uint8_t>& outData,
-                      bool useOptions = false, uint64_t* outTsize = nullptr) {
+                      bool useOptions = false, uint64_t* outTsize = nullptr,
+                      const std::function<void(size_t)>& beforeAck = {}) {
         outData.clear();
         std::vector<std::pair<std::string, std::string>> opts;
         if (useOptions) {
@@ -145,6 +159,7 @@ public:
                 if (payloadLen > 0) {
                     outData.insert(outData.end(), pkt.begin() + 4, pkt.end());
                 }
+                if (beforeAck) beforeAck(outData.size());
                 SendAck(serverTid, block);
                 expectedBlock++;
 
@@ -310,9 +325,20 @@ void TestLocalDirectoryServing(uint16_t testPort) {
     Require(downloaded == imageData, "Downloaded Image must match source bytes");
 
     // 2. Option negotiation (blksize=1400, tsize)
+    Sleep(2500); // The Tftpd32 desktop initializes independently of its UDP listener.
     uint64_t tsize = 0;
-    Require(client.DownloadFile(testPort, "large.bin", 1400, downloaded, true, &tsize),
+    bool sawProgress = false;
+    Require(client.DownloadFile(testPort, "large.bin", 1400, downloaded, true, &tsize, [&](size_t bytesReceived) {
+        if (sawProgress || bytesReceived == largeData.size()) return;
+        // Keep the transfer active across several engine statistics updates.
+        Sleep(550);
+        for (const auto& transfer : server.ListTransfers()) {
+            if (transfer.totalBytes == largeData.size() && transfer.sentBytes > 0 &&
+                transfer.sentBytes < transfer.totalBytes) sawProgress = true;
+        }
+    }),
             "Option-negotiated download must succeed");
+    Require(sawProgress, "Observe real file size and byte progress from the bundled TFTP engine");
     Require(tsize == largeData.size() && downloaded == largeData, "Negotiated tsize and payload must match");
 
     // 3. 0-byte and exact block multiple
@@ -397,7 +423,15 @@ void TestLiveDirectorySwitchAndPublishLocal(uint16_t testPort) {
     Require(client.DownloadFile(testPort, "staged.bin", 512, downloaded, false) && downloaded == stagedData,
             "Download staged.bin published via PublishLocal");
     server.Stop();
-    std::cout << "[PASS] Live directory switch and PublishLocal verified." << std::endl;
+
+    TftpServer smokeServer(true);
+    Require(smokeServer.PublishLocal("firmware.bin", (base / L"source.bin").wstring(), false, err), "Stage test image");
+    Require(smokeServer.Start("127.0.0.1", testPort, err), "Start read-only board smoke server");
+    Require(client.RejectsWrite(testPort), "Board smoke server rejects an image write request");
+    Require(client.DownloadFile(testPort, "firmware.bin", 512, downloaded, false) && downloaded == stagedData,
+            "Board smoke server delivers the original verified bytes");
+    smokeServer.Stop();
+    std::cout << "[PASS] Live directory switch, PublishLocal and board smoke read-only mode verified." << std::endl;
 }
 
 } // namespace

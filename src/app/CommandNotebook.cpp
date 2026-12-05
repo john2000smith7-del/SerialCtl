@@ -313,6 +313,12 @@ void CommandNotebook::Scroll(int x, int y) {
 }
 void CommandNotebook::Wheel(WPARAM wParam) {
     if (!editor_) return;
+    if (GET_KEYSTATE_WPARAM(wParam) & MK_SHIFT) {
+        POINT current{};
+        SendMessageW(editor_, EM_GETSCROLLPOS, 0, reinterpret_cast<LPARAM>(&current));
+        Scroll(current.x - MulDiv(GET_WHEEL_DELTA_WPARAM(wParam), D(72), WHEEL_DELTA), current.y);
+        return;
+    }
     UINT lines = 3;
     if (!SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0)) lines = 3;
     if (lines == 0) { wheelRemainder_ = 0; return; }
@@ -344,15 +350,14 @@ void CommandNotebook::Menu() {
     info.fMask = MIM_BACKGROUND;
     info.hbrBack = background;
     SetMenuInfo(menu, &info);
-    std::vector<std::wstring> labels{L"正文双击运行", L"持续发送"};
+    std::vector<std::wstring> labels{L"正文双击运行"};
     const unsigned values[] = {100, 500, 1500, 5000};
     for (const auto value : values)
         labels.push_back(L"发送间隔 " + std::to_wstring(value) + L" ms");
     AppendMenuW(menu, MF_OWNERDRAW | (doubleClick_ ? MF_CHECKED : 0), 1, labels[0].c_str());
-    AppendMenuW(menu, MF_OWNERDRAW | (repeat_ ? MF_CHECKED : 0) | (running_ ? MF_GRAYED : 0), 2, labels[1].c_str());
     AppendMenuW(menu, MF_OWNERDRAW | MF_SEPARATOR, 0, nullptr);
     for (int i = 0; i < 4; ++i)
-        AppendMenuW(menu, MF_OWNERDRAW | (interval_ == values[i] ? MF_CHECKED : 0), 10 + i, labels[i + 2].c_str());
+        AppendMenuW(menu, MF_OWNERDRAW | (interval_ == values[i] ? MF_CHECKED : 0), 10 + i, labels[i + 1].c_str());
     RECT r{};
     GetWindowRect(more_, &r);
     auto choice = UiPopupMenu::Track(menu,TPM_RETURNCMD|TPM_RIGHTALIGN,r.right,r.bottom,window_,UiFieldStyle{&dark_,ui_,dpi_});
@@ -360,7 +365,6 @@ void CommandNotebook::Menu() {
     DeleteObject(background);
     if (choice == 1)
         doubleClick_ = !doubleClick_;
-    if (choice == 2 && !running_) repeat_ = !repeat_;
     if (choice >= 10 && choice < 14)
         interval_ = values[choice - 10];
     if (choice && optionsChanged)
@@ -474,7 +478,14 @@ void CommandNotebook::SelectionInk(HDC dc) {
     SelectObject(dc, font);
     RestoreDC(dc, saved);
 }
-LRESULT CALLBACK CommandNotebook::ButtonProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
+LRESULT CALLBACK CommandNotebook::ButtonProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
+    if (m == WM_RBUTTONUP && GetDlgCtrlID(h) == FirstButton && IsWindowEnabled(h)) {
+        auto* self = reinterpret_cast<CommandNotebook*>(data);
+        RECT bounds{};
+        GetClientRect(h, &bounds);
+        if (self->action && PtInRect(&bounds, {GET_X_LPARAM(l), GET_Y_LPARAM(l)})) self->action(5);
+        return 0;
+    }
     if (m == WM_NCDESTROY)
         RemoveWindowSubclass(h, ButtonProc, id);
     // Owner-drawn buttons must treat the second press as another ordinary
@@ -541,21 +552,19 @@ LRESULT CALLBACK CommandNotebook::EditProc(HWND h, UINT m, WPARAM w, LPARAM l, U
     if (m == WM_LBUTTONDBLCLK && self->doubleClick_ && !self->running_) {
         POINTL p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
         const auto pos = SendMessageW(h, EM_CHARFROMPOS, 0, reinterpret_cast<LPARAM>(&p));
-        if (pos < 0 || static_cast<size_t>(pos) >= self->text_.size()) return 0;
+        if (pos < 0) return 0;
         const auto row = self->NativeRow(static_cast<LONG>(pos));
         if (row >= self->lines_.size()) return 0;
         const auto& line = self->lines_[row];
         const auto first = self->text_.find_first_not_of(L" \t", line.start);
-        const auto last = self->text_.find_last_not_of(L" \t\r\n", line.end ? line.end - 1 : 0);
-        if (line.start == line.end || first >= line.end || last == std::wstring::npos || last < line.start) return 0;
-        POINTL start{}, end{};
+        if (line.start == line.end || first >= line.end) return 0;
+        POINTL start{};
         SendMessageW(h, EM_POSFROMCHAR, reinterpret_cast<WPARAM>(&start), static_cast<LPARAM>(first));
-        SendMessageW(h, EM_POSFROMCHAR, reinterpret_cast<WPARAM>(&end), static_cast<LPARAM>(last + 1));
         TEXTMETRICW metrics{};
         HDC dc = GetDC(h); const auto font = SelectObject(dc, self->mono_);
         GetTextMetricsW(dc, &metrics); SelectObject(dc, font); ReleaseDC(h, dc);
         if (p.y < start.y || p.y >= start.y + std::max<LONG>(1, metrics.tmHeight) ||
-            p.x < start.x || p.x >= end.x) return 0;
+            p.x < start.x) return 0;
         if (self->runLine) self->runLine(row);
         return 0;
     }
@@ -598,7 +607,7 @@ LRESULT CommandNotebook::Message(UINT m, WPARAM w, LPARAM l) {
                 CreateWindowExW(0, L"BUTTON", labels[i], WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 0, 0,
                                 window_, reinterpret_cast<HMENU>(FirstButton + i), GetModuleHandleW(nullptr), nullptr);
             UiStyleButton(buttons_[i]);
-            SetWindowSubclass(buttons_[i], ButtonProc, 2, 0);
+            SetWindowSubclass(buttons_[i], ButtonProc, 2, reinterpret_cast<DWORD_PTR>(this));
         }
         more_ = CreateWindowExW(0, L"BUTTON", L"更多选项", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 0,
                                 0, window_, reinterpret_cast<HMENU>(MoreId), GetModuleHandleW(nullptr), nullptr);

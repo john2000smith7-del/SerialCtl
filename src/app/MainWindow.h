@@ -8,6 +8,7 @@
 #include "CmdLineEditor.h"
 #include "Connection.h"
 #include "PowerPane.h"
+#include "BoardSmokePane.h"
 #include "SerialPorts.h"
 #include "SessionLogger.h"
 #include "SessionService.h"
@@ -206,7 +207,7 @@ private:
     void RefreshSerialPorts(HWND dialog);
     void CompleteSerialPortScan(HWND dialog);
     void DiscoverSharedSerialPorts(HWND dialog);
-    bool ReadConnectionDialog(HWND dialog, std::wstring& error);
+    bool ReadConnectionDialog(HWND dialog, std::wstring& error, bool connectAll = false);
     void ConnectFromDialog();
     void CompleteConnection(bool success, const std::wstring& error);
     void Disconnect();
@@ -221,6 +222,10 @@ private:
     void TouchPowerTestActivity();
     void SwitchSession(size_t index, SessionFocus focus = SessionFocus::Terminal);
     void ShowPowerPage();
+    void ShowBoardSmokePage();
+    void SelectBoardSmokeTarget(const NavItem&);
+    void RefreshBoardSmokeTargets();
+    void StartBoardSmokeTest(const std::wstring&, const std::wstring&);
     void ShowAiPage(bool connect = true);
     Json AiDeviceRequest(const std::string&, const Json&);
     Json AiDeviceRequestForCard(std::uint64_t cardId, const std::string&, const Json&);
@@ -353,6 +358,8 @@ private:
     bool RefreshPendingSftpDirectory();
     static SftpController::Endpoint SftpEndpoint(const SessionState&);
     void EditSftpPath();
+    void FinishSftpPathEdit(bool apply);
+    void ShowSessionCardContextMenu(std::uint64_t sessionId, POINT screenPoint);
     void QueryTerminalDirectory(bool installHook);
     void SftpColumnWidths(int width, int& name, int& size, int& modified) const;
     static LRESULT CALLBACK SftpHeaderSubclassProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
@@ -449,6 +456,8 @@ private:
     PowerService powerService_;
     AiDeviceBridge aiDeviceBridge_{powerService_, sessionService_};
     PowerPane powerPane_;
+    BoardSmokeTest boardSmokeTest_;
+    BoardSmokePane boardSmokePane_;
     AiPetPane aiPet_;
     pet::Settings petSettings_;
     std::wstring uiSettingsPath_;
@@ -531,6 +540,12 @@ private:
     void ShowAiCardContextMenu(std::uint64_t cardId, POINT screenPoint);
     void ShutdownAllAiCards();
     bool powerVisible_ = false;
+    bool boardSmokeVisible_ = false;
+    std::uint64_t boardSmokeSerialId_ = 0, boardSmokeAiId_ = 0;
+    std::string boardSmokePowerId_;
+    std::vector<std::string> boardSmokeAddresses_;
+    std::string boardSmokeAddress_;
+    int boardSmokeChannel_ = 0;
     bool powerPageOpened_ = false;
     bool powerMonitorCollapsed_ = false, powerMonitorWrap_ = false;
     int powerMonitorRatio_ = 500;
@@ -561,7 +576,9 @@ private:
     HWND commandHeader_ = nullptr;
     HWND sftpTabButton_ = nullptr;
     HWND xferTabButton_ = nullptr;
-    HWND tftpTabButton_ = nullptr;
+    HWND sharedTransferProgress_ = nullptr;
+    RECT transferTftpFrame_{}, transferSerialFrame_{};
+    size_t transferProgressSelection_ = 0;
     HWND rightPanelToggleButton_ = nullptr;
     CommandNotebook notebook_;
     HWND commandHint_ = nullptr;
@@ -569,7 +586,7 @@ private:
     bool notebookRepeating_ = false;
     std::uint64_t notebookRound_ = 0;
     std::shared_ptr<std::atomic_bool> commandSendPermit_;
-    void RunNotebook(std::vector<std::wstring> commands);
+    void RunNotebook(std::vector<std::wstring> commands, bool repeat = false);
     std::wstring NotebookPath() const;
     std::wstring lastNotebookPlan_;
     ULONGLONG lastNotebookAt_ = 0;
@@ -581,6 +598,9 @@ private:
     bool addCommandCompact_ = false;
     HWND deleteCommandButton_ = nullptr;
     HWND sftpPath_ = nullptr;
+    HWND sftpPathEdit_ = nullptr;
+    std::uint64_t sftpPathEditSession_ = 0;
+    POINT sftpPathClick_{};
     HWND sftpNameHeader_ = nullptr;
     HWND sftpSizeHeader_ = nullptr;
     HWND sftpModifiedHeader_ = nullptr;
@@ -638,6 +658,9 @@ private:
     HGDIOBJ dragSnapshotOldBmp_ = nullptr;
     int dragSnapshotWidth_ = 0, dragSnapshotHeight_ = 0, dragSnapshotTop_ = 0;
     int dragOrigLeftWidth_ = 0, dragOrigCenterLeft_ = 0, dragOrigCenterRight_ = 0, dragOrigRightLeft_ = 0;
+    int boardDragDivider_ = -1;
+    RECT boardDragPane_{};
+    int boardDragStartDivider_ = 0;
     void BeginFrozenSplitterDrag(bool showOverlay = true);
     void EndFrozenSplitterDrag();
     void PaintFrozenDragOverlay(HDC dc);
@@ -717,6 +740,12 @@ private:
     std::wstring loadedSshCredentialTarget_;
     std::wstring pendingEmployeeNumber_;
     Json sshHistory_ = Json::array();
+    std::vector<std::wstring> remoteSerialHistory_, remoteSerialBatch_;
+    std::wstring remoteSerialBatchHost_;
+    std::string remoteSerialBatchInstance_;
+    std::uint16_t remoteSerialBatchPort_ = 0;
+    size_t discoveredRemoteSerialCount_ = 0;
+    void ConnectNextRemoteSerial();
     bool initializingConnectionDialog_ = false;
     SerialSettings pendingSerial_;
     std::wstring pendingHost_;

@@ -1,4 +1,5 @@
 #include "SftpClient.h"
+#include "PuttyHostKey.h"
 #include "FilePaths.h"
 #include "Win32Helpers.h"
 #include <filesystem>
@@ -151,6 +152,28 @@ int main(int argc, char**) {
             Require(probeStarted && !cleaned && !launched && elapsed < 2000,
                     "Cleanup deadline did not include a blocked host key probe");
             std::cout << "SFTP cleanup host-key deadline ms=" << elapsed << '\n';
+        }
+        {
+            const auto rotatedHost = L"pipe-hostkey-rotate-" + std::to_wstring(GetCurrentProcessId());
+            const auto oldKey = L"ssh-ed25519 255 SHA256:zjS0PTSjix4sGz1bW4OLroa4lt3rkVQawAcHWb+8nd0";
+            const auto newKey = L"ssh-ed25519 255 SHA256:44uodpMmNt68MktdLXKNyvUzZhOewpe0uE2NpYtDoHM";
+            HKEY key = nullptr;
+            if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\SerialCtl\\TrustedHostKeys", 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) == ERROR_SUCCESS) {
+                RegSetValueExW(key, (rotatedHost + L":22").c_str(), 0, REG_SZ,
+                               reinterpret_cast<const BYTE*>(oldKey),
+                               static_cast<DWORD>((wcslen(oldKey) + 1) * sizeof(wchar_t)));
+                RegCloseKey(key);
+            }
+            SftpClient rotated(rotatedHost, 22, L"fixture", L"fixture-password");
+            Require(rotated.CreateDirectory(L"/test", error), "SFTP must auto-accept changed host key and continue");
+            Require(TrustedPuttyHostKey(rotatedHost, 22) == newKey, "SFTP must persist auto-accepted changed host key");
+            if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\SerialCtl\\TrustedHostKeys", 0, KEY_SET_VALUE, &key) == ERROR_SUCCESS) {
+                RegDeleteValueW(key, (rotatedHost + L":22").c_str());
+                RegCloseKey(key);
+            }
+            SftpClient authfail(L"pipe-authfail", 22, L"fixture", L"fixture-password");
+            Require(!authfail.CreateDirectory(L"/test", error) && IsPuttyAuthenticationFailure(error),
+                    "SFTP authentication failure must return clear authentication message");
         }
         std::cout << "SFTP secure password, output limits, cancellation and bounded exact cleanup passed\n";
         return 0;

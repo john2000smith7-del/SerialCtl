@@ -23,7 +23,8 @@ public:
         RefreshDirBtn,
 
         DirFilesLabel,
-        DirFilesList
+        DirFilesList,
+        TransferProgressLabel
     };
 
     ~TftpPane();
@@ -32,6 +33,8 @@ public:
     HWND Handle() const { return window_; }
     void Theme(bool dark, int dpi, HFONT font);
     void Refresh();
+    void UseSharedProgress() { sharedProgress_ = true; }
+    const std::vector<TftpTransferStatus>& Transfers() const { return transfers_; }
 
     void ConfigureDirectory(const std::wstring& localDirectory);
     std::wstring LocalDirectory() const;
@@ -79,6 +82,9 @@ private:
     std::wstring dirListNotice_;
     std::wstring cachedDirListSignature_;
     RECT dirListFrame_{};
+    int progressTop_ = 0;
+    bool sharedProgress_ = false;
+    std::vector<TftpTransferStatus> transfers_;
     bool dirListDragging_ = false;
     int dirListDragOffset_ = 0;
     std::wstring cachedToggleTip_;

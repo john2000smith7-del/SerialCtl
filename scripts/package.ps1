@@ -95,40 +95,19 @@ if (($updateTemplateLines -join "`n") -cne "[update]`nurl=http://172.16.3.188/ex
 }
 
 $copyMap = [ordered]@{
-    'docs/package/README.md' = 'README.md'
-    'docs/package/AUTO-UPDATE.md' = 'AUTO-UPDATE.md'
     'docs/package/update.ini' = 'update.ini'
-    "docs/package/RELEASE-NOTES-$($version.Display).md" = 'RELEASE-NOTES.md'
-    'tools/serialctl_client.py' = 'serialctl_client.py'
-    'tools/serialctl_api.py' = 'serialctl_api.py'
-    'tools/serialctl_ws.py' = 'serialctl_ws.py'
-    'docs/package/AI-API.md' = 'AI-API.md'
-    'docs/architecture/WEBSOCKET-PROTOCOL.md' = 'WEBSOCKET-PROTOCOL.md'
-    'docs/package/POWER.md' = 'POWER.md'
     'third_party/json/LICENSE' = 'JSON-LICENSE.txt'
     'third_party/miniz/LICENSE' = 'MINIZ-LICENSE.txt'
-    'docs/package/AI-SERIAL.md' = 'AI-SERIAL.md'
     'VERSION' = 'VERSION'
     'THIRD-PARTY-NOTICES.md' = 'THIRD-PARTY-NOTICES.md'
     'third_party/putty/LICENCE' = 'PUTTY-LICENCE.txt'
     'third_party/yy-thunks/LICENSE' = 'YY-THUNKS-LICENSE.txt'
 }
-$commandExamples = @(Get-ChildItem -LiteralPath (Join-Path $repositoryRoot 'docs\package') -Filter '*.txt' -File)
-if ($commandExamples.Count -ne 1) {
-    throw 'docs/package must contain exactly one command-example TXT file'
-}
-$commandExampleRelative = Get-SerialCtlRelativePath -BasePath $repositoryRoot -Path $commandExamples[0].FullName
-$copyMap[$commandExampleRelative] = "$($commandExamples[0].Name)"
 foreach ($sourceRelative in $copyMap.Keys) {
     $destinationRelative = [string]$copyMap[$sourceRelative]
     Copy-SerialCtlPackageFile -Source (Join-Path $repositoryRoot $sourceRelative) `
         -Destination (Join-Path $bundleRoot ($destinationRelative.Replace('/', '\')))
 }
-
-$driverRoot = Join-Path $bundleRoot 'drivers/ni-visa18'
-& (Join-Path $PSScriptRoot 'stage-visa-driver.ps1') -Destination $driverRoot
-$driverManifest = Get-Content (Join-Path $repositoryRoot 'third_party/ni-visa/files.json') -Raw | ConvertFrom-Json
-$driverPaths = @($driverManifest.files | ForEach-Object { 'drivers/ni-visa18/' + $_.path })
 
 $sourceState = Get-SerialCtlSourceState -RepositoryRoot $repositoryRoot
 $payloadRecords = @()
@@ -182,7 +161,7 @@ $manifest = [ordered]@{
         preserved = @('update.ini', 'user configuration', 'commands', 'logs', 'NI-VISA driver')
         signing_key = 'never included in package or HTTP server'
     }
-    optional_driver = [ordered]@{ name = "NI-VISA Runtime"; version = "18.0"; source_url = $driverManifest.url; source_archive_sha256 = $driverManifest.sha256 }
+    optional_driver = [ordered]@{ name = 'NI-VISA Runtime'; bundled = $false; required_for = 'USB power supply only' }
     payloads = $payloadRecords
     dependencies = @($dependencyManifest.dependencies | ForEach-Object {
         [ordered]@{ name = $_.name; version = $_.version }
@@ -197,7 +176,7 @@ $manifestPath = Join-Path $bundleRoot 'MANIFEST.json'
 $manifestJson = $manifest | ConvertTo-Json -Depth 10
 Write-SerialCtlUtf8NoBom -Path $manifestPath -Content ($manifestJson + "`r`n")
 
-$expectedBeforeChecksums = @($runtimeRelativePaths) + @($copyMap.Values | ForEach-Object { [string]$_ }) + @('MANIFEST.json') + @($driverPaths)
+$expectedBeforeChecksums = @($runtimeRelativePaths) + @($copyMap.Values | ForEach-Object { [string]$_ }) + @('MANIFEST.json')
 Assert-PackageFileSet -Root $bundleRoot -Expected $expectedBeforeChecksums
 
 $checksumLines = @(Get-ChildItem -LiteralPath $bundleRoot -Recurse -File | Sort-Object FullName | ForEach-Object {

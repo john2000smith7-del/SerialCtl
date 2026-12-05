@@ -30,7 +30,7 @@ ZIP 更新提取使用静态集成的低层 DEFLATE 解码器，MIT License。�
 
 Copyright © 2018 National Instruments Corporation. All Rights Reserved.
 
-原始离线运行时安装包随应用提供，许可证、专利及全部原始第三方声明保留在 `drivers/ni-visa18`。安装及使用受该目录 `license/NI Released License Agreement - English.rtf` 等许可证约束。本程序通过原生 VISA C API 访问 PC USB 总线，不分发 NI 开发环境，不使用第三方 GPIB/PXI/VXI 控制器。发布依据运行时随附许可第 12 节及 NI 的 PC 总线部署说明。
+USB 电源功能通过原生 VISA C API 访问 PC USB 总线。NI-VISA Runtime 单独安装，安装及使用遵循 NI 随运行时提供的许可证。
 
 - 下载：https://www.ni.com/en/support/downloads/drivers/download/unpackaged.ni-visa.306118.html
 - Win7 支持：https://download.ni.com/support/softlib/visa/NI-VISA/18.0/Windows/readme.html
