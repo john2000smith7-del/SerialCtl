@@ -664,6 +664,15 @@ LRESULT CALLBACK BoardSmokePane::Proc(HWND hwnd, UINT message, WPARAM w, LPARAM 
             self->DrawButton(item);
         return TRUE;
     }
+    case WM_CTLCOLORLISTBOX:
+        if (reinterpret_cast<HWND>(l) == self->caseList_) {
+            const auto colors = UiTheme(self->dark_);
+            const auto dc = reinterpret_cast<HDC>(w);
+            SetTextColor(dc, colors.text);
+            SetBkColor(dc, colors.surface);
+            return reinterpret_cast<LRESULT>(self->outputBrush_);
+        }
+        break;
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT: {
         const auto item = reinterpret_cast<HWND>(l);
