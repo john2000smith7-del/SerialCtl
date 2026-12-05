@@ -16,15 +16,24 @@ files = {}
 remaining = 1024 * 1024
 scanned = 0
 incomplete = False
+issues = set()
 def unreadable(_):
     global incomplete
     incomplete = True
-skip = {".git", ".svn", ".ssh", ".gnupg", ".aws", "node_modules", "__pycache__", ".venv"}
+    issues.add("unreadable")
+skip = {".git", ".svn", ".ssh", ".gnupg", ".aws", "node_modules", "__pycache__", ".venv",
+        "build", "out", "obj", "objs", "objects", "bin", "output", "dist", "cmakefiles"}
+def artifact(name):
+    name = name.lower()
+    return name.endswith((".o", ".obj", ".ko", ".a", ".so", ".exe", ".elf", ".pdb")) or (
+        name.startswith(".") and name.endswith((".o.cmd", ".ko.cmd")))
 for folder, dirs, names, fd in os.fwalk(root, onerror=unreadable):
-    dirs[:] = sorted(d for d in dirs if d not in skip)
+    dirs[:] = sorted(d for d in dirs if d.lower() not in skip)
+    names = [name for name in names if not artifact(name)]
     scanned += len(dirs) + len(names)
     if scanned > 4000:
         incomplete = True
+        issues.add("scan_limit")
         break
     for name in sorted(names):
         path = os.path.relpath(os.path.join(folder, name), root)
@@ -40,13 +49,17 @@ for folder, dirs, names, fd in os.fwalk(root, onerror=unreadable):
                     current = os.fstat(stream.fileno())
                     if not stat.S_ISREG(current.st_mode) or (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
                         incomplete = True
+                        issues.add("changed")
                         continue
                     raw = stream.read(info.st_size + 1)
                     final = os.fstat(stream.fileno())
                 if len(raw) != info.st_size or (final.st_mtime_ns, final.st_ctime_ns) != (info.st_mtime_ns, info.st_ctime_ns):
                     incomplete = True
+                    issues.add("changed")
                     continue
                 remaining -= len(raw)
+                if raw.startswith(b"\x7fELF"):
+                    continue
                 file["digest"] = hashlib.sha256(raw).hexdigest()
                 if b"\0" not in raw:
                     try:
@@ -56,10 +69,11 @@ for folder, dirs, names, fd in os.fwalk(root, onerror=unreadable):
             files[path] = file
         except (OSError, UnicodeError):
             incomplete = True
+            issues.add("unreadable")
 final_root = os.stat(root)
 if (identity.st_dev, identity.st_ino) != (final_root.st_dev, final_root.st_ino):
     sys.exit(2)
-print(json.dumps({"files": files, "complete": not incomplete,
+print(json.dumps({"files": files, "complete": not incomplete, "issues": sorted(issues),
                   "root": [root, identity.st_dev, identity.st_ino]}, ensure_ascii=True, separators=(",", ":")))
 )PY";
 
@@ -79,6 +93,7 @@ inline std::vector<FileChangeRecord> CompareRemoteWorkspaceSnapshots(const nlohm
                 newFile ? newFile->at("text").get<std::string>() : std::string(), 48 * 1024,
                 &record.addedLines, &record.removedLines, &record.truncated);
         }
+        if (newFile && newFile->contains("text")) record.contentPreview = newFile->at("text").get<std::string>();
         if (record.diffText.empty()) record.detail = u8"检测到远程文件变动，文本预览不可用";
         records.push_back(std::move(record));
     };

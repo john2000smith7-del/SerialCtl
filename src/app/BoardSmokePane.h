@@ -35,6 +35,8 @@ private:
     void DrawStages(const DRAWITEMSTRUCT&);
     void SelectTab(int tab);
     void FillReport();
+    HWND caseList_ = nullptr;
+    std::array<HWND, 3> caseSummary_{};
     void SaveLog();
     static std::wstring FormatLog(const BoardSmokeTest::View&);
     void MoveDivider(int pixels);

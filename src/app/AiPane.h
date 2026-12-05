@@ -361,6 +361,7 @@ class AiPane {
     std::wstring status_ = L"AI 未连接", pendingPrompt_, attachment_, valueTitle_, valueDraft_, turnTargetLabel_;
     std::string attachmentTarget_;
     bool busy_ = false, stopRequested_ = false, observedTool_ = false, dialogEnter_ = false, connectionError_ = false;
+    std::string resumableGatewayThread_;
     bool gatewayModelsSynced_ = false;
     bool taskAuthorized_ = false, restoreOnConfig_ = false, isProbeSession_ = false;
     bool recoveryUsed_ = false;

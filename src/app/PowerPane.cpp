@@ -18,6 +18,31 @@ namespace serialctl {
 namespace {
 constexpr int Connect = 10, Disconnect = 11, EditVBase = 30, EditCBase = 34, Start = 40, Stop = 41, Save = 42,
               SetParams = 81, ClearParams = 82, SaveParams = 83, PowerOn = 84, PowerOff = 85;
+LRESULT CALLBACK PowerValuePlaceholder(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
+    if (message == WM_NCDESTROY) RemoveWindowSubclass(hwnd, PowerValuePlaceholder, id);
+    if (message == WM_PAINT || message == WM_PRINTCLIENT) {
+        wchar_t value[3]{};
+        GetWindowTextW(hwnd, value, 3);
+        if (value[0] == L'—' && value[1] == 0 && (GetWindowLongPtrW(hwnd, GWL_STYLE) & ES_READONLY)) {
+            PAINTSTRUCT paint{};
+            HDC dc = message == WM_PAINT ? BeginPaint(hwnd, &paint) : reinterpret_cast<HDC>(w);
+            RECT area{};
+            GetClientRect(hwnd, &area);
+            const auto colors = UiTheme(*reinterpret_cast<const bool*>(data));
+            const auto background = CreateSolidBrush(colors.field);
+            FillRect(dc, &area, background);
+            DeleteObject(background);
+            const int mid = (area.top + area.bottom) / 2;
+            RECT line{area.left + 2, mid - 1, (std::min)(area.right, area.left + 14), mid + 1};
+            const auto ink = CreateSolidBrush(colors.muted);
+            FillRect(dc, &line, ink);
+            DeleteObject(ink);
+            if (message == WM_PAINT) EndPaint(hwnd, &paint);
+            return 0;
+        }
+    }
+    return DefSubclassProc(hwnd, message, w, l);
+}
 std::wstring Wide(const std::string &s) {
     return MultiByteToWide(reinterpret_cast<const std::uint8_t *>(s.data()), s.size(), CP_UTF8);
 }
@@ -70,7 +95,7 @@ struct ConnectionDialog {
     HFONT font;
     bool dark;
     PowerService *service;
-    HWND kind, resource, port, baud, bits, parity, stop, error, driver, host;
+    HWND kind, resource, port, baud, bits, parity, stop, error, host;
     Json usb;
     std::vector<SerialPortInfo> ports; // Indexed exactly as the visible RS232 entries.
     std::wstring preferredPort;        // Preserve the raw COM selection across a refresh.
@@ -643,6 +668,8 @@ void PowerPane::CreateControls() {
         check_[i] = Child(L"BUTTON", (L"CH" + std::to_wstring(i + 1)).c_str(), 20 + i, BS_AUTOCHECKBOX);
         editVoltage_[i] = Child(L"EDIT", L"—", EditVBase + i, ES_AUTOHSCROLL | ES_READONLY);
         editCurrent_[i] = Child(L"EDIT", L"—", EditCBase + i, ES_AUTOHSCROLL | ES_READONLY);
+        for (auto field : {editVoltage_[i], editCurrent_[i]})
+            SetWindowSubclass(field, PowerValuePlaceholder, 119, reinterpret_cast<DWORD_PTR>(&dark_));
     }
     Combo(80, {L"独立", L"CH1＋CH2 并联", L"CH1＋CH2 串联", L"跟踪"});
     Child(L"BUTTON", L"清空", ClearParams, BS_OWNERDRAW);
@@ -1465,7 +1492,6 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         SendMessageW(data->stop, CB_SETCURSEL, 0, 0);
         data->error = add(L"STATIC", L"", 108, 16, 156, 404, 0, 56);
         add(L"STATIC", L"提示：本次连接会关闭 CH1、CH2、CH3 正在提供的输出，并清零三路设定值。", 116, 16, 268, 404, 0, 48);
-        data->driver = add(L"BUTTON", L"安装 USB 驱动", 109, 16, 224, 144, WS_TABSTOP | BS_OWNERDRAW);
         add(L"BUTTON", L"取消", IDCANCEL, 216, 324, 96, WS_TABSTOP | BS_OWNERDRAW, 36);
         add(L"BUTTON", L"连接", IDOK, 324, 324, 96, WS_TABSTOP | BS_OWNERDRAW, 36);
         RECT owner{}, rect{};
@@ -1548,7 +1574,7 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         EnableWindow(GetDlgItem(h, IDOK), any);
         EnableWindow(GetDlgItem(h, 103), TRUE);
         SetWindowTextW(data->error, any ? L"" : kind == 0 && !PowerService::VisaAvailable()
-            ? L"未安装 VISA，请安装发布包中的 USB 驱动。" : L"未发现设备，请检查连接后刷新。");
+            ? L"USB 电源需要手动安装 NI-VISA Runtime。" : L"未发现设备，请检查连接后刷新。");
         return TRUE;
     }
     if (m == WM_DRAWITEM || m == WM_MEASUREITEM)
@@ -1591,13 +1617,11 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             data->remote = {};
             KillTimer(h, 209);
             auto d = [data](int x) { return MulDiv(x, data->pane->dpi_, 96); };
-            const bool driverNeeded = kind == 0 && !PowerService::VisaAvailable();
             constexpr int footer = 324;
             MoveWindow(GetDlgItem(h, IDCANCEL), d(216), d(footer), d(96), d(36), TRUE);
             MoveWindow(GetDlgItem(h, IDOK), d(324), d(footer), d(96), d(36), TRUE);
             MoveWindow(data->error, d(16), d(kind == 1 ? 220 : 156), d(404), d(kind == 1 ? 44 : 56), TRUE);
             MoveWindow(GetDlgItem(h, 116), d(16), d(268), d(404), d(48), TRUE);
-            MoveWindow(data->driver, d(16), d(224), d(144), d(28), TRUE);
             for (int i = 104; i <= 107; ++i)
                 ShowWindow(GetDlgItem(h, i), kind == 1 ? SW_SHOW : SW_HIDE);
             for (int i = 110; i <= 113; ++i)
@@ -1613,7 +1637,6 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             GetWindowRect(field, &bounds);
             MapWindowPoints(HWND_DESKTOP, h, reinterpret_cast<POINT *>(&bounds), 2);
             MoveWindow(refresh, d(328), bounds.top, d(92), bounds.bottom - bounds.top, TRUE);
-            ShowWindow(data->driver, driverNeeded ? SW_SHOW : SW_HIDE);
             if (kind == 2) {
                 EnableWindow(GetDlgItem(h, IDOK), FALSE);
                 EnableWindow(refresh, TRUE);
@@ -1662,21 +1685,6 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 job->done = true;
             });
             SetTimer(h, 209, 40, nullptr);
-            return TRUE;
-        }
-        if (id == 109) {
-            wchar_t exe[MAX_PATH]{};
-            GetModuleFileNameW(nullptr, exe, MAX_PATH);
-            std::wstring path(exe);
-            path = path.substr(0, path.find_last_of(L"\\")) + L"\\drivers\\ni-visa18\\setup.exe";
-            if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES)
-                SetWindowTextW(data->error, L"发布包中的驱动文件缺失，请重新解压完整压缩包。");
-            else {
-                auto result =
-                    reinterpret_cast<INT_PTR>(ShellExecuteW(h, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
-                if (result <= 32)
-                    SetWindowTextW(data->error, L"驱动安装程序未能启动，请从发布包目录手动运行 setup.exe。");
-            }
             return TRUE;
         }
         if (id == IDCANCEL) {

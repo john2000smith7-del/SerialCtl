@@ -1066,7 +1066,7 @@ struct AiPaneTestAccess {
             SendDlgItemMessageW(dialog, 217 /*ConnModeCombo*/, CB_SETCURSEL, 2, 0);
             SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(217, CBN_SELCHANGE), reinterpret_cast<LPARAM>(GetDlgItem(dialog, 217)));
             GetWindowRect(dialog, &rectLocal);
-            const bool localVisible = IsWindowVisible(GetDlgItem(dialog, 252 /*LocalCliHint*/)) != FALSE &&
+            const bool localVisible = !GetDlgItem(dialog, 252 /*LocalCliHint*/) &&
                                       !IsWindowVisible(GetDlgItem(dialog, 200 /*Host*/)) &&
                                       !IsWindowVisible(GetDlgItem(dialog, 246 /*GatewayUrl*/));
             if (!gwVisible || !sshVisible || !localVisible ||

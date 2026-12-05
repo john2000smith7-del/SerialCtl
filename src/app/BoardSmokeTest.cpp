@@ -418,7 +418,7 @@ std::string BoardSmokeTest::RunSerial(const Input& input, const std::string& com
 }
 
 void BoardSmokeTest::Run(Input input, PowerService& power) {
-    Phase current = Phase::Fetch;
+    Phase current = Phase::Environment;
     size_t runningRow = SIZE_MAX;
     auto enter = [&](Phase phase, const std::wstring& label) {
         current = phase;
@@ -431,7 +431,26 @@ void BoardSmokeTest::Run(Input input, PowerService& power) {
     LocalArtifact local;
     std::unique_ptr<TftpServer> tftp;
     try {
+        enter(Phase::Environment, L"检查测试环境");
         CheckActive(input);
+        Require(!input.serial->TransferActive(), u8"串口正在传输，无法启动测试");
+        const auto supply = power.State();
+        Require(PowerService::ConnectionAvailable() && supply.value("connected", false) &&
+                supply.value("connectionId", std::string()) == input.powerId &&
+                supply.value("mode", std::string()) == "independent" && !supply.value("readbackStale", false),
+                u8"电源未连接、未解锁或回读已失效");
+        const auto& channel = supply.at("channels").at(input.channel - 1);
+        Require(channel.value("paramsConfirmed", false) && channel.at("output") == false,
+                u8"电源参数未保存或通道关闭状态未确认");
+        const auto addresses = TftpServer::EnumerateLocalIps();
+        Require(std::find(addresses.begin(), addresses.end(), input.tftpAddress) != addresses.end(), u8"所选传输网卡不可用");
+        Require(input.remote(L"command -v git >/dev/null && command -v python3 >/dev/null && "
+                             L"command -v timeout >/dev/null && timeout 8s docker info >/dev/null",
+                             12000, output, error, canceled_, {}),
+                L"构建服务器或 Git、Python、Docker 不可用：" + error);
+        ChangePhase(Phase::Environment, State::Passed, L"构建服务器、串口、电源回读和网卡已检查");
+        output.clear();
+        PauseAtBoundary(input);
         job = JobName();
         root = L"/tmp/" + job;
         enter(Phase::Fetch, L"检出 " + Wide(input.ref));

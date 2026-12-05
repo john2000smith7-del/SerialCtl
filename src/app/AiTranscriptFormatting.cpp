@@ -791,13 +791,14 @@ void AiPane::PaintMessageText(HDC dc, const Message &message, size_t index, cons
                         const int padX = D(4);
                         const int boxX0 = x0 - padX;
                         const bool atSpanEnd = (b1 == bgSpan->start + bgSpan->length);
-                        const int boxX1 = x1 + (atSpanEnd ? -D(2) : padX);
+                        const int boxX1 = x1 + (atSpanEnd ? D(2) : padX);
+                        const RECT pillClip{area.left, clip.top, area.right, clip.bottom};
                         if (isKbd) {
-                            DrawBoxClipped(dc, {boxX0, row.top + D(2), boxX1, row.bottom - D(2)}, clip,
+                            DrawBoxClipped(dc, {boxX0, row.top + D(2), boxX1, row.bottom - D(2)}, pillClip,
                                            user ? UiAccentInset() : theme.raised, user ? plain : border, D(3));
                         } else {
                             const COLORREF codeFill = user ? UiAccentInset() : (dark_ ? RGB(40, 45, 54) : RGB(236, 240, 246));
-                            DrawBoxClipped(dc, {boxX0, row.top + D(2), boxX1, row.bottom - D(2)}, clip,
+                            DrawBoxClipped(dc, {boxX0, row.top + D(2), boxX1, row.bottom - D(2)}, pillClip,
                                            codeFill, user ? codeFill : border, D(4));
                         }
                     } else if ((bgSpan->flags & ai::markup::MarkFlag) || bgSpan->ink == Ink::Mark) {
@@ -1004,6 +1005,11 @@ std::wstring AiPane::HitLink(POINT point) const {
 
 bool AiPane::ActivateLink(const std::wstring &url) {
     if (url.empty()) return false;
+    if (url == L"serialctl-resume-turn://current") {
+        if (busy_ || !client_.Ready() || thread_.empty() || thread_ != resumableGatewayThread_) return false;
+        SendPrompt(L"请根据本会话已收到的工具结果继续未完成的任务。先核对状态，避免重复提交已执行或结果未知的操作。");
+        return true;
+    }
     if (url.front() == L'#') {
         const auto targetSlug = AnchorSlug(std::wstring_view(url).substr(1));
         if (targetSlug.empty()) return false;

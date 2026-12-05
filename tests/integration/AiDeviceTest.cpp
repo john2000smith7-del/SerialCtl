@@ -750,6 +750,12 @@ struct AiDeviceTestAccess {
         {
             BoardSmokeTest worker;
             PowerService power;
+            const auto priorAuthorization = PowerService::testEnabled_.exchange(true);
+            Require(Wait(power, power.Submit({{"type", "connect"}, {"backend", "simulation"}}))["state"] == "completed",
+                    "Connect simulated preflight supply");
+            Require(Wait(power, power.Submit({{"type", "batch"}, {"mode", "independent"},
+                      {"settings", Json::array({Json{{"channels", {1}}, {"voltage", 3.3}, {"current", 1.0}}})}}))["state"] == "completed",
+                    "Save simulated preflight parameters");
             auto wire = std::make_unique<Transport>();
             auto* transport = wire.get();
             auto serial = std::make_shared<QueuedConnection>(std::move(wire));
@@ -760,7 +766,10 @@ struct AiDeviceTestAccess {
             input.ref = "main";
             input.serial = serial;
             input.serialId = 1;
-            input.powerId = "fixture-power";
+            input.powerId = power.State().at("connectionId").get<std::string>();
+            const auto addresses = TftpServer::EnumerateLocalIps();
+            Require(!addresses.empty(), "Enumerate a local address for the controlled preflight");
+            input.tftpAddress = addresses.front();
             input.channel = 1;
             input.remote = [](const std::wstring& command, DWORD, std::string&, std::wstring&,
                               const std::atomic_bool& cancel, const BoardSmokeTest::Output& output) {
@@ -782,6 +791,7 @@ struct AiDeviceTestAccess {
             const bool earlyPlan = snapshot.results.size() == 3 && snapshot.results.front().source == L"src/cli.c:42";
             worker.Cancel();
             worker.Join();
+            PowerService::testEnabled_ = priorAuthorization;
             worker.Snapshot(snapshot);
             Require(earlyPlan && snapshot.finished, "Plan is published during compilation and cancellation completes");
             Require(snapshot.phases[static_cast<size_t>(BoardSmokeTest::Phase::Shutdown)].state == BoardSmokeTest::State::Skipped,
@@ -2030,12 +2040,12 @@ struct AiDeviceTestAccess {
             Require(!main.macro_.Running()&&transports[4]->writes==writes+1,"Same single Run action becomes Stop without sending the remaining command");
             Require(main.statusText_.find(L"已停止后续提交")!=std::wstring::npos,"Stop reports accepted count without claiming execution finished");
             Require(!main.notebook_.Repeat(),"Repeat is off by default");
-            main.notebook_.repeat_=true; main.notebook_.SetInterval(500);
-            main.RunNotebook(main.notebook_.SelectedCommands());
+            main.notebook_.SetInterval(500);
+            main.notebook_.action(5);
             Require(main.macro_.Running()&&main.notebookRepeating_,"Repeat must stay active after first submission");
             main.notebook_.action(1);
             const auto restartWrites=transports[4]->writes;
-            main.notebook_.action(1);
+            main.notebook_.action(5);
             Require(main.macro_.Running()&&transports[4]->writes==restartWrites+1,"Explicit immediate restart is not blocked by stale double-click suppression");
             const auto repeatDeadline=GetTickCount64()+4000;
             while(transports[4]->writes<restartWrites+3&&GetTickCount64()<repeatDeadline) {
@@ -2050,7 +2060,6 @@ struct AiDeviceTestAccess {
             const auto stoppedWrites=transports[4]->writes;
             main.SendNextCommandStep();
             Require(transports[4]->writes==stoppedWrites,"Late timer after stop cannot submit another line");
-            main.notebook_.repeat_=false;
             std::wstring manyRows;for(int i=0;i<80;++i)manyRows+=L"echo row-"+std::to_wstring(i)+L"\r\n";
             main.notebook_.SetText(manyRows);main.notebook_.SelectLine(63);
             Require(main.notebook_.SelectedCommands()==std::vector<std::wstring>{L"echo row-63"},"Native paragraph offsets must map to the correct complete row after many CRLF lines");

@@ -12,7 +12,7 @@ namespace serialctl {
 
 class BoardSmokeTest {
 public:
-    enum class Phase { Fetch, Prepare, Deploy, Ready, Check, Shutdown, Count };
+    enum class Phase { Environment, Fetch, Prepare, Deploy, Ready, Check, Shutdown, Count };
     enum class State { Waiting, Running, Passed, Failed, Stopped, Skipped };
     struct Progress {
         State state = State::Waiting;

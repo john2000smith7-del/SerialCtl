@@ -1536,7 +1536,7 @@ void AiChangesPane::RebuildLogicalLines() {
             LogicalLine marker;
             marker.kind = DiffLineKind::Collapsed;
             marker.hiddenCount = static_cast<size_t>(gapCount);
-            marker.text = L"+" + std::to_wstring(gapCount) + L" more lines";
+            marker.text = std::to_wstring(gapCount) + L" 行上下文未随差异提供";
             logicalLines_.push_back(std::move(marker));
         }
     };
@@ -2625,8 +2625,7 @@ LRESULT CALLBACK AiChangesPane::ViewerProc(HWND h, UINT message, WPARAM w, LPARA
         const TextPoint pt = self->ViewerHitTest(x, y);
         if (pt.row < self->rows_.size() && self->rows_[pt.row].kind == DiffLineKind::Collapsed) {
             const size_t blockId = self->rows_[pt.row].collapsedIndex;
-            if (blockId != SIZE_MAX)
-                self->ExpandCollapsedBlock(blockId);
+            if (blockId != SIZE_MAX) SetCursor(LoadCursorW(nullptr, IDC_HAND));
             return 0;
         }
         if ((w & MK_SHIFT) && self->hasSelection_) {

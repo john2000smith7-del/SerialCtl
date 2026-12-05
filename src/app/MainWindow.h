@@ -582,7 +582,7 @@ private:
     bool notebookRepeating_ = false;
     std::uint64_t notebookRound_ = 0;
     std::shared_ptr<std::atomic_bool> commandSendPermit_;
-    void RunNotebook(std::vector<std::wstring> commands);
+    void RunNotebook(std::vector<std::wstring> commands, bool repeat = false);
     std::wstring NotebookPath() const;
     std::wstring lastNotebookPlan_;
     ULONGLONG lastNotebookAt_ = 0;

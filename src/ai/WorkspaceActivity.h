@@ -200,7 +200,7 @@ inline std::string FormatCompactFileChangeCardMarkdown(const FileChangeRecord &r
 
 inline bool IsBuildArtifactDirectoryName(std::string_view lowerName) {
     static constexpr std::string_view kDirs[] = {
-        "build",     "out",        "obj",      "objects",  "listings", "bin",
+        "build",     "out",        "obj",      "objs", "objects",  "listings", "bin",
         "debug",     "release",    "cmakefiles", ".cache", ".vs",      ".vscode",
         ".idea",     "node_modules", "__pycache__", "target", "dist",  ".pytest_cache",
         ".mypy_cache", "artifacts", "output",  "x64",      "win32"};
@@ -242,6 +242,11 @@ inline bool IsBuildOrIntermediateArtifactPath(std::string_view path) {
     }
     if (baseName.empty())
         return false;
+    const auto endsWith = [baseName](std::string_view suffix) {
+        return baseName.size() >= suffix.size() && baseName.substr(baseName.size() - suffix.size()) == suffix;
+    };
+    if (endsWith(".ko") || (baseName.front() == '.' && (endsWith(".o.cmd") || endsWith(".ko.cmd"))))
+        return true;
     const size_t dot = baseName.rfind('.');
     if (dot == std::string_view::npos)
         return false;

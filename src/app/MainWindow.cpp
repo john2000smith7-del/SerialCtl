@@ -339,7 +339,7 @@ MainLayoutMetrics GetMainLayoutMetrics(int width, int height, int preferredRight
         : rightPanelCollapsed
             ? Ui::CollapsedRightWidth + Ui::Gap
             : std::max(Ui::MinRightWidth,
-                       std::min({ai ? availableRight : Ui::MaxRightWidth, availableRight, preferredRightWidth}));
+                       std::min({ai ? availableRight : width / 2, availableRight, preferredRightWidth}));
     return {leftWidth, rightWidth, width - rightWidth, leftWidth + Ui::Gap,
         width - rightWidth - Ui::Gap, height - Ui::Gap};
 }
@@ -1431,6 +1431,10 @@ LRESULT CALLBACK MainWindow::TerminalSubclassProc(HWND window, UINT message, WPA
     if (message == WM_MOUSEWHEEL) {
         const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
         const UINT keys = GET_KEYSTATE_WPARAM(wParam);
+        if ((keys & MK_SHIFT) && !(keys & MK_CONTROL)) {
+            SendMessageW(window, WM_MOUSEHWHEEL, MAKEWPARAM(keys, static_cast<WORD>(-delta)), lParam);
+            return 0;
+        }
         if (!self->ShowingAiExecTerminal() && self->activeSession_ && self->selectedMode_ != 4) {
             auto &model = self->activeSession_->terminal;
             POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
@@ -2492,7 +2496,7 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             RECT client{};
             GetClientRect(window_, &client);
             const int newWidth =
-                std::max(Ui::MinRightWidth, std::min(LiveMonitorPage() ? static_cast<int>(client.right) : Ui::MaxRightWidth,
+                std::max(Ui::MinRightWidth, std::min(LiveMonitorPage() ? static_cast<int>(client.right) : static_cast<int>(client.right) / 2,
                                                      static_cast<int>(client.right) - GET_X_LPARAM(lParam)));
             if (newWidth != SidebarWidth()) {
                 if (LiveMonitorPage()) {
@@ -3401,9 +3405,9 @@ void MainWindow::CreateControls() {
     if (!notebook_.Create(window_, IdCommandList)) throw std::runtime_error("Cannot create command text editor");
     commandList_ = notebook_.Handle();
     notebook_.action = [this](int action) {
-        if (action == 1) {
+        if (action == 1 || action == 5) {
             if (macro_.Running()) StopCommandSequence(CommandSequenceEnd::UserStopped);
-            else RunNotebook(notebook_.SelectedCommands());
+            else RunNotebook(notebook_.SelectedCommands(), action == 5);
         } else if (action == 2) SaveCommands();
         else if (action == 3) ImportCommands();
         else if (action == 4) ExportCommands();
@@ -3846,6 +3850,14 @@ void MainWindow::PaintWindow(HDC dc) {
         } else {
             UiSeparator(dc, rightCard.left + Ui::PanelPadding, rightCard.right - Ui::PanelPadding,
                         cardTop + Ui::PanelPadding + Ui::StandardHeight + Ui::Scale(2), colors.border);
+        }
+        if (powerVisible_ || (aiVisible_ && aiSidebarTab_ == AiSidebarTab::Terminal)) {
+            RECT content{};
+            GetWindowRect(terminal_, &content);
+            MapWindowPoints(nullptr, window_, reinterpret_cast<POINT*>(&content), 2);
+            InflateRect(&content, Ui::Scale(1), Ui::Scale(1));
+            if (content.right > content.left && content.bottom > content.top && visible(content))
+                DrawRoundedBox(dc, content, Ui::Scale(8), colors.terminal, colors.border);
         }
     } else if (!LiveMonitorPage() && !SidebarCollapsed() && sftpPanelVisible_ && sftpList_ && IsWindowVisible(sftpList_)) {
         RECT sftpFrame{};
@@ -4847,7 +4859,6 @@ INT_PTR CALLBACK MainWindow::ConnectionDialogProc(HWND dialog, UINT message, WPA
             UiSetButtonGlyph(delBtn,UiGlyph::Trash,L"删除选中的历史连接");
             EnableWindow(delBtn,FALSE);
             add(L"BUTTON",L"成功后保存连接",IDC_SSH_SAVE,BS_AUTOCHECKBOX|WS_TABSTOP);
-            add(L"STATIC",L"勾选后，密码随连接保存到当前 Windows 用户凭据",IDC_SSH_CREDENTIAL_NOTE,0);
         }
         self->ConfigureConnectionDialog(dialog);
         CenterOnOwner(dialog, self->window_);
@@ -5084,8 +5095,8 @@ void MainWindow::ConfigureConnectionDialog(HWND dialog, bool initialize) {
     const std::pair<int, bool> visibility[] = {
         {IDC_SERIAL_LOCATION_LABEL, serialLocation},
         {IDC_SERIAL_LOCATION, serialLocation},
-        {IDC_HOST_IDENTITY, ssh},
-        {IDC_HOST_REVERIFY, ssh},
+        {IDC_HOST_IDENTITY, false},
+        {IDC_HOST_REVERIFY, false},
         {IDC_SERIAL_LABEL, serial || share},
         {IDC_SERIAL, serial || share},
         {IDC_BAUD_LABEL, serial}, {IDC_BAUD, serial},
@@ -5114,7 +5125,7 @@ void MainWindow::ConfigureConnectionDialog(HWND dialog, bool initialize) {
     constexpr int fullWidth = dialogWidth - margin * 2;
     if (serialLocation) {
         MoveDialogItemDlu(dialog, IDC_SERIAL_LOCATION_LABEL, margin, 10, fullWidth, 10);
-        MoveDialogItemDlu(dialog, IDC_SERIAL_LOCATION, margin, 22, fullWidth, 70);
+        MoveDialogItemDlu(dialog, IDC_SERIAL_LOCATION, margin, 22, columnWidth, 70);
         if (initialize) AddComboItems(GetDlgItem(dialog, IDC_SERIAL_LOCATION), {L"本地", L"远程"}, share ? 1 : 0);
     }
     const auto moveSerial = [&](int id, int x, int y, int width, int height) {
@@ -6970,6 +6981,9 @@ bool MainWindow::SendBytesToActive(const Bytes& data, bool localEcho, const std:
         AppendStatus(error, true);
         return false;
     }
+    if (activeSession_->mode == 1 || activeSession_->mode == 3)
+        OperationAuditLogger::Instance().Record("MANUAL", "device.send", "session-" + std::to_string(activeSession_->id),
+                                                 "bytes=" + std::to_string(data.size()), "queued");
     if (activeSession_->mode == 4)
         localEcho = false;
     if (localEcho && !echoedText.empty()) {
@@ -7173,7 +7187,7 @@ void MainWindow::SendTerminalKey(WPARAM key, bool shift, bool control, bool alt)
     }
 }
 
-void MainWindow::RunNotebook(std::vector<std::wstring> commands) {
+void MainWindow::RunNotebook(std::vector<std::wstring> commands, bool repeat) {
     if (commands.empty() || macro_.Running() || !connection_ || !connection_->IsConnected() || !activeSession_) return;
     if (commands.size() > 1000) { AppendStatus(L"一次最多发送 1000 行命令，请缩小选区",true); return; }
     std::wstring fingerprint;
@@ -7185,7 +7199,7 @@ void MainWindow::RunNotebook(std::vector<std::wstring> commands) {
     if(lastNotebookPlan_==fingerprint && lastNotebookSession_==activeSession_->id && now-lastNotebookAt_<std::max<DWORD>(350,GetDoubleClickTime())) return;
     CommandItem plan;plan.name=L"命令笔记";plan.commands=std::move(commands);plan.intervalMs=notebook_.Interval();
     if(!macro_.BeginPlan(std::move(plan),activeSession_->id,SelectedCodePage(),SelectedLineEnding()))return;
-    notebookRepeating_ = notebook_.Repeat(); notebookRound_ = 1;
+    notebookRepeating_ = repeat; notebookRound_ = 1;
     commandSendPermit_ = std::make_shared<std::atomic_bool>(true);
     lastNotebookPlan_=std::move(fingerprint);lastNotebookSession_=activeSession_->id;lastNotebookAt_=now;
     UpdateCommandActions();SendNextCommandStep();
