@@ -574,7 +574,9 @@ private:
     HWND commandHeader_ = nullptr;
     HWND sftpTabButton_ = nullptr;
     HWND xferTabButton_ = nullptr;
-    HWND tftpTabButton_ = nullptr;
+    HWND sharedTransferProgress_ = nullptr;
+    RECT transferTftpFrame_{}, transferSerialFrame_{};
+    size_t transferProgressSelection_ = 0;
     HWND rightPanelToggleButton_ = nullptr;
     CommandNotebook notebook_;
     HWND commandHint_ = nullptr;

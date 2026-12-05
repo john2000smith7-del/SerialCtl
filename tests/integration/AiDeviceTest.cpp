@@ -2752,6 +2752,11 @@ struct AiDeviceTestAccess {
         Require(main.AiDeviceRequest("mcp:ui.panel", {{"name", "tftp"}}).value("ok", false) &&
                     !main.aiVisible_ && main.tftpPanelVisible_ && !main.rightPanelCollapsed_,
                 "Built-in MCP opens the visible TFTP panel from the AI page");
+        Require(IsWindowVisible(main.tftpPane_.Handle()) && IsWindowVisible(main.xferPane_.Handle()) &&
+                    IsWindowVisible(main.sharedTransferProgress_) &&
+                    main.transferTftpFrame_.bottom < main.transferSerialFrame_.top,
+                "Combined transfer page stacks TFTP and serial controls over a shared progress bar");
+        ui_test::SaveUiEvidence(main.window_, L"combined-transfer.png");
         Require(main.AiDeviceRequest("mcp:ui.panel", {{"name", "invalid"}}).contains("error") &&
                     main.tftpPanelVisible_, "Invalid MCP panel names leave the current panel selected");
         {

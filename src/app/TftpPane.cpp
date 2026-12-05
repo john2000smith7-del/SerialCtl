@@ -255,25 +255,31 @@ void TftpPane::Layout() {
         y += h + gap;
     };
 
-    place(BindIpLabel, hLabel);
-    place(BindIp, hField, -1, D(150));
-    place(ToggleService, D(32), contentWidth);
-    place(TransferProgressLabel, hLabel);
-    progressTop_ = y - offset_;
-    y += D(6) + gap;
-    y += gap / 2;
+    place(BindIpLabel, sharedProgress_ ? D(18) : hLabel);
+    if (sharedProgress_) {
+        const int serviceWidth = D(84);
+        positions.push_back({BindIp, 0, y, contentWidth - serviceWidth - gap, hField, D(150)});
+        positions.push_back({ToggleService, contentWidth - serviceWidth, y, serviceWidth, hField, 0});
+        y += hField + gap;
+    } else {
+        place(BindIp, hField, -1, D(150));
+        place(ToggleService, D(32), contentWidth);
+        place(TransferProgressLabel, hLabel);
+        progressTop_ = y - offset_;
+        y += D(6) + gap + gap / 2;
+    }
 
-    place(LocalPathLabel, hLabel);
+    place(LocalPathLabel, sharedProgress_ ? D(18) : hLabel);
     const int editW = std::max(D(60), contentWidth - btnWidth * 2 - btnGap * 2);
     positions.push_back({LocalPath, 0, y, editW, hField, 0});
     positions.push_back({BrowseLocal, editW + btnGap, y, btnWidth, hField, 0});
     positions.push_back({RefreshDirBtn, editW + btnGap * 2 + btnWidth, y, btnWidth, hField, 0});
     y += hField + gap + gap / 2;
 
-    place(DirFilesLabel, hLabel);
+    place(DirFilesLabel, sharedProgress_ ? D(18) : hLabel);
     const int bottomPad = D(12);
     const int remainingHeight = bodyHeight_ - y - bottomPad;
-    const int listHeight = std::max(D(140), remainingHeight);
+    const int listHeight = sharedProgress_ ? std::clamp(remainingHeight, D(54), D(94)) : std::max(D(140), remainingHeight);
     positions.push_back({DirFilesList, 0, y, contentWidth, listHeight, 0});
     y += listHeight + bottomPad;
 
@@ -284,6 +290,7 @@ void TftpPane::Layout() {
 
     dirListFrame_ = {};
     UiLayoutBatch layout(true);
+    layout.Show(Control(TransferProgressLabel), sharedProgress_ ? SW_HIDE : SW_SHOW);
     for (const auto& field : positions) {
         const auto control = Control(field.id);
         if (field.id == DirFilesList) {
@@ -634,8 +641,9 @@ void TftpPane::Paint(HDC target) {
     const auto c = UiTheme(dark_);
     const auto bytes = transfers_.size() == 1 ? transfers_.front().sentBytes : 0;
     const auto total = transfers_.size() == 1 ? transfers_.front().totalBytes : 0;
-    UiDrawProgressBar(dc, 0, progressTop_, std::max(D(16), static_cast<int>(rc.right) - D(16)), dpi_,
-                      bytes, total, !transfers_.empty(), c.border, c.accent);
+    if (!sharedProgress_)
+        UiDrawProgressBar(dc, 0, progressTop_, std::max(D(16), static_cast<int>(rc.right) - D(16)), dpi_,
+                          bytes, total, !transfers_.empty(), c.border, c.accent);
     if (dirListFrame_.right > dirListFrame_.left && dirListFrame_.bottom > dirListFrame_.top) {
         UiBox(dc, dirListFrame_, c.field, c.border, D(8));
     }

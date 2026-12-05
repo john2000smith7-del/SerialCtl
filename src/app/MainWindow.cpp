@@ -105,6 +105,7 @@ constexpr UINT_PTR TerminalPaintTimerId = 4015;
 constexpr UINT_PTR PowerTestIdleTimerId = 4016;
 constexpr UINT_PTR TerminalSearchRefreshTimerId = 4017;
 constexpr UINT_PTR SftpProgressTimerId = 4018;
+constexpr UINT_PTR SharedTransferTimerId = 4019;
 constexpr ULONGLONG PowerTestIdleTimeoutMs = 30ULL * 60ULL * 1000ULL;
 constexpr int IdCommandDragGhost = 9020;
 constexpr std::uint32_t DefaultCommandIntervalMs = 500;
@@ -161,7 +162,8 @@ enum ControlId {
     IdAiExecCombo = 323,
     IdAiExecCopy = 324,
     IdUpdateRestart = 325,
-    IdBoardSmoke = 326
+    IdBoardSmoke = 326,
+    IdSharedTransferProgress = 327
 };
 
 bool IsToolbarButton(int id) {
@@ -2554,6 +2556,10 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         PollLogExport();
         return 0;
     case WM_TIMER:
+        if (wParam == SharedTransferTimerId) {
+            if (IsWindowVisible(sharedTransferProgress_)) InvalidateRect(sharedTransferProgress_, nullptr, FALSE);
+            return 0;
+        }
         if (wParam == SftpProgressTimerId) {
             if (sftpTransferList_ && IsWindowVisible(sftpTransferList_))
                 InvalidateRect(sftpTransferList_, nullptr, FALSE);
@@ -2849,7 +2855,11 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             else if (id == IdDeleteCommand) DeleteSelectedCommand();
             else if (id == IdCommandTab) ShowSftpPanel(false);
             else if (id == IdXferTab) ShowXferPanel();
-            else if (id == IdTftpTab) ShowTftpPanel(true);
+            else if (id == IdSharedTransferProgress) {
+                const auto count = tftpPane_.Transfers().size() + (xfer_.Busy() ? 1u : 0u);
+                transferProgressSelection_ = count ? (transferProgressSelection_ + 1) % count : 0;
+                InvalidateRect(sharedTransferProgress_, nullptr, FALSE);
+            }
             else if (id == IdSftpTab) {
                 ShowSftpPanel(true);
                 RefreshSftp();
@@ -3412,18 +3422,20 @@ void MainWindow::CreateControls() {
 
     commandHeader_ = CreateChild(L"BUTTON", L"命令", BS_OWNERDRAW, IdCommandTab);
     sftpTabButton_ = CreateChild(L"BUTTON", L"SFTP", BS_OWNERDRAW, IdSftpTab);
-    xferTabButton_ = CreateChild(L"BUTTON",L"Xfer",BS_OWNERDRAW,IdXferTab);
+    xferTabButton_ = CreateChild(L"BUTTON",L"传输",BS_OWNERDRAW,IdXferTab);
     {TOOLINFOW tip{sizeof(tip)};tip.uFlags=TTF_IDISHWND|TTF_SUBCLASS;tip.hwnd=window_;
-     tip.uId=reinterpret_cast<UINT_PTR>(xferTabButton_);tip.lpszText=const_cast<wchar_t*>(L"串口传输文件");
+     tip.uId=reinterpret_cast<UINT_PTR>(xferTabButton_);tip.lpszText=const_cast<wchar_t*>(L"TFTP 和串口传输");
      SendMessageW(navigationTooltip_,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&tip));}
+    xferPane_.UseSharedProgress();
     if(!xferPane_.Create(window_,xfer_,[this]{return XferTarget();},smallFont_,darkMode_,Ui::Dpi))
         throw std::runtime_error("Cannot create serial transfer pane");
     xferPane_.stateChanged=[this]{if(!closing_)UpdateCommandActions();};
-    tftpTabButton_ = CreateChild(L"BUTTON", L"TFTP", BS_OWNERDRAW, IdTftpTab);
+    sharedTransferProgress_ = CreateChild(L"BUTTON", L"传输进度", BS_OWNERDRAW | WS_TABSTOP, IdSharedTransferProgress);
     {TOOLINFOW tip{sizeof(tip)};tip.uFlags=TTF_IDISHWND|TTF_SUBCLASS;tip.hwnd=window_;
-     tip.uId=reinterpret_cast<UINT_PTR>(tftpTabButton_);tip.lpszText=const_cast<wchar_t*>(L"TFTP 文件发布服务");
+     tip.uId=reinterpret_cast<UINT_PTR>(sharedTransferProgress_);tip.lpszText=const_cast<wchar_t*>(L"点击切换正在传输的任务");
      SendMessageW(navigationTooltip_,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&tip));}
     tftpServer_ = std::make_shared<TftpServer>();
+    tftpPane_.UseSharedProgress();
     if(!tftpPane_.Create(window_,tftpServer_,smallFont_,darkMode_,Ui::Dpi))
         throw std::runtime_error("Cannot create TFTP pane");
     tftpPane_.stateChanged=[this]{
@@ -3757,20 +3769,32 @@ void MainWindow::LayoutControls(int width, int height) {
         ? (rightLeft + Ui::MinRightWidth - rightRailMargin - Ui::IconButtonSize - rightRailMargin)
         : (toggleLeft - rightRailMargin);
     const int tabAreaWidth = std::max(0, tabRightLimit - rightInnerLeft);
-    const int tabWidth = std::max(Ui::Scale(36), std::min(Ui::SegmentWidth, (tabAreaWidth - tabGap * 3) / 4));
+    const int tabWidth = std::max(Ui::Scale(36), std::min(Ui::SegmentWidth, (tabAreaWidth - tabGap * 2) / 3));
     batch.Move(commandHeader_, rightInnerLeft, headerTop + Ui::Scale(2), tabWidth, Ui::SegmentHeight, TRUE);
     batch.Move(sftpTabButton_, rightInnerLeft + tabWidth + tabGap, headerTop + Ui::Scale(2), tabWidth,
                Ui::SegmentHeight, TRUE);
     batch.Move(xferTabButton_, rightInnerLeft + (tabWidth + tabGap) * 2, headerTop + Ui::Scale(2), tabWidth, Ui::SegmentHeight, TRUE);
-    batch.Move(tftpTabButton_, rightInnerLeft + (tabWidth + tabGap) * 3, headerTop + Ui::Scale(2), tabWidth, Ui::SegmentHeight, TRUE);
     const int footerTop = sideCardBottom - Ui::PanelPadding - Ui::CompactHeight;
     notebook_.SetDeferLayout(rightPanelAnimating_ || leftPanelAnimating_ || rightPanelDragging_ || leftPanelDragging_ || windowResizing_);
     batch.Move(commandList_, rightInnerLeft, rightListTop, rightInnerRight - rightInnerLeft,
                std::max(Ui::Scale(160), sideCardBottom - Ui::PanelPadding - rightListTop), TRUE);
-    batch.Move(xferPane_.Handle(), rightInnerLeft, rightListTop, rightInnerRight - rightInnerLeft,
-               std::max(Ui::Scale(160), sideCardBottom - Ui::PanelPadding - rightListTop), TRUE);
-    batch.Move(tftpPane_.Handle(), rightInnerLeft, rightListTop, rightInnerRight - rightInnerLeft,
-               std::max(Ui::Scale(160), sideCardBottom - Ui::PanelPadding - rightListTop), TRUE);
+    const int transferBottom = sideCardBottom - Ui::PanelPadding;
+    const int progressHeight = Ui::Scale(38);
+    const int transferGap = Ui::Scale(8);
+    const int transferInset = Ui::Scale(8);
+    const int sectionHeader = Ui::Scale(24);
+    const int sectionSpace = std::max(2, transferBottom - rightListTop - progressHeight - 2 * transferGap);
+    const int tftpHeight = std::min(Ui::Scale(304), sectionSpace * 55 / 100);
+    transferTftpFrame_ = {rightInnerLeft, rightListTop, rightInnerRight, rightListTop + tftpHeight};
+    transferSerialFrame_ = {rightInnerLeft, transferTftpFrame_.bottom + transferGap, rightInnerRight,
+                            transferBottom - progressHeight - transferGap};
+    const int paneWidth = std::max(1, rightInnerRight - rightInnerLeft - 2 * transferInset);
+    batch.Move(tftpPane_.Handle(), rightInnerLeft + transferInset, rightListTop + sectionHeader,
+               paneWidth, std::max(1, tftpHeight - sectionHeader - transferInset), TRUE);
+    batch.Move(xferPane_.Handle(), rightInnerLeft + transferInset, transferSerialFrame_.top + sectionHeader,
+               paneWidth, std::max(1, static_cast<int>(transferSerialFrame_.bottom - transferSerialFrame_.top) - sectionHeader - transferInset), TRUE);
+    batch.Move(sharedTransferProgress_, rightInnerLeft, transferBottom - progressHeight,
+               rightInnerRight - rightInnerLeft, progressHeight, TRUE);
     const int sftpContentWidth = std::max(1, rightInnerRight - rightInnerLeft);
     batch.Move(sftpPath_, rightInnerLeft, rightListTop, sftpContentWidth, Ui::CompactHeight, TRUE);
     const int sftpHeaderTop = rightListTop + Ui::CompactHeight + Ui::Space;
@@ -3859,6 +3883,19 @@ void MainWindow::PaintWindow(HDC dc) {
         UiCardBox(dc, rightCard,
                   aiVisible_ ? (darkMode_ ? colors.terminal : colors.window) : powerVisible_ ? colors.terminal : colors.panel,
                   UiPanelBorder(darkMode_), Ui::CardRadius, darkMode_);
+    if (!boardSmokeVisible_ && !LiveMonitorPage() && !SidebarCollapsed() &&
+        (tftpPanelVisible_ || xferPanelVisible_)) {
+        const auto drawSection = [&](RECT frame, const wchar_t* title) {
+            if (IsRectEmpty(&frame) || !visible(frame)) return;
+            UiBox(dc, frame, colors.panel, colors.border, Ui::Scale(8));
+            frame.left += Ui::Scale(8);
+            frame.right -= Ui::Scale(8);
+            frame.bottom = frame.top + Ui::Scale(24);
+            DrawTextSimple(dc, title, frame, colors.text, smallFont_, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+        };
+        drawSection(transferTftpFrame_, L"TFTP");
+        drawSection(transferSerialFrame_, L"串口传输");
+    }
     if (LiveMonitorPage() && !SidebarCollapsed()) {
         if (aiVisible_) {
             const int topCardPadX = Ui::Scale(8);
@@ -4117,6 +4154,41 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
         return;
     }
 
+    if (item.CtlID == IdSharedTransferProgress) {
+        HBRUSH outsideBrush = CreateSolidBrush(colors.panel);
+        FillRect(dc, &rect, outsideBrush);
+        DeleteObject(outsideBrush);
+        const auto serial = xfer_.State();
+        const auto& tftp = tftpPane_.Transfers();
+        const size_t count = tftp.size() + (serial.busy ? 1 : 0);
+        const size_t selected = count ? transferProgressSelection_ % count : 0;
+        std::wstring label = L"传输进度";
+        uint64_t bytes = 0, total = 0;
+        if (selected < tftp.size()) {
+            const auto& task = tftp[selected];
+            label = L"TFTP";
+            if (!task.tftpName.empty()) {
+                label += L" · " + MultiByteToWide(reinterpret_cast<const uint8_t*>(task.tftpName.data()),
+                                                   task.tftpName.size(), CP_UTF8);
+            }
+            bytes = task.sentBytes;
+            total = task.totalBytes;
+        } else if (serial.busy || serial.success) {
+            label = L"串口传输";
+            bytes = serial.bytes;
+            total = serial.total;
+            if (!serial.busy && serial.success) total = bytes = std::max<uint64_t>(1, bytes);
+        }
+        if (count > 1) label = std::to_wstring(selected + 1) + L" / " + std::to_wstring(count) + L" · " + label;
+        if (total > 0) label = std::to_wstring(static_cast<unsigned>(100.0 * std::min(bytes, total) / total)) + L"% · " + label;
+        else if (count) label += L" · " + std::to_wstring(bytes) + L" 字节";
+        RECT caption{rect.left + Ui::Scale(8), rect.top, rect.right - Ui::Scale(8), rect.bottom - Ui::Scale(12)};
+        DrawTextSimple(dc, label, caption, colors.text, smallFont_, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+        UiDrawProgressBar(dc, caption.left, rect.bottom - Ui::Scale(9), caption.right, Ui::Dpi,
+                          bytes, total, count != 0, colors.border, colors.accent);
+        UiButtonKeyboardFocus(dc, rect, item.itemState, Ui::Dpi, UiFocusInk(darkMode_));
+        return;
+    }
     if (item.CtlType == ODT_STATIC && item.CtlID == IdSftpPath) {
         HBRUSH outsideBrush = CreateSolidBrush(colors.panel);
         FillRect(dc, &rect, outsideBrush);
@@ -4220,7 +4292,7 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
         }
         if (id == IdAiExecCopy)
             outside = colors.panel;
-        if (id == IdCommandTab || id == IdSftpTab || id == IdXferTab || id == IdTftpTab) outside = colors.panel;
+        if (id == IdCommandTab || id == IdSftpTab || id == IdXferTab) outside = colors.panel;
         if (IsToolbarButton(id) && id != IdSettings) outside = colors.panel;
         HBRUSH outsideBrush = CreateSolidBrush(outside);
         FillRect(dc, &rect, outsideBrush);
@@ -4316,9 +4388,8 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
                            uiFont_, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
             return;
         }
-        if (id == IdCommandTab || id == IdSftpTab || id == IdXferTab || id == IdTftpTab) {
-            const bool active = (id == IdTftpTab) ? tftpPanelVisible_
-                              : (id == IdXferTab) ? xferPanelVisible_
+        if (id == IdCommandTab || id == IdSftpTab || id == IdXferTab) {
+            const bool active = (id == IdXferTab) ? (xferPanelVisible_ || tftpPanelVisible_)
                               : (id == IdSftpTab) ? sftpPanelVisible_
                               : (!xferPanelVisible_ && !sftpPanelVisible_ && !tftpPanelVisible_);
             const auto visual = UiButtonVisual(UiTheme(darkMode_), enabled, pressed, hovered);
@@ -9062,7 +9133,7 @@ void MainWindow::SetConnectedUi(bool connected) {
     ShowWindow(reconnectButton_, !leftPanelCollapsed_ && !leftPanelAnimating_ && (activeSession_ || aiVisible_ || powerVisible_) ? SW_SHOW : SW_HIDE);
 
     EnableWindow(sftpTabButton_, connected && selectedMode_ == 0 && SftpClient::IsAvailable());
-    EnableWindow(xferTabButton_,connected&&activeSession_&&(selectedMode_==1||selectedMode_==3)&&connection_->SupportsTransfer());
+    EnableWindow(xferTabButton_, TRUE);
 
 
     SetSftpBusy(sftp_.Busy());
@@ -9729,12 +9800,7 @@ XferPane::Target MainWindow::XferTarget() {
     return target;
 }
 void MainWindow::ShowXferPanel() {
-    if(!activeSession_||!connection_||!connection_->IsConnected()||
-       (selectedMode_!=1&&selectedMode_!=3)||!connection_->SupportsTransfer())return;
-    xferPanelVisible_=true;sftpPanelVisible_=false;tftpPanelVisible_=false;
-    RECT r{};GetClientRect(sftpList_,&r);UiLayoutBatch batch;QueueSidebarVisibility(batch,r.right);batch.Commit();
-    xferPane_.Refresh();
-    for(HWND h:{commandHeader_,sftpTabButton_,xferTabButton_,tftpTabButton_})InvalidateRect(h,nullptr,FALSE);
+    ShowTftpPanel(true);
 }
 
 void MainWindow::ShowSftpPanel(bool show,bool preserveXfer) {
@@ -9749,14 +9815,13 @@ void MainWindow::ShowSftpPanel(bool show,bool preserveXfer) {
     InvalidateRect(commandHeader_, nullptr, FALSE);
     InvalidateRect(sftpTabButton_, nullptr, FALSE);
     InvalidateRect(xferTabButton_,nullptr,FALSE);
-    InvalidateRect(tftpTabButton_,nullptr,FALSE);
     InvalidateRect(window_, nullptr, FALSE);
 }
 
 void MainWindow::ShowTftpPanel(bool show) {
     tftpPanelVisible_ = show;
+    xferPanelVisible_ = show;
     if (show) {
-        xferPanelVisible_ = false;
         sftpPanelVisible_ = false;
     }
     RECT r{};
@@ -9765,8 +9830,10 @@ void MainWindow::ShowTftpPanel(bool show) {
     QueueSidebarVisibility(batch, r.right);
     batch.Commit();
     tftpPane_.Refresh();
-    for (HWND h : {commandHeader_, sftpTabButton_, xferTabButton_, tftpTabButton_})
+    xferPane_.Refresh();
+    for (HWND h : {commandHeader_, sftpTabButton_, xferTabButton_, sharedTransferProgress_})
         InvalidateRect(h, nullptr, FALSE);
+    InvalidateRect(window_, nullptr, FALSE);
 }
 
 void MainWindow::QueueSidebarVisibility(UiLayoutBatch& batch, int contentWidth) {
@@ -9785,9 +9852,12 @@ void MainWindow::QueueSidebarVisibility(UiLayoutBatch& batch, int contentWidth) 
     batch.Show(commandHeader_, expanded ? SW_SHOW : SW_HIDE);
     batch.Show(sftpTabButton_, expanded ? SW_SHOW : SW_HIDE);
     batch.Show(xferTabButton_,expanded?SW_SHOW:SW_HIDE);
-    batch.Show(tftpTabButton_, expanded ? SW_SHOW : SW_HIDE);
-    batch.Show(xferPane_.Handle(),expanded&&xferPanelVisible_?SW_SHOW:SW_HIDE);
-    batch.Show(tftpPane_.Handle(), expanded && tftpPanelVisible_ ? SW_SHOW : SW_HIDE);
+    const bool showTransfers = expanded && (xferPanelVisible_ || tftpPanelVisible_);
+    batch.Show(xferPane_.Handle(), showTransfers ? SW_SHOW : SW_HIDE);
+    batch.Show(tftpPane_.Handle(), showTransfers ? SW_SHOW : SW_HIDE);
+    batch.Show(sharedTransferProgress_, showTransfers ? SW_SHOW : SW_HIDE);
+    if (showTransfers) SetTimer(window_, SharedTransferTimerId, 160, nullptr);
+    else KillTimer(window_, SharedTransferTimerId);
     for (HWND control : {commandList_})
         batch.Show(control, expanded && !show && !xferPanelVisible_ && !tftpPanelVisible_ ? SW_SHOW : SW_HIDE);
     for (HWND control : {sftpPath_, sftpNameHeader_, sftpSizeHeader_, sftpList_,
@@ -12949,7 +13019,7 @@ Json MainWindow::McpExecute(const std::string& method, const Json& params) {
                                panel == "execution" ? AiSidebarTab::Compile : AiSidebarTab::Changes, true);
             return {{"ok", true}, {"panel", panel}, {"sessionId", aiPreviewSessionId_}};
         }
-        if (panel != "commands" && panel != "sftp" && panel != "xfer" && panel != "tftp")
+        if (panel != "commands" && panel != "sftp" && panel != "xfer" && panel != "tftp" && panel != "transfer")
             return error("Unknown panel");
         if (panel == "sftp" && (!connection_ || !connection_->IsConnected() ||
                                 selectedMode_ != 0 || !SftpClient::IsAvailable()))
@@ -12964,7 +13034,7 @@ Json MainWindow::McpExecute(const std::string& method, const Json& params) {
             SyncTerminalVisibility();
         }
         SetRightPanelCollapsed(false);
-        if (panel == "tftp") ShowTftpPanel(true);
+        if (panel == "tftp" || panel == "transfer") ShowTftpPanel(true);
         else if (panel == "sftp") { ShowSftpPanel(true); RefreshSftp(); }
         else if (panel == "xfer") ShowXferPanel();
         else ShowSftpPanel(false);

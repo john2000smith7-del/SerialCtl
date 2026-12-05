@@ -193,7 +193,7 @@ void XferPane::Layout() {
     const int yLength = yLengthLabel + lengthLabelHeight + labelGap;
     const bool showLength = lastRender_.receive && lastRender_.protocol < 2;
     progressTop_ = (showLength ? yLength : yFile) + fieldHeight + rowGap;
-    const int countTop = progressTop_ + D(6) + D(10);
+    const int countTop = progressTop_ + (sharedProgress_ ? 0 : D(16));
     const int statusTop = countTop + countHeight;
     contentHeight_ = statusTop + statusHeight + D(16);
 
@@ -491,7 +491,8 @@ void XferPane::Paint(HDC target) {
     const auto c = UiTheme(dark_);
     const int right = std::max(D(16), static_cast<int>(r.right) - D(16));
     const int top = progressTop_ - offset_;
-    UiDrawProgressBar(dc, 0, top, right, dpi_, displayBytes_, displayTotal_, targetActive_, c.raised, c.accent);
+    if (!sharedProgress_)
+        UiDrawProgressBar(dc, 0, top, right, dpi_, displayBytes_, displayTotal_, targetActive_, c.raised, c.accent);
     if (contentHeight_ > bodyHeight_) {
         const int thumb = std::max(D(28), bodyHeight_ * bodyHeight_ / std::max(1, contentHeight_));
         const int y = offset_ * (bodyHeight_ - thumb) / std::max(1, contentHeight_ - bodyHeight_);

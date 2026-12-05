@@ -15,6 +15,7 @@ class XferPane {
     HWND Handle()const{return window_;}
     void Theme(bool,int,HFONT);
     void Refresh();
+    void UseSharedProgress() { sharedProgress_ = true; }
     std::function<void()> stateChanged;
   private:
     static LRESULT CALLBACK Proc(HWND,UINT,WPARAM,LPARAM);
@@ -37,6 +38,7 @@ class XferPane {
     int dpi_=96,offset_=0,contentHeight_=0,bodyHeight_=0,progressTop_=0;
     std::uint64_t displayBytes_=0,displayTotal_=0;
     bool targetActive_=false;
+    bool sharedProgress_ = false;
     UiFieldStyle style_{};
     xfer::TransferController* controller_=nullptr;
     std::function<Target()> target_;
