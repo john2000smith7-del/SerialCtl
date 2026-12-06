@@ -2906,8 +2906,14 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             else if (id == IdCommandTab) ShowSftpPanel(false);
             else if (id == IdXferTab) ShowXferPanel();
             else if (id == IdSharedTransferProgress) {
-                const auto count = tftpPane_.Transfers().size() + (xfer_.Busy() ? 1u : 0u);
-                transferProgressSelection_ = count ? (transferProgressSelection_ + 1) % count : 0;
+                if (sftpPanelVisible_) {
+                    sftpTransferExpanded_ = !sftpTransferExpanded_;
+                    RECT client{}; GetClientRect(window_, &client);
+                    LayoutControls(client.right, client.bottom);
+                } else {
+                    const auto count = tftpPane_.Transfers().size() + (xfer_.Busy() ? 1u : 0u);
+                    transferProgressSelection_ = count ? (transferProgressSelection_ + 1) % count : 0;
+                }
                 InvalidateRect(sharedTransferProgress_, nullptr, FALSE);
             }
             else if (id == IdSftpTab) {
@@ -3125,6 +3131,9 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 if (status->text.find(L"HISTORY_GAP") != std::wstring::npos) aiSession->aiTruncated = true;
             }
             if (session) {
+                if (session->mode == 0 && status->text == L"SSH 已登录")
+                    OperationAuditLogger::Instance().Record("MANUAL", "session.connect", "session-" + std::to_string(session->id),
+                                                            WideToMultiByte(session->name, CP_UTF8));
                 if (!session->connection || !session->connection->IsConnected())
                     AiDeviceRequest("release", {{"sessionId", "session-" + std::to_string(session->id)}});
                 session->lastStatus = displayText;
@@ -3350,7 +3359,7 @@ void MainWindow::CreateControls() {
     addTip(connectionHeader_);
     SendMessageW(connectionHeader_, WM_SETFONT, reinterpret_cast<WPARAM>(titleFont_), TRUE);
     disconnectAllButton_ = CreateChild(L"BUTTON", L"全部断开", BS_OWNERDRAW, IdDisconnectAll);
-    reconnectAllButton_ = CreateChild(L"BUTTON", L"全部重连", BS_OWNERDRAW, IdReconnectAll);
+    reconnectAllButton_ = CreateChild(L"BUTTON", L"重连", BS_OWNERDRAW, IdReconnectAll);
     connectionList_ = CreateChild(L"LISTBOX", L"", LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT | LBS_NOTIFY, IdConnectionList);
 
     SetWindowSubclass(connectionList_, OverlayListSubclassProc, 2, reinterpret_cast<DWORD_PTR>(this));
@@ -3659,7 +3668,7 @@ void MainWindow::LayoutControls(int width, int height) {
     batch.Move(disconnectButton_, leftInnerRight - Ui::CompactHeight * 2 - Ui::Space, headerTop, Ui::CompactHeight, Ui::CompactHeight, TRUE);
     batch.Move(reconnectButton_, leftInnerRight - Ui::CompactHeight, headerTop, Ui::CompactHeight, Ui::CompactHeight, TRUE);
     const int connectionHeight = std::max(Ui::Scale(20), sideCardBottom - Ui::PanelPadding -
-        2 * Ui::CompactHeight - 2 * Ui::Space - leftListTop - (statusHeight_ ? statusHeight_ + Ui::Space + Ui::Scale(Ui::StatusHeaderHeight96) : 0));
+        Ui::CompactHeight - Ui::Space - leftListTop - (statusHeight_ ? statusHeight_ + Ui::Space + Ui::Scale(Ui::StatusHeaderHeight96) : 0));
     const int desiredPetHeight = aiPet_.DesiredHeight();
     const int petHeight = !leftPanelCollapsed_ && !leftPanelAnimating_ && !aiPet_.Desktop() && aiVisible_ && desiredPetHeight &&
         connectionHeight >= Ui::Scale(120) + desiredPetHeight + Ui::Space ? desiredPetHeight : 0;
@@ -3671,10 +3680,12 @@ void MainWindow::LayoutControls(int width, int height) {
         batch.Show(aiPet_.Handle(), petHeight ? SW_SHOW : SW_HIDE);
     }
 
-    batch.Move(disconnectAllButton_, leftInnerLeft, sideCardBottom - Ui::PanelPadding - Ui::CompactHeight,
-               leftInnerRight - leftInnerLeft, Ui::CompactHeight, FALSE);
-    batch.Move(reconnectAllButton_, leftInnerLeft, sideCardBottom - Ui::PanelPadding - 2 * Ui::CompactHeight - Ui::Space,
-               leftInnerRight - leftInnerLeft, Ui::CompactHeight, FALSE);
+    const int bottomButtonWidth = std::max(1, (leftInnerRight - leftInnerLeft - Ui::Space) / 2);
+    batch.Move(reconnectAllButton_, leftInnerLeft, sideCardBottom - Ui::PanelPadding - Ui::CompactHeight,
+               bottomButtonWidth, Ui::CompactHeight, FALSE);
+    batch.Move(disconnectAllButton_, leftInnerLeft + bottomButtonWidth + Ui::Space,
+               sideCardBottom - Ui::PanelPadding - Ui::CompactHeight,
+               leftInnerRight - leftInnerLeft - bottomButtonWidth - Ui::Space, Ui::CompactHeight, FALSE);
     const bool monitor = LiveMonitorPage() && !SidebarCollapsed();
     const int monitorStart = layout.rightLeft + Ui::PanelPadding;
     const int monitorInnerWidth = width - Ui::Gap - layout.rightLeft - Ui::PanelPadding * 2;
@@ -3874,8 +3885,6 @@ void MainWindow::LayoutControls(int width, int height) {
                paneWidth, std::max(1, tftpHeight - sectionHeader - transferInset), TRUE);
     batch.Move(xferPane_.Handle(), rightInnerLeft + transferInset, transferSerialFrame_.top + sectionHeader,
                paneWidth, std::max(1, static_cast<int>(transferSerialFrame_.bottom - transferSerialFrame_.top) - sectionHeader - transferInset), TRUE);
-    batch.Move(sharedTransferProgress_, rightInnerLeft, transferBottom - progressHeight,
-               rightInnerRight - rightInnerLeft, progressHeight, TRUE);
     const int sftpContentWidth = std::max(1, rightInnerRight - rightInnerLeft);
     batch.Move(sftpPath_, rightInnerLeft, rightListTop, sftpContentWidth, Ui::CompactHeight, TRUE);
     const int sftpHeaderTop = rightListTop + Ui::CompactHeight + Ui::Space;
@@ -3887,9 +3896,12 @@ void MainWindow::LayoutControls(int width, int height) {
                Ui::CompactHeight, TRUE);
     const int sftpListTop = sftpHeaderTop + Ui::CompactHeight + Ui::Scale(2);
     const int transferListHeight = sftpTransferExpanded_ ? Ui::SftpTransferDrawerHeight : 0;
-    const int transferHeaderTop = footerTop - Ui::Gap - Ui::CompactHeight -
-        (sftpTransferExpanded_ ? Ui::Gap + transferListHeight : 0);
-    const int sftpListBottom = transferHeaderTop - Ui::Gap;
+    const int transferHeaderTop = footerTop - Ui::Gap - progressHeight;
+    const int transferListTop = transferHeaderTop - (sftpTransferExpanded_ ? Ui::Gap + transferListHeight : 0);
+    const int sftpListBottom = transferListTop - Ui::Gap;
+    batch.Move(sharedTransferProgress_, rightInnerLeft,
+               sftpPanelVisible_ ? transferHeaderTop : transferBottom - progressHeight,
+               rightInnerRight - rightInnerLeft, progressHeight, TRUE);
     const int sftpInset = Ui::Scale(2);
     batch.Move(sftpList_, rightInnerLeft + sftpInset, sftpListTop + sftpInset,
                std::max(1, sftpContentWidth - sftpInset * 2),
@@ -3899,7 +3911,7 @@ void MainWindow::LayoutControls(int width, int height) {
                std::max(80, sftpContentWidth - clearWidth - Ui::Space), Ui::CompactHeight, TRUE);
     batch.Move(sftpClearTransfersButton_, rightInnerRight - clearWidth, transferHeaderTop, clearWidth,
                Ui::CompactHeight, TRUE);
-    batch.Move(sftpTransferList_, rightInnerLeft, transferHeaderTop + Ui::CompactHeight + Ui::Gap, sftpContentWidth,
+    batch.Move(sftpTransferList_, rightInnerLeft, transferListTop, sftpContentWidth,
                transferListHeight, TRUE);
     const int sftpAvailable = rightInnerRight - rightInnerLeft - Ui::Gap * 3;
     int sftpIndex = 0;
@@ -4242,6 +4254,33 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
         DeleteObject(outsideBrush);
         const auto serial = xfer_.State();
         const auto& tftp = tftpPane_.Transfers();
+        if (sftpPanelVisible_) {
+            const auto& transfers = sftp_.Transfers();
+            auto selected = std::find_if(transfers.begin(), transfers.end(), [](const auto& task) {
+                return task.state == SftpTransferState::Running;
+            });
+            if (selected == transfers.end() && !transfers.empty()) selected = transfers.end() - 1;
+            std::wstring label = L"传输进度";
+            int percent = -1;
+            bool running = false;
+            COLORREF ink = colors.text;
+            if (selected != transfers.end()) {
+                label = (selected->direction == SftpTransferDirection::Upload ? L"上传 · " : L"下载 · ") + selected->name;
+                running = selected->state == SftpTransferState::Running;
+                percent = selected->state == SftpTransferState::Completed ? 100 : selected->percent;
+                if (selected->state == SftpTransferState::Failed) { label = L"失败 · " + label; ink = colors.danger; }
+                else if (selected->state == SftpTransferState::Canceled) label = L"已取消 · " + label;
+                else if (selected->state == SftpTransferState::Queued) label = L"等待中 · " + label;
+                else if (percent >= 0) label = std::to_wstring(percent) + L"% · " + label;
+            }
+            RECT caption{rect.left + Ui::Scale(8), rect.top, rect.right - Ui::Scale(8), rect.bottom - Ui::Scale(12)};
+            DrawTextSimple(dc, label, caption, ink, smallFont_, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+            UiDrawProgressBar(dc, caption.left, rect.bottom - Ui::Scale(9), caption.right, Ui::Dpi,
+                              static_cast<uint64_t>(std::clamp(percent, 0, 100)), percent >= 0 ? 100 : 0,
+                              running, colors.border, ink == colors.danger ? colors.danger : colors.accent);
+            UiButtonKeyboardFocus(dc, rect, item.itemState, Ui::Dpi, UiFocusInk(darkMode_));
+            return;
+        }
         const size_t count = tftp.size() + (serial.busy ? 1 : 0);
         const size_t selected = count ? transferProgressSelection_ % count : 0;
         std::wstring label = L"传输进度";
@@ -4676,7 +4715,8 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
                                  : L"暂无连接",
                        title, active ? RGB(255, 255, 255) : colors.text, smallFont_,
                        DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
-        std::wstring state = connected ? L"已连接" : L"已断开";
+        std::wstring state = connected && session && session->mode == 0 && !session->connection->IsAuthenticated()
+            ? L"登录中" : connected ? L"已连接" : L"已断开";
         bool aiRunning = false;
         bool aiUnreadNotice = false;
         bool aiErrorNotice = false;
@@ -4723,7 +4763,8 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
         const bool powerWarning = power && !connected && (powerPane_.ViewState().value("unconfirmedPowerOff", false) || !powerAlert_.empty());
         const bool unreadError = (session && session->unreadStatus && session->lastStatusIsError) || powerWarning || aiErrorNotice;
         const bool linkConnected = power ? powerPane_.ViewState().value("connected", false) : connected;
-        const COLORREF dotColor = linkConnected ? (active || darkMode_ ? RGB(102, 231, 160) : RGB(25, 124, 72))
+        const bool loginPending = session && session->mode == 0 && connected && !session->connection->IsAuthenticated();
+        const COLORREF dotColor = loginPending ? (active || darkMode_ ? RGB(255, 214, 110) : RGB(168, 105, 0)) : linkConnected ? (active || darkMode_ ? RGB(102, 231, 160) : RGB(25, 124, 72))
                                                 : (active || darkMode_ ? RGB(255, 145, 145) : RGB(206, 44, 57));
         const COLORREF subColor = active ? RGB(255, 255, 255)
                                 : unreadError ? colors.danger
@@ -5838,7 +5879,7 @@ void MainWindow::CompleteConnection(bool success, const std::wstring& error) {
     }
     const std::uint64_t id = pendingSession_->id;
     std::wstring credentialWarning;
-    if (pendingSession_->mode == 0 && pendingSession_->saveSshHistory && pendingSession_->connection->IsConnected()) {
+    if (pendingSession_->mode == 0 && pendingSession_->saveSshHistory && pendingSession_->connection->IsAuthenticated()) {
         const auto& c = *pendingSession_;
         DWORD credentialError = ERROR_SUCCESS;
         const auto target = SshCredentialTarget(c.host, c.port, c.username);
@@ -5866,7 +5907,7 @@ void MainWindow::CompleteConnection(bool success, const std::wstring& error) {
     const bool interruptedMacro = macro_.RunningIndex() >= 0;
     SwitchSession(connectedIndex);
     RefreshConnectionActions();
-    OperationAuditLogger::Instance().Record("MANUAL", "session.connect",
+    OperationAuditLogger::Instance().Record("MANUAL", activeSession_->connection->IsAuthenticated() ? "session.connect" : "session.login_pending",
         "session-" + std::to_string(id),
         WideToMultiByte(activeSession_->name, CP_UTF8));
     const std::wstring macroStatus = interruptedMacro ? statusText_ : L"";
@@ -5890,7 +5931,9 @@ void MainWindow::CompleteConnection(bool success, const std::wstring& error) {
                          ? L"已连接：" + activeSession_->name + L" · WebSocket " + std::to_wstring(activeSession_->port)
                          : L"本地串口已连接；7000–7015 均不可用，网络服务未启用",
                      activeSession_->port == 0);
-    } else AppendStatus(L"已连接：" + activeSession_->name, false);
+    } else if (activeSession_->mode == 0 && !activeSession_->connection->IsAuthenticated())
+        AppendStatus(L"SSH 登录中，请在终端按提示输入。", false);
+    else AppendStatus(L"已连接：" + activeSession_->name, false);
     if (!credentialWarning.empty()) AppendStatus(credentialWarning, true);
     if (aiRemoteConnect_) {
         aiRemoteConnect_ = false;
@@ -6083,7 +6126,7 @@ void MainWindow::RefreshConnectionActions() {
     bool live=AnyAiConnected()||powerPane_.HasConnection()||pendingSession_!=nullptr;
     bool busy=disconnectAllPending_||connectionCleanup_.Busy()||cancelledConnectionPending_;
     for(const auto& session:sessions_) {live|=!session->disconnected; busy|=session->disconnecting;}
-    SetWindowTextW(disconnectAllButton_,busy?L"正在断开…":live?L"全部断开":L"全部关闭");
+    SetWindowTextW(disconnectAllButton_,busy?L"断开中…":live?L"断开":L"关闭");
     EnableWindow(disconnectAllButton_,!busy&&(live||!sessions_.empty()||!aiCards_.empty()||powerPageOpened_));
     const bool disconnected = std::any_of(sessions_.begin(), sessions_.end(), [](const auto& s) { return s && s->disconnected && !s->disconnecting; }) ||
         std::any_of(aiCards_.begin(), aiCards_.end(), [](const auto& c) { return c && c->pane && !c->pane->Connected() && !c->pane->Busy(); }) ||
@@ -7259,7 +7302,8 @@ void MainWindow::SwitchSession(size_t index, SessionFocus focus) {
     SendMessageW(connectionList_, LB_SETCURSEL, index, 0);
     SendMessageW(connectionList_, LB_SETTOPINDEX, listTop, 0);
     SetConnectedUi(connection_ && connection_->IsConnected());
-    if (focus != SessionFocus::AiPreview && focus != SessionFocus::PowerPreview && selectedMode_ == 0 && SftpClient::IsAvailable()) {
+    if (focus != SessionFocus::AiPreview && focus != SessionFocus::PowerPreview && selectedMode_ == 0 &&
+        connection_ && connection_->IsAuthenticated() && !activeSession_->username.empty() && SftpClient::IsAvailable()) {
         ShowSftpPanel(true);
         RefreshSftpList();
         if (!sameVisibleSession && connection_ && connection_->IsConnected() && !sftp_.Busy() &&
@@ -7292,6 +7336,8 @@ bool MainWindow::SendBytesToActive(const Bytes& data, bool localEcho, const std:
     }
     if (data.empty())
         return false;
+    const bool sshAuthenticationInput = activeSession_->mode == 0 && !connection_->IsAuthenticated();
+    const bool sshUsernameInput = sshAuthenticationInput && connection_->IsUsernamePrompt();
     ScrollTerminalToBottom();
     std::wstring error;
     if (activeSession_->mode == 1 || activeSession_->mode == 4) {
@@ -7311,6 +7357,11 @@ bool MainWindow::SendBytesToActive(const Bytes& data, bool localEcho, const std:
                                                  "bytes=" + std::to_string(data.size()), "queued");
     if (activeSession_->mode == 4)
         localEcho = false;
+    if (sshAuthenticationInput) {
+        const auto newline = echoedText.find_first_of(L"\r\n");
+        // A pasted username and password must never echo as a single batch.
+        localEcho = sshUsernameInput && (newline == std::wstring::npos || newline + 1 == echoedText.size());
+    }
     if (localEcho && !echoedText.empty()) {
         if (!activeSession_->terminalParser)
             activeSession_->terminalParser = CreateTerminalParser(*activeSession_);
@@ -7426,7 +7477,7 @@ void MainWindow::SendTerminalCharacter(wchar_t character) {
     std::wstring echoed = text;
     if (character == L'\r' || character == L'\n' || character == 3 || character == 27) {
         activeSession_->localEchoWidths.clear();
-    } else if (localEchoEnabled_ && character == L'\b') {
+    } else if ((localEchoEnabled_ || (selectedMode_ == 0 && connection_->IsUsernamePrompt())) && character == L'\b') {
         bool wide = false;
         bool hasCol = true;
         if (!activeSession_->localEchoWidths.empty()) {
@@ -7513,7 +7564,7 @@ void MainWindow::SendTerminalKey(WPARAM key, bool shift, bool control, bool alt)
 }
 
 void MainWindow::RunNotebook(std::vector<std::wstring> commands, bool repeat) {
-    if (commands.empty() || macro_.Running() || !connection_ || !connection_->IsConnected() || !activeSession_) return;
+    if (commands.empty() || macro_.Running() || !connection_ || !connection_->IsAuthenticated() || !activeSession_) return;
     if (commands.size() > 1000) { AppendStatus(L"一次最多发送 1000 行命令，请缩小选区",true); return; }
     std::wstring fingerprint;
     for(const auto& command:commands) { fingerprint+=command;fingerprint+=L'\n'; }
@@ -7532,7 +7583,7 @@ void MainWindow::RunNotebook(std::vector<std::wstring> commands, bool repeat) {
 
 void MainWindow::SendCommand(size_t index) {
     if (index >= macro_.Items().size() || macro_.Items()[index].commands.empty() || macro_.Running()) return;
-    if (!connection_ || !connection_->IsConnected() || !activeSession_) {
+    if (!connection_ || !connection_->IsAuthenticated() || !activeSession_) {
         AppendStatus(L"请先建立连接，再执行常用命令。", true);
         return;
     }
@@ -8354,16 +8405,15 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
             });
             ip = found == addresses.end() ? "127.0.0.1" : *found;
         }
-        const auto host = MultiByteToWide(reinterpret_cast<const uint8_t*>(ip.data()), ip.size(), CP_UTF8);
+        auto host = MultiByteToWide(reinterpret_cast<const uint8_t*>(ip.data()), ip.size(), CP_UTF8);
+        if (host.find(L':') != std::wstring::npos && host.front() != L'[') host = L"[" + host + L"]";
         const auto url = L"http://" + host + L":" + std::to_wstring(self->mcpPort_) + L"/mcp";
         SetDlgItemTextW(dialog, IdSettingsMcpUrl, url.c_str());
-        const auto status = running ? std::wstring(L"运行中") : self->mcpStartError_.empty() ?
-            std::wstring(L"已停止") : L"启动失败：" + self->mcpStartError_;
+        const auto status = self->mcpStartError_.empty() ? std::wstring() : L"启动失败：" + self->mcpStartError_;
         SetDlgItemTextW(dialog, IdSettingsMcpStatus, status.c_str());
         HWND action = GetDlgItem(dialog, IdSettingsMcpStart);
         SetWindowTextW(action, running ? L"停止服务" : L"启动服务");
         EnableWindow(GetDlgItem(dialog, IdSettingsMcpUrl), running);
-        EnableWindow(GetDlgItem(dialog, IdSettingsMcpRiskNote), running && !self->mcpAuthToken_.empty());
         EnableWindow(action, running || IsDlgButtonChecked(dialog, IdSettingsMcpEnabled) == BST_CHECKED);
         InvalidateRect(action, nullptr, FALSE);
     };
@@ -8518,9 +8568,8 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         add(L"BUTTON", L"启用 MCP 网络访问", IdSettingsMcpEnabled, 16, 12, 404, 28, check);
         CheckDlgButton(dialog, IdSettingsMcpEnabled, self->mcpEnabled_ ? BST_CHECKED : BST_UNCHECKED);
         add(L"BUTTON", L"", IdSettingsMcpUrl, 16, 52, 300, 32, button);
-        add(L"BUTTON", L"复制授权", IdSettingsMcpRiskNote, 324, 52, 96, 32, button);
+        add(L"BUTTON", L"启动服务", IdSettingsMcpStart, 324, 52, 96, 32, button);
         add(L"STATIC", L"", IdSettingsMcpStatus, 16, 96, 404, 48);
-        add(L"BUTTON", L"启动服务", IdSettingsMcpStart, 16, 152, 120, 32, button);
         page = -1;
         add(L"BUTTON", L"取消", IDCANCEL, 644, 412, 96, 36, button);
         add(L"BUTTON", L"保存", IDOK, 748, 412, 96, 36, button);
@@ -8661,34 +8710,14 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
             return TRUE;
         }
         if (id == IdSettingsMcpUrl) {
-            std::vector<std::string> addresses;
-            if (self->mcpBindIp_ == "0.0.0.0") {
-                for (const auto& ip : TftpServer::EnumerateLocalIps())
-                    if (!ip.empty() && ip != "0.0.0.0" && ip.rfind("127.", 0) != 0) addresses.push_back(ip);
-            } else addresses.push_back(self->mcpBindIp_);
-            if (addresses.empty()) addresses.push_back("127.0.0.1");
-            size_t chosen = 0;
-            if (addresses.size() > 1) {
-                HMENU menu = CreatePopupMenu();
-                for (size_t i = 0; i < addresses.size(); ++i) {
-                    const auto label = MultiByteToWide(reinterpret_cast<const uint8_t*>(addresses[i].data()), addresses[i].size(), CP_UTF8);
-                    AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(i + 1), label.c_str());
-                }
-                RECT bounds{}; GetWindowRect(GetDlgItem(dialog, id), &bounds);
-                const auto result = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, bounds.left, bounds.bottom, 0, dialog, nullptr);
-                DestroyMenu(menu);
-                if (!result) return TRUE;
-                chosen = result - 1;
-            }
-            const auto& ip = addresses[chosen];
-            const auto host = MultiByteToWide(reinterpret_cast<const uint8_t*>(ip.data()), ip.size(), CP_UTF8);
-            const auto url = L"http://" + host + L":" + std::to_wstring(self->mcpPort_) + L"/mcp";
-            if (SetClipboardText(dialog, url)) self->AppendStatus(L"MCP 地址已复制", false);
-            return TRUE;
-        }
-        if (id == IdSettingsMcpRiskNote) {
-            const auto token = MultiByteToWide(reinterpret_cast<const uint8_t*>(self->mcpAuthToken_.data()), self->mcpAuthToken_.size(), CP_UTF8);
-            if (SetClipboardText(dialog, L"Authorization: Bearer " + token)) self->AppendStatus(L"MCP 授权信息已复制", false);
+            const auto url = WideToMultiByte(ControlText(GetDlgItem(dialog, IdSettingsMcpUrl)), CP_UTF8);
+            Json server = {{"url", url}};
+            if (!self->mcpAuthToken_.empty() && self->mcpBindIp_ != "127.0.0.1" &&
+                self->mcpBindIp_ != "localhost" && self->mcpBindIp_ != "::1")
+                server["headers"] = {{"Authorization", "Bearer " + self->mcpAuthToken_}};
+            const auto config = Json{{"mcpServers", {{"SerialCtl", server}}}}.dump(2);
+            const auto text = MultiByteToWide(reinterpret_cast<const uint8_t*>(config.data()), config.size(), CP_UTF8);
+            if (SetClipboardText(dialog, text)) self->AppendStatus(L"MCP 连接配置已复制", false);
             return TRUE;
         }
         if (id == IdSettingsMcpStart) {
@@ -9411,7 +9440,8 @@ void MainWindow::SetConnectedUi(bool connected) {
     RefreshConnectionActions();
     ShowWindow(reconnectButton_, !leftPanelCollapsed_ && !leftPanelAnimating_ && (activeSession_ || aiVisible_ || powerVisible_) ? SW_SHOW : SW_HIDE);
 
-    EnableWindow(sftpTabButton_, connected && selectedMode_ == 0 && SftpClient::IsAvailable());
+    EnableWindow(sftpTabButton_, connected && selectedMode_ == 0 && connection_ && connection_->IsAuthenticated() &&
+                 activeSession_ && !activeSession_->username.empty() && SftpClient::IsAvailable());
     EnableWindow(xferTabButton_, TRUE);
 
 
@@ -10146,15 +10176,17 @@ void MainWindow::QueueSidebarVisibility(UiLayoutBatch& batch, int contentWidth) 
     const bool showTransfers = expanded && (xferPanelVisible_ || tftpPanelVisible_);
     batch.Show(xferPane_.Handle(), showTransfers ? SW_SHOW : SW_HIDE);
     batch.Show(tftpPane_.Handle(), showTransfers ? SW_SHOW : SW_HIDE);
-    batch.Show(sharedTransferProgress_, showTransfers ? SW_SHOW : SW_HIDE);
-    if (showTransfers) SetTimer(window_, SharedTransferTimerId, 160, nullptr);
+    batch.Show(sharedTransferProgress_, (showTransfers || (expanded && show)) ? SW_SHOW : SW_HIDE);
+    if (showTransfers || (expanded && show)) SetTimer(window_, SharedTransferTimerId, 160, nullptr);
     else KillTimer(window_, SharedTransferTimerId);
     for (HWND control : {commandList_})
         batch.Show(control, expanded && !show && !xferPanelVisible_ && !tftpPanelVisible_ ? SW_SHOW : SW_HIDE);
     for (HWND control : {sftpPath_, sftpNameHeader_, sftpSizeHeader_, sftpList_,
-             sftpTransferToggleButton_, sftpClearTransfersButton_, sftpUpButton_, sftpRefreshButton_,
+             sftpUpButton_, sftpRefreshButton_,
              sftpUploadButton_, sftpDownloadButton_})
         batch.Show(control, expanded && show ? SW_SHOW : SW_HIDE);
+    batch.Show(sftpTransferToggleButton_, SW_HIDE);
+    batch.Show(sftpClearTransfersButton_, SW_HIDE);
     const bool modifiedColumn = contentWidth - Ui::OverlayScrollLaneWidth >= Ui::Scale(300);
     batch.Show(sftpModifiedHeader_, expanded && show && modifiedColumn ? SW_SHOW : SW_HIDE);
     batch.Show(sftpTransferList_, expanded && show && sftpTransferExpanded_ ? SW_SHOW : SW_HIDE);
@@ -10208,6 +10240,8 @@ bool MainWindow::RefreshPendingSftpDirectory() {
 
 void MainWindow::RefreshSftp(const std::wstring& directory, bool followTerminal) {
     if (closing_ || sftp_.Busy() || !activeSession_ || !connection_ || selectedMode_ != 0) return;
+    if (!connection_->IsAuthenticated()) { SetWindowTextW(sftpPath_, L"请先完成 SSH 登录"); return; }
+    if (activeSession_->username.empty()) { SetWindowTextW(sftpPath_, L"SFTP 请使用已保存用户名的 SSH 连接"); return; }
     const std::wstring requested = directory.empty() ? sftp_.Directory() : directory;
     if (!followTerminal && !directory.empty() && directory != activeSession_->sftpDirectory)
         activeSession_->sftpFollowTerminal = false;
@@ -10696,7 +10730,6 @@ bool MainWindow::StartSftpUpload(const std::wstring& localPath, const std::wstri
     if (!activeSession_ || localPath.empty()) return false;
     std::wstring error;
     if (!sftp_.EnqueueUpload(activeSession_->id, localPath, remoteDirectory, error)) { AppendStatus(error, true); return false; }
-    sftpTransferExpanded_ = true;
     RefreshSftpTransferList();
     RECT client{}; GetClientRect(window_, &client); LayoutControls(client.right, client.bottom);
     StartNextSftpTransfer(); return true;
@@ -10709,7 +10742,6 @@ void MainWindow::StartSftpDownload(const std::wstring& remotePath, const std::ws
     if (!sftp_.EnqueueDownload(activeSession_->id, remotePath, localPath, expectedSize, replaceExisting, error)) {
         AppendStatus(error, true); return;
     }
-    sftpTransferExpanded_ = true;
     RefreshSftpTransferList();
     RECT client{}; GetClientRect(window_, &client); LayoutControls(client.right, client.bottom);
     StartNextSftpTransfer();
@@ -10816,7 +10848,6 @@ void MainWindow::RetrySftpTransfer(std::uint64_t transferId) {
         return;
     }
 
-    sftpTransferExpanded_ = true;
     RefreshSftpTransferList();
     RECT client{};
     GetClientRect(window_, &client);
@@ -11265,7 +11296,7 @@ void MainWindow::UpdateCommandActions() {
     if (!commandList_) return;
     const auto transfer=xfer_.State();
     notebook_.State(activeSession_ && !activeSession_->disconnecting && !activeSession_->disconnected &&
-        connection_ && connection_->IsConnected() && !(transfer.busy && transfer.session == activeSession_->id),
+        connection_ && connection_->IsConnected() && connection_->IsAuthenticated() && !(transfer.busy && transfer.session == activeSession_->id),
         macro_.Running());
 }
 
@@ -12346,7 +12377,7 @@ void MainWindow::RunAiRemoteFsForCard(std::uint64_t cardId, const std::string& o
     std::string sid;
     bool haveEndpoint = false;
     auto isSshReady = [](const SessionState* s) {
-        return s && s->mode == 0 && !s->disconnecting && !s->disconnected && s->connection && s->connection->IsConnected();
+        return s && s->mode == 0 && !s->disconnecting && !s->disconnected && s->connection && s->connection->IsAuthenticated();
     };
     if (requestedId == "ai-settings") {
         haveEndpoint = cardPane && cardPane->RemoteAiSshEndpoint(endpoint.host, endpoint.port, endpoint.username, endpoint.password);
@@ -12659,6 +12690,10 @@ MainWindow::SessionState* MainWindow::ResolveTargetSession(const Json& params, s
         if (!sidStr.empty()) {
             for (const auto& s : sessions_) {
                 if (("session-" + std::to_string(s->id)) == sidStr || std::to_string(s->id) == sidStr) {
+                    if (s->mode == 0 && s->connection && !s->connection->IsAuthenticated()) {
+                        err = "SSH authentication is still in progress";
+                        return nullptr;
+                    }
                     return s.get();
                 }
             }
@@ -12668,6 +12703,10 @@ MainWindow::SessionState* MainWindow::ResolveTargetSession(const Json& params, s
     }
     if (!activeSession_) {
         err = "No active session";
+        return nullptr;
+    }
+    if (activeSession_->mode == 0 && activeSession_->connection && !activeSession_->connection->IsAuthenticated()) {
+        err = "SSH authentication is still in progress";
         return nullptr;
     }
     return activeSession_;
@@ -13149,7 +13188,6 @@ Json MainWindow::McpExecute(const std::string& method, const Json& params) {
         std::wstring submitError;
         const auto id = sftp_.EnqueueUpload(target->id, localW, remoteW, submitError, allowOverwrite);
         if (!id) return error(submitError.empty() ? "Upload was not queued" : WideToMultiByte(submitError, CP_UTF8));
-        sftpTransferExpanded_ = true;
         RefreshSftpTransferList();
         StartNextSftpTransfer();
         return {{"ok", true}, {"accepted", true}, {"completed", false}, {"transferId", id},
@@ -13173,7 +13211,6 @@ Json MainWindow::McpExecute(const std::string& method, const Json& params) {
         const auto id = sftp_.EnqueueDownload(target->id, remoteW, localW, 0, allowOverwrite,
                                                submitError, allowOverwrite);
         if (!id) return error(submitError.empty() ? "Download was not queued" : WideToMultiByte(submitError, CP_UTF8));
-        sftpTransferExpanded_ = true;
         RefreshSftpTransferList();
         StartNextSftpTransfer();
         return {{"ok", true}, {"accepted", true}, {"completed", false}, {"transferId", id},
@@ -13263,7 +13300,6 @@ Json MainWindow::McpExecute(const std::string& method, const Json& params) {
             nextId = sftp_.EnqueueDownload(target->id, old.remotePath, old.localPath, old.total,
                                           old.replaceExisting, submitError, old.replaceExisting);
         if (!nextId) return error(submitError.empty() ? "Retry was not queued" : WideToMultiByte(submitError, CP_UTF8));
-        sftpTransferExpanded_ = true;
         RefreshSftpTransferList();
         StartNextSftpTransfer();
         return {{"ok", true}, {"accepted", true}, {"completed", false},

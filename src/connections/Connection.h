@@ -49,6 +49,9 @@ class IConnection {
         return Send(data, error);
     }
     virtual bool IsConnected() const = 0;
+    // A transport may accept terminal input while authentication is pending.
+    virtual bool IsAuthenticated() const { return IsConnected(); }
+    virtual bool IsUsernamePrompt() const { return false; }
     virtual unsigned InputCodePage() const {
         return 0;
     }

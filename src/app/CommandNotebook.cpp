@@ -242,7 +242,7 @@ void CommandNotebook::Paint(HDC dc) {
     const auto c = UiTheme(dark_);
     Fill(dc, r, c.surface);
     RECT file{D(2), D(2), r.right - D(36), D(30)};
-    UiRoundedSurface(dc, file, c.raised, c.raised, UiCapsuleRadius(file), dpi_);
+    UiRoundedSurface(dc, file, c.surface, c.border, UiCapsuleRadius(file), dpi_);
     UiDrawGlyph(dc, {D(8), D(8), D(24), D(24)}, c.muted, UiGlyph::Document);
     file.left = D(32);
     TextAt(dc, ui_, file, name_ + (dirty_ ? L"  •" : L""), c.text);

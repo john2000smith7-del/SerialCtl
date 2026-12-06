@@ -177,8 +177,6 @@ void PaintKeywordHeader(HWND header, HDC dc, bool dark) {
         column.pszText = title;
         column.cchTextMax = static_cast<int>(std::size(title));
         SendMessageW(header, HDM_GETITEMW, i, reinterpret_cast<LPARAM>(&column));
-        const RECT edge{item.right - 1, item.top, item.right, item.bottom};
-        FillRect(dc, &edge, divider);
         item.left += padding;
         item.right -= padding;
         DrawTextW(dc, title, -1, &item, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX |
