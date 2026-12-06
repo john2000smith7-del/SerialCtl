@@ -80,24 +80,48 @@ Step ReadStep(const Json& value, const char* defaultName, const char* defaultMat
     return step;
 }
 
-std::vector<Step> ReadPlan(const Json& record) {
+struct TestCase {
+    std::string name;
+    std::vector<Step> steps;
+};
+
+std::vector<TestCase> ReadPlan(const Json& record) {
     auto version = ReadStep(record.at("version"), u8"固件版本");
     auto time = ReadStep(record.at("buildTime"), u8"固件编译时间");
     Require(version.expect.find("{commit}") != std::string::npos &&
             time.expect.find("{build_time}") != std::string::npos, u8"版本和编译时间判据必须关联本轮构建");
     const auto& functions = record.at("checks");
     Require(functions.is_array() && !functions.empty() && functions.size() <= 18, u8"关键功能用例数量无效");
-    std::vector<Step> checks{std::move(version), std::move(time)};
-    for (const auto& value : functions) checks.push_back(ReadStep(value, u8"功能检查"));
+    std::vector<TestCase> checks{{version.name, {version}}, {time.name, {time}}};
+    for (const auto& value : functions) {
+        if (!value.contains("instructions")) {
+            auto step = ReadStep(value, u8"功能检查");
+            checks.push_back({step.name, {std::move(step)}});
+            continue;
+        }
+        const auto name = value.at("name").get<std::string>();
+        const auto& instructions = value.at("instructions");
+        Require(SingleLine(name, 80) && instructions.is_array() && !instructions.empty() && instructions.size() <= 8,
+                u8"测试卡片名称或指令数量无效");
+        TestCase item{name, {}};
+        for (const auto& instruction : instructions) item.steps.push_back(ReadStep(instruction, name.c_str()));
+        checks.push_back(std::move(item));
+    }
     return checks;
 }
 
-std::vector<BoardSmokeTest::Result> Cases(const std::vector<Step>& steps) {
+std::vector<BoardSmokeTest::Result> Cases(const std::vector<TestCase>& cases) {
     std::vector<BoardSmokeTest::Result> rows;
-    rows.reserve(steps.size());
-    for (const auto& step : steps)
-        rows.push_back({Wide(step.name), Wide(step.command), Wide(step.expect), {},
-                        BoardSmokeTest::State::Waiting, Wide(step.source)});
+    rows.reserve(cases.size());
+    for (const auto& item : cases) {
+        BoardSmokeTest::Result row;
+        row.name = Wide(item.name);
+        for (const auto& step : item.steps)
+            row.instructions.push_back({Wide(step.name), Wide(step.command), Wide(step.expect), {},
+                                        BoardSmokeTest::State::Waiting, Wide(step.source)});
+        if (row.instructions.size() == 1) row.source = row.instructions.front().source;
+        rows.push_back(std::move(row));
+    }
     return rows;
 }
 
@@ -158,8 +182,11 @@ bool BoardSmokeTest::ValidSource(const std::string& repo, const std::string& ref
 bool BoardSmokeTest::Start(Input input, PowerService& power) {
     if (running_) return false;
     Join();
-    if (!ValidSource(input.repo, input.ref) || !input.serial || !input.remote || !input.serialId ||
-        input.channel < 1 || input.channel > 3 || input.powerId.empty())
+    if ((input.singlePhase != Phase::Count && !CanRunSingle(input.singlePhase)) ||
+        (input.singlePhase == Phase::Prepare && input.analysisPrompt.empty()) ||
+        (input.singlePhase != Phase::Environment && !ValidSource(input.repo, input.ref)) || !input.remote ||
+        (input.singlePhase == Phase::Count && (!input.serial || !input.serialId ||
+            input.channel < 1 || input.channel > 3 || input.powerId.empty())))
         return false;
     {
         std::lock_guard<std::mutex> lock(viewMutex_);
@@ -321,10 +348,24 @@ void BoardSmokeTest::ResultAt(size_t row, State state, const std::wstring& actua
     ++view_.revision;
 }
 
+void BoardSmokeTest::InstructionAt(size_t row, size_t step, State state, const std::wstring& actual) {
+    std::lock_guard<std::mutex> lock(viewMutex_);
+    auto& instruction = view_.results.at(row).instructions.at(step);
+    instruction.state = state;
+    instruction.actual = actual;
+    ++view_.resultsRevision;
+    ++view_.revision;
+}
+
+const wchar_t* BoardSmokeTest::DefaultAnalysisPrompt() {
+    return L"从所选提交的 main 函数出发，沿调用关系检查命令分发。为每个已配置的串口测试指令查找代码依据。"
+           L"优先定位实际的命令匹配和回显生成位置。无法证实时留空代码依据。将相关指令归入同一张测试卡片。";
+}
+
 void BoardSmokeTest::CheckActive(const Input& input) {
     Require(!canceled_, u8"测试已取消");
     Require(GetTickCount64() < deadline_, u8"单轮冒烟超过 30 分钟");
-    Require(input.serial->IsConnected(), u8"所选串口已经断开");
+    if (input.singlePhase == Phase::Count) Require(input.serial && input.serial->IsConnected(), u8"所选串口已经断开");
 }
 
 bool BoardSmokeTest::WaitForOutput(bool enabled, PowerService& power, const Input& input, std::wstring& message) {
@@ -414,12 +455,17 @@ std::string BoardSmokeTest::RunSerial(const Input& input, const std::string& com
     std::wstring error;
     Log(L"> " + Wide(command) + L"\r\n", true);
     Require(input.serial->SendTransfer(input.serialOwner, Bytes(wire.begin(), wire.end()), error), error);
+    if (input.showSerialCommand) {
+        const auto display = "\r\n> " + command + "\r\n";
+        input.showSerialCommand(Bytes(display.begin(), display.end()));
+    }
     return WaitText(input, expect, fatal, timeout, exactLine);
 }
 
 void BoardSmokeTest::Run(Input input, PowerService& power) {
     Phase current = Phase::Environment;
     size_t runningRow = SIZE_MAX;
+    size_t runningStep = SIZE_MAX;
     auto enter = [&](Phase phase, const std::wstring& label) {
         current = phase;
         ChangePhase(phase, State::Running, label);
@@ -430,34 +476,49 @@ void BoardSmokeTest::Run(Input input, PowerService& power) {
     std::string output, pending;
     LocalArtifact local;
     std::unique_ptr<TftpServer> tftp;
-    try {
+    auto execute = [&] {
         enter(Phase::Environment, L"检查测试环境");
         CheckActive(input);
-        Require(!input.serial->TransferActive(), u8"串口正在传输，无法启动测试");
-        const auto supply = power.State();
-        Require(PowerService::ConnectionAvailable() && supply.value("connected", false) &&
-                supply.value("connectionId", std::string()) == input.powerId &&
-                supply.value("mode", std::string()) == "independent" && !supply.value("readbackStale", false),
-                u8"电源未连接、未解锁或回读已失效");
-        const auto& channel = supply.at("channels").at(input.channel - 1);
-        Require(channel.value("paramsConfirmed", false) && channel.at("output") == false,
-                u8"电源参数未保存或通道关闭状态未确认");
-        const auto addresses = TftpServer::EnumerateLocalIps();
-        Require(std::find(addresses.begin(), addresses.end(), input.tftpAddress) != addresses.end(), u8"所选传输网卡不可用");
-        Require(input.remote(L"command -v git >/dev/null && command -v python3 >/dev/null && "
-                             L"command -v timeout >/dev/null && timeout 8s docker info >/dev/null",
-                             12000, output, error, canceled_, {}),
-                L"构建服务器或 Git、Python、Docker 不可用：" + error);
-        ChangePhase(Phase::Environment, State::Passed, L"构建服务器、串口、电源回读和网卡已检查");
+        if (input.singlePhase == Phase::Count) {
+            Require(!input.serial->TransferActive(), u8"串口正在传输，无法启动测试");
+            const auto supply = power.State();
+            Require(PowerService::ConnectionAvailable() && supply.value("connected", false) &&
+                    supply.value("connectionId", std::string()) == input.powerId &&
+                    supply.value("mode", std::string()) == "independent" && !supply.value("readbackStale", false),
+                    u8"电源未连接、未解锁或回读已失效");
+            const auto& channel = supply.at("channels").at(input.channel - 1);
+            Require(channel.value("paramsConfirmed", false) && channel.at("output") == false,
+                    u8"电源参数未保存或通道关闭状态未确认");
+            const auto addresses = TftpServer::EnumerateLocalIps();
+            Require(std::find(addresses.begin(), addresses.end(), input.tftpAddress) != addresses.end(), u8"所选传输网卡不可用");
+        }
+        const auto preflight = std::wstring(L"for tool in git python3 timeout; do command -v \"$tool\" >/dev/null || { printf 'Missing tool: %s\\n' \"$tool\"; exit 1; }; done") +
+            (input.singlePhase == Phase::Count || input.singlePhase == Phase::Environment ? L" && timeout 8s docker info >/dev/null" : L"") +
+            (input.analysisPrompt.empty() || input.singlePhase == Phase::Fetch ? L"" : L" && { command -v codex >/dev/null || { printf 'Missing tool: codex\\n'; exit 1; }; }");
+        if (!input.remote(preflight, 12000, output, error, canceled_, {})) {
+            const auto detail = output.empty() ? error : Wide(output.substr(0, 2048));
+            Require(false, L"构建环境检查失败：" + (detail.empty() ? L"远端命令未返回诊断" : detail));
+        }
+        ChangePhase(Phase::Environment, State::Passed, input.singlePhase != Phase::Count ? L"构建服务器已检查" :
+                    L"构建服务器、串口、电源回读和网卡已检查");
+        if (input.singlePhase == Phase::Environment) return;
         output.clear();
         PauseAtBoundary(input);
         job = JobName();
         root = L"/tmp/" + job;
         enter(Phase::Fetch, L"检出 " + Wide(input.ref));
-        Log(L"串口：" + input.serialLabel + L" · 电源：CH" + std::to_wstring(input.channel) + L"\r\n");
+        if (input.singlePhase == Phase::Count)
+            Log(L"串口：" + input.serialLabel + L" · 电源：CH" + std::to_wstring(input.channel) + L"\r\n");
+        if (!input.analysisPrompt.empty() && input.singlePhase != Phase::Fetch)
+            Log(L"[本轮源码分析提示词]\r\n" + input.analysisPrompt + L"\r\n");
+        const auto mode = input.singlePhase == Phase::Fetch ? L"fetch" : input.singlePhase == Phase::Prepare ? L"analyze" : L"build";
         const auto buildCommand = L"timeout --kill-after=20s 27m python3 -I -u -c " +
-            Quote(Wide(board_smoke::BuildProgram)) + L" " + Quote(root) + L" " + Quote(Wide(input.repo)) + L" " + Quote(Wide(input.ref));
+            Quote(Wide(board_smoke::BuildProgram)) + L" " + Quote(root) + L" " + Quote(Wide(input.repo)) + L" " +
+            Quote(Wide(input.ref)) + L" " + Quote(mode) + L" " +
+            Quote(input.analysisPrompt);
         const auto command = L"bash -lc " + Quote(buildCommand);
+        std::string fetchedCommit;
+        bool planReady = false;
         const Output onOutput = [&](const std::string& chunk) {
             pending += chunk;
             size_t first = 0;
@@ -466,20 +527,27 @@ void BoardSmokeTest::Run(Input input, PowerService& power) {
                 if (newline == std::string::npos) break;
                 std::string line = pending.substr(first, newline - first);
                 first = newline + 1;
-                if (line.rfind("Git: checked out ", 0) == 0) {
+                if (line.rfind("Git: checked out ", 0) == 0 && LowerHex(line.substr(17), 40)) {
+                    fetchedCommit = line.substr(17);
                     ChangePhase(Phase::Fetch, State::Passed, Wide(input.ref + " · " + line.substr(17)));
-                    enter(Phase::Prepare, L"准备容器和测试项");
-                    PrepareWork(false, State::Running, L"读取用例");
+                    if (input.singlePhase != Phase::Fetch) {
+                        enter(Phase::Prepare, L"准备容器和测试项");
+                        PrepareWork(false, State::Running, L"读取用例");
+                    }
                 } else if (line.rfind(PlanPrefix, 0) == 0) {
                     try {
                         const auto plan = ReadPlan(Json::parse(line.substr(PlanPrefix.size())));
                         SetPlan(Cases(plan));
+                        planReady = true;
                         PrepareWork(false, State::Passed, std::to_wstring(plan.size()) + L" 项已就绪");
                     } catch (const std::exception& failure) {
                         PrepareWork(false, State::Failed, L"用例配置无效");
                         Log(L"用例配置无效：" + Wide(failure.what()) + L"\r\n");
                     }
                     continue;
+                } else if (line == "AI: analyzing command dispatch from main") {
+                    planReady = false;
+                    PrepareWork(false, State::Running, L"解析 main 函数并整理测试卡片");
                 } else if (line.rfind("AI: matching ", 0) == 0) {
                     PrepareWork(true, State::Running, L"匹配工具链");
                     Stage(L"AI 匹配构建容器");
@@ -497,6 +565,15 @@ void BoardSmokeTest::Run(Input input, PowerService& power) {
         remoteStarted = true;
         Require(input.remote(command, 28 * 60 * 1000, output, error, canceled_, onOutput), error);
         CheckActive(input);
+        Require(!fetchedCommit.empty(), u8"未收到有效的检出结果");
+        if (input.singlePhase == Phase::Fetch) {
+            return;
+        }
+        if (input.singlePhase == Phase::Prepare) {
+            Require(planReady, u8"未收到有效的 AI 测试卡片");
+            ChangePhase(Phase::Prepare, State::Passed, L"测试卡片分析完成");
+            return;
+        }
         const std::string marker = "\n" + std::string(ImagePrefix);
         const auto at = output.rfind(marker);
         Require(at != std::string::npos, u8"构建服务器没有返回有效的产物记录");
@@ -505,9 +582,15 @@ void BoardSmokeTest::Run(Input input, PowerService& power) {
         const auto commit = artifact.at("commit").get<std::string>();
         const auto built = artifact.at("started").get<std::string>();
         const auto size = artifact.at("bytes").get<std::uint64_t>();
-        Require(LowerHex(hash, 64) && LowerHex(commit, 40) && SingleLine(built, 64) &&
+        Require(LowerHex(hash, 64) && commit == fetchedCommit && SingleLine(built, 64) &&
                 size > 0 && size <= 134217728, u8"构建产物的提交、时间、大小或校验值无效");
 
+        auto checks = ReadPlan(artifact);
+        for (auto& item : checks)
+            for (auto& step : item.steps) Expand(step, artifact, input.tftpAddress, "firmware.bin");
+        SetPlan(Cases(checks));
+        PrepareWork(false, State::Passed, std::to_wstring(checks.size()) + L" 项已就绪");
+        ChangePhase(Phase::Prepare, State::Passed, L"编译和测试项准备完成");
         const auto& flash = artifact.at("flash");
         const auto bootloader = flash.at("ready").get<std::string>();
         const auto interrupt = flash.value("interrupt", std::string());
@@ -532,12 +615,6 @@ void BoardSmokeTest::Run(Input input, PowerService& power) {
             steps.push_back(std::move(step));
         }
         Require(hasTftp && hasTftpIp, u8"烧录步骤应引用本轮 TFTP 地址和镜像");
-        auto checks = ReadPlan(artifact);
-        for (auto& step : checks) Expand(step, artifact, input.tftpAddress, "firmware.bin");
-        SetPlan(Cases(checks));
-        PrepareWork(false, State::Passed, std::to_wstring(checks.size()) + L" 项已就绪");
-
-        ChangePhase(Phase::Prepare, State::Passed, L"编译和测试项准备完成");
         PauseAtBoundary(input);
         enter(Phase::Deploy, L"下载并核验编译产物");
         local.Create(job);
@@ -615,18 +692,28 @@ void BoardSmokeTest::Run(Input input, PowerService& power) {
 
         enter(Phase::Check, L"执行板卡测试项");
         for (size_t index = 0; index < checks.size(); ++index) {
-            const auto& step = checks[index];
+            const auto& item = checks[index];
             CheckActive(input);
             runningRow = index;
             ResultAt(index, State::Running);
-            ChangePhase(Phase::Check, State::Running, Wide(step.command));
-            Stage(Wide(step.name));
-            const auto evidence = RunSerial(input, step.command, step.expect, fatal, step.timeout, step.exactLine);
-            ResultAt(index, State::Passed, Wide(evidence));
+            Stage(Wide(item.name));
+            for (size_t indexStep = 0; indexStep < item.steps.size(); ++indexStep) {
+                const auto& step = item.steps[indexStep];
+                runningStep = indexStep;
+                InstructionAt(index, indexStep, State::Running);
+                ChangePhase(Phase::Check, State::Running, Wide(item.name) + L" · 指令 " + std::to_wstring(indexStep + 1));
+                const auto evidence = RunSerial(input, step.command, step.expect, fatal, step.timeout, step.exactLine);
+                InstructionAt(index, indexStep, State::Passed, Wide(evidence));
+                runningStep = SIZE_MAX;
+            }
+            ResultAt(index, State::Passed);
             runningRow = SIZE_MAX;
         }
         CheckActive(input);
         ChangePhase(Phase::Check, State::Passed, std::to_wstring(checks.size()) + L" 项通过");
+    };
+    try {
+        execute();
         passed = true;
     } catch (const std::exception& failure) {
         {
@@ -637,7 +724,10 @@ void BoardSmokeTest::Run(Input input, PowerService& power) {
         const auto state = canceled_ ? State::Stopped : State::Failed;
         Log(reason + L"\r\n");
         ChangePhase(current, state, reason);
-        if (runningRow != SIZE_MAX) ResultAt(runningRow, state, reason);
+        if (runningRow != SIZE_MAX) {
+            if (runningStep != SIZE_MAX) InstructionAt(runningRow, runningStep, state, reason);
+            ResultAt(runningRow, state, reason);
+        }
         if (current == Phase::Prepare) {
             std::lock_guard<std::mutex> lock(viewMutex_);
             for (auto* item : {&view_.compile, &view_.plan}) {
@@ -674,10 +764,17 @@ void BoardSmokeTest::Run(Input input, PowerService& power) {
     }
     {
         std::lock_guard<std::mutex> lock(viewMutex_);
-        view_.stage = canceled_ ? L"已取消" : (passed && down ? L"测试通过" : L"测试未通过");
+        view_.stage = canceled_ ? L"已取消" : input.singlePhase != Phase::Count ?
+            (passed ? L"单步通过" : L"单步未通过") : (passed && down ? L"测试通过" : L"测试未通过");
         if (powerMayBeOn) view_.stage += down ? L" · 已下电" : L" · 下电未确认";
         for (auto& phase : view_.phases) if (phase.state == State::Waiting) phase.state = State::Skipped;
-        for (auto& result : view_.results) if (result.state == State::Waiting) result.state = State::Skipped;
+        if (input.singlePhase == Phase::Count || !passed) {
+            for (auto& result : view_.results) {
+                if (result.state == State::Waiting) result.state = State::Skipped;
+                for (auto& instruction : result.instructions)
+                    if (instruction.state == State::Waiting) instruction.state = State::Skipped;
+            }
+        }
         view_.elapsedMs = GetTickCount64() - view_.startedAt;
         view_.finished = true;
         ++view_.resultsRevision;

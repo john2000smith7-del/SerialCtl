@@ -1307,9 +1307,10 @@ LRESULT CALLBACK MainWindow::TerminalSubclassProc(HWND window, UINT message, WPA
     }
     if (message == WM_CHAR) {
         if (self->ShowingAiExecTerminal()) return 0;
+        if (self->boardSmokeVisible_ && !self->TerminalInputSession()) return 0;
         // TranslateMessage may post ETX even after Ctrl+C key-down was handled
         // for copy/interrupt; never deliver a second, accidental CMD interrupt.
-        if (self->selectedMode_ == 4 && wParam == 3) return 0;
+        if (!self->boardSmokeVisible_ && self->selectedMode_ == 4 && wParam == 3) return 0;
         const auto character = static_cast<wchar_t>(wParam);
         if (character >= 0xD800 && character <= 0xDBFF) {
             self->pendingHighSurrogate_ = character;
@@ -1328,12 +1329,12 @@ LRESULT CALLBACK MainWindow::TerminalSubclassProc(HWND window, UINT message, WPA
     }
     if (message == WM_SYSCHAR) {
         if (self->ShowingAiExecTerminal()) return 0;
-        if (self->activeSession_ && self->connection_ && self->connection_->IsConnected()) {
+        if (auto* session = self->TerminalInputSession(); session && session->connection && session->connection->IsConnected()) {
             const wchar_t character = static_cast<wchar_t>(wParam);
             const std::wstring text = std::wstring(1, 0x1b) + character;
-            const std::string encoded = self->EncodeTerminalText(text);
+            const auto encoded = self->EncodeTerminalText(text, self->TerminalInputCodePage(*session), session->mode);
             if (!encoded.empty())
-                self->SendBytesToActive(Bytes(encoded.begin(), encoded.end()), false);
+                self->SendBytesToSession(*session, Bytes(encoded.begin(), encoded.end()), false);
         }
         return 0;
     }
@@ -1377,17 +1378,20 @@ LRESULT CALLBACK MainWindow::TerminalSubclassProc(HWND window, UINT message, WPA
                 self->ScrollTerminalToBottom();
             return 0;
         }
-        if (wParam == VK_F2 && !shift && !control && !alt && self->serialF2CustomEnabled_ &&
-            (self->selectedMode_ == 1 || self->selectedMode_ == 3)) {
+        auto* session = self->TerminalInputSession();
+        const int mode = self->boardSmokeVisible_ ? (session ? session->mode : -1) : self->selectedMode_;
+        if (session && wParam == VK_F2 && !shift && !control && !alt && self->serialF2CustomEnabled_ &&
+            (mode == 1 || mode == 3)) {
             // Preserve automatic firmware-interrupt F2: this handles only a physical
             // terminal key press. Suppress auto-repeat to avoid duplicate commands.
             if (!(lParam & (1LL << 30))) {
                 const auto command = SerialF2Payload();
-                const std::wstring ending = self->SelectedLineEnding();
-                const std::string encodedEnding = self->EncodeTerminalText(ending.empty() ? L"\r" : ending);
+                const auto ending = self->boardSmokeVisible_ ? LineEnding(session->lineEndingIndex) : self->SelectedLineEnding();
+                const auto encodedEnding = self->EncodeTerminalText(ending.empty() ? L"\r" : ending,
+                                                                   self->TerminalInputCodePage(*session), mode);
                 Bytes payload(command.begin(), command.end());
                 payload.insert(payload.end(), encodedEnding.begin(), encodedEnding.end());
-                self->SendBytesToActive(std::move(payload), self->localEchoEnabled_);
+                self->SendBytesToSession(*session, payload, self->localEchoEnabled_);
             }
             return 0;
         }
@@ -1404,13 +1408,14 @@ LRESULT CALLBACK MainWindow::TerminalSubclassProc(HWND window, UINT message, WPA
             return 0;
         }
         self->terminalViewport_.DismissRegisterPreview(window);
-        if (control && !shift && !alt && wParam == L'C' && self->selectedMode_ == 4) {
+        if (control && !shift && !alt && wParam == L'C' && mode == 4) {
             // Ctrl+C is a single interrupt request; key auto-repeat must not
             // interrupt the next command if the shortcut is held down.
             if (!(lParam & (1LL << 30))) self->SendTerminalCharacter(3);
             return 0;
         }
-        const bool localHistory = !self->activeSession_ || !self->activeSession_->terminal.AlternateScreen();
+        auto* history = self->boardSmokeVisible_ ? self->ActiveTerminalViewState() : self->activeSession_;
+        const bool localHistory = !history || !history->terminal.AlternateScreen();
         if (shift && localHistory && wParam == VK_PRIOR) {
             self->ScrollTerminal(std::max(1, self->terminalViewport_.Metrics().rows - 1));
             return 0;
@@ -1420,11 +1425,11 @@ LRESULT CALLBACK MainWindow::TerminalSubclassProc(HWND window, UINT message, WPA
             return 0;
         }
         if (shift && localHistory && wParam == VK_HOME) {
-            if (self->activeSession_) {
+            if (history) {
                 const int maximum = std::max(0,
-                    static_cast<int>(self->activeSession_->terminal.DisplayLineCount()) -
+                    static_cast<int>(history->terminal.DisplayLineCount()) -
                         self->terminalViewport_.Metrics().rows);
-                self->activeSession_->terminalScrollOffset = maximum;
+                history->terminalScrollOffset = maximum;
                 InvalidateRect(window, nullptr, FALSE);
             }
             return 0;
@@ -1449,8 +1454,9 @@ LRESULT CALLBACK MainWindow::TerminalSubclassProc(HWND window, UINT message, WPA
             SendMessageW(window, WM_MOUSEHWHEEL, MAKEWPARAM(keys, static_cast<WORD>(-delta)), lParam);
             return 0;
         }
-        if (!self->ShowingAiExecTerminal() && self->activeSession_ && self->selectedMode_ != 4) {
-            auto &model = self->activeSession_->terminal;
+        auto* session = self->TerminalInputSession();
+        if (!self->ShowingAiExecTerminal() && session && session->mode != 4) {
+            auto &model = session->terminal;
             POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             ScreenToClient(window, &point);
             const int column = std::clamp<int>((point.x - Ui::TerminalPadding) / std::max(1, self->terminalViewport_.Metrics().cellWidth), 0, model.Columns() - 1);
@@ -1460,7 +1466,7 @@ LRESULT CALLBACK MainWindow::TerminalSubclassProc(HWND window, UINT message, WPA
             const auto sequence = model.WheelSequence(delta > 0, column, row, modifiers);
             if (!sequence.empty()) {
                 for (int count = std::clamp(std::abs(delta) / WHEEL_DELTA, 1, 8); count > 0; --count)
-                    self->SendBytesToActive(Bytes(sequence.begin(), sequence.end()), false);
+                    self->SendBytesToSession(*session, Bytes(sequence.begin(), sequence.end()), false);
                 return 0;
             }
         }
@@ -3035,7 +3041,11 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             const LRESULT selected = SendMessageW(connectionList_, LB_GETCURSEL, 0, 0);
             if (selected != LB_ERR && static_cast<size_t>(selected) < connectionListItems_.size()) {
                 const auto& item = connectionListItems_[static_cast<size_t>(selected)];
-                if (boardSmokeVisible_) {
+                const auto* aiCard = item.kind == NavItemKind::AiCard ? FindAiCard(item.id) : nullptr;
+                if (aiCard && aiCard->boardSmoke) {
+                    if (!boardSmokeTest_.Running()) boardSmokeAiId_ = item.id;
+                    ShowBoardSmokePage();
+                } else if (boardSmokeVisible_) {
                     SelectBoardSmokeTarget(item);
                 } else if (item.kind == NavItemKind::AiCard) {
                     SelectAiCard(item.id, false);
@@ -3506,6 +3516,9 @@ void MainWindow::CreateControls() {
         InvalidateRect(dragFrozenOverlay_, nullptr, FALSE);
     };
     boardSmokePane_.endDividerPreview = [this] { EndFrozenSplitterDrag(); };
+    boardSmokePane_.singleRun = [this](const std::wstring& repo, const std::wstring& ref, BoardSmokeTest::Phase phase) {
+        StartBoardSmokeTest(repo, ref, phase);
+    };
     boardSmokePane_.selectionChanged = [this](size_t field, std::uint64_t id) {
         if (!boardSmokeVisible_ || boardSmokeTest_.Running()) return;
         switch (field) {
@@ -3867,7 +3880,7 @@ void MainWindow::LayoutControls(int width, int height) {
                centerCardBottom - cardTop - Ui::PanelPadding * 2, TRUE);
     for (auto& card : aiCards_) {
         if (!card || !card->pane || !card->pane->Handle()) continue;
-        const bool isActiveCard = aiVisible_ && card->id == activeAiCardId_;
+        const bool isActiveCard = aiVisible_ && !boardSmokeVisible_ && !card->boardSmoke && card->id == activeAiCardId_;
         if (isActiveCard) {
             batch.Move(card->pane->Handle(), layout.centerLeft + Ui::PanelPadding, cardTop + Ui::PanelPadding,
                        layout.centerRight - layout.centerLeft - Ui::PanelPadding * 2,
@@ -6388,6 +6401,7 @@ std::shared_ptr<ai::LocalWorkspaceService> MainWindow::ActiveLocalWorkspace() co
 
 std::wstring MainWindow::AiCardTitle(const AiCardState& card) const {
     if (!card.customTitle.empty()) return card.customTitle;
+    if (card.boardSmoke) return L"板卡测试";
     if (card.pane) {
         const auto leaf = card.pane->WorkspaceDisplayName();
         if (!leaf.empty()) return L"AI · " + leaf;
@@ -6474,6 +6488,11 @@ MainWindow::AiCardState* MainWindow::CreateAiCard() {
 
 void MainWindow::SelectAiCard(std::uint64_t cardId, bool connectIfDisconnected) {
     auto* card = FindAiCard(cardId);
+    if (card && card->boardSmoke) {
+        if (!boardSmokeTest_.Running()) boardSmokeAiId_ = cardId;
+        ShowBoardSmokePage(connectIfDisconnected);
+        return;
+    }
     if (!card || !card->pane) return;
     boardSmokeVisible_ = false;
     if (macro_.Running()) StopCommandSequence(CommandSequenceEnd::Interrupted, L"切换到 AI 页面");
@@ -6588,12 +6607,13 @@ void MainWindow::OpenNewAiCard() {
 }
 
 void MainWindow::ShowAiPage(bool connect) {
-    if (aiCards_.empty()) {
+    const auto normal = std::find_if(aiCards_.rbegin(), aiCards_.rend(), [](const auto& card) { return !card->boardSmoke; });
+    if (normal == aiCards_.rend()) {
         auto* card = CreateAiCard();
         if (!card) return;
         activeAiCardId_ = card->id;
-    } else if (!FindAiCard(activeAiCardId_)) {
-        activeAiCardId_ = aiCards_.back()->id;
+    } else if (!FindAiCard(activeAiCardId_) || FindAiCard(activeAiCardId_)->boardSmoke) {
+        activeAiCardId_ = (*normal)->id;
     }
     SelectAiCard(activeAiCardId_, connect);
 }
@@ -7405,32 +7425,56 @@ void MainWindow::SwitchSession(size_t index, SessionFocus focus) {
 
 bool MainWindow::SendBytesToActive(const Bytes& data, bool localEcho, const std::wstring& echoedText, std::function<bool()> allowed) {
     if (closing_) return false;
-    if (!activeSession_ || activeSession_->disconnecting || activeSession_->disconnected || !connection_ || !connection_->IsConnected()) {
+    if (activeSession_)
+        return SendBytesToSession(*activeSession_, data, localEcho, echoedText, std::move(allowed));
+    AppendStatus(L"请先建立连接。", true);
+    return false;
+}
+
+MainWindow::SessionState* MainWindow::TerminalInputSession() {
+    if (!boardSmokeVisible_) return activeSession_;
+    if (!boardSmokePane_.TerminalSelected() || closing_) return nullptr;
+    auto* session = FindSession(boardSmokeSerialId_);
+    return session && (session->mode == 1 || session->mode == 3) &&
+        !session->disconnecting && !session->disconnected && session->connection &&
+        session->connection->IsConnected() ? session : nullptr;
+}
+
+UINT MainWindow::TerminalInputCodePage(const SessionState& session) const {
+    if (!boardSmokeVisible_) return SelectedCodePage();
+    return session.codePage == 20936 && !IsValidCodePage(20936) ? 936 : session.codePage;
+}
+
+bool MainWindow::SendBytesToSession(SessionState& session, const Bytes& data, bool localEcho,
+                                    const std::wstring& echoedText, std::function<bool()> allowed) {
+    if (closing_) return false;
+    const auto& connection = session.connection;
+    if (session.disconnecting || session.disconnected || !connection || !connection->IsConnected()) {
         AppendStatus(L"请先建立连接。", true);
         return false;
     }
     if (data.empty())
         return false;
-    const bool sshAuthenticationInput = activeSession_->mode == 0 && !connection_->IsAuthenticated();
-    const bool sshUsernameInput = sshAuthenticationInput && connection_->IsUsernamePrompt();
+    const bool sshAuthenticationInput = session.mode == 0 && !connection->IsAuthenticated();
+    const bool sshUsernameInput = sshAuthenticationInput && connection->IsUsernamePrompt();
     ScrollTerminalToBottom();
     std::wstring error;
-    if (activeSession_->mode == 1 || activeSession_->mode == 4) {
-        auto result = sessionService_.Input("session-" + std::to_string(activeSession_->id), data, "gui", allowed);
+    if (session.mode == 1 || session.mode == 4) {
+        auto result = sessionService_.Input("session-" + std::to_string(session.id), data, "gui", allowed);
         if (result.contains("error")) {
             auto text = result["error"].dump();
             AppendStatus(MultiByteToWide(reinterpret_cast<const std::uint8_t *>(text.data()), text.size(), CP_UTF8),
                          true);
             return false;
         }
-    } else if (!connection_->SendConditional(data, error, allowed)) {
+    } else if (!connection->SendConditional(data, error, allowed)) {
         AppendStatus(error, true);
         return false;
     }
-    if (activeSession_->mode == 1 || activeSession_->mode == 3)
-        OperationAuditLogger::Instance().Record("MANUAL", "device.send", "session-" + std::to_string(activeSession_->id),
+    if (session.mode == 1 || session.mode == 3)
+        OperationAuditLogger::Instance().Record("MANUAL", "device.send", "session-" + std::to_string(session.id),
                                                  "bytes=" + std::to_string(data.size()), "queued");
-    if (activeSession_->mode == 4)
+    if (session.mode == 4)
         localEcho = false;
     if (sshAuthenticationInput) {
         const auto newline = echoedText.find_first_of(L"\r\n");
@@ -7438,13 +7482,13 @@ bool MainWindow::SendBytesToActive(const Bytes& data, bool localEcho, const std:
         localEcho = sshUsernameInput && (newline == std::wstring::npos || newline + 1 == echoedText.size());
     }
     if (localEcho && !echoedText.empty()) {
-        if (!activeSession_->terminalParser)
-            activeSession_->terminalParser = CreateTerminalParser(*activeSession_);
+        if (!session.terminalParser)
+            session.terminalParser = CreateTerminalParser(session);
         const std::wstring timestamp = timestampEnabled_ ? CurrentTerminalTimestamp() : std::wstring();
         std::wstring display=echoedText;
         if (!display.empty() && display.back()==L'\r') display+=L'\n';
         else if (!display.empty() && display.back()==L'\n' && (display.size()==1 || display[display.size()-2]!=L'\r')) display.insert(display.size()-1,1,L'\r');
-        if (!terminalParser_.EnqueueText(activeSession_->terminalParser, std::move(display), timestamp)) {
+        if (!terminalParser_.EnqueueText(session.terminalParser, std::move(display), timestamp)) {
             AppendStatus(L"终端解析队列超过有界容量，本地回显存在明确缺口。", true);
             return false;
         }
@@ -7478,48 +7522,54 @@ static void RecordLocalEchoWidths(std::vector<std::uint8_t>& widths, const std::
 }
 
 void MainWindow::SendTerminalText(const std::wstring& text) {
-    if (text.empty() || !activeSession_ || !connection_ || !connection_->IsConnected() ||
+    auto* session = TerminalInputSession();
+    if (!session) return;
+    const int mode = boardSmokeVisible_ ? session->mode : selectedMode_;
+    if (text.empty() || !session->connection || !session->connection->IsConnected() ||
         macro_.RunningIndex() >= 0) return;
-    if (selectedMode_ == 4) {
-        if (!activeSession_->cmdEditor.Insert(text))
+    if (mode == 4) {
+        if (!session->cmdEditor.Insert(text))
             AppendStatus(L"CMD 输入超过 8191 字符", true);
         ScrollTerminalToBottom();
         return;
     }
-    const auto bytes = EncodeTerminalText(text);
-    if (!bytes.empty() && SendBytesToActive(Bytes(bytes.begin(), bytes.end()), localEchoEnabled_, text) &&
+    const auto bytes = EncodeTerminalText(text, TerminalInputCodePage(*session), mode);
+    if (!bytes.empty() && SendBytesToSession(*session, Bytes(bytes.begin(), bytes.end()), localEchoEnabled_, text) &&
         localEchoEnabled_) {
-        RecordLocalEchoWidths(activeSession_->localEchoWidths, text);
+        RecordLocalEchoWidths(session->localEchoWidths, text);
     }
 }
 
 void MainWindow::SendTerminalCharacter(wchar_t character) {
-    if (!activeSession_ || !connection_ || !connection_->IsConnected()) return;
+    auto* session = TerminalInputSession();
+    if (!session) return;
+    const int mode = boardSmokeVisible_ ? session->mode : selectedMode_;
+    if (!session->connection || !session->connection->IsConnected()) return;
     if (character >= 32 && character != 127) {
         SendTerminalText(std::wstring(1, character));
         return;
     }
-    if (selectedMode_ == 4 && character == 3) {
+    if (mode == 4 && character == 3) {
         std::wstring error;
-        if (!connection_->Interrupt(error)) {
+        if (!session->connection->Interrupt(error)) {
             AppendStatus(error.empty() ? L"CMD 中断请求发送失败" : error, true);
             return;
         }
         if (macro_.RunningIndex() >= 0)
             StopCommandSequence(CommandSequenceEnd::Interrupted, L"用户按下 Ctrl+C");
-        activeSession_->cmdEditor.Clear();
+        session->cmdEditor.Clear();
         ScrollTerminalToBottom();
         InvalidateRect(terminal_, nullptr, FALSE);
         return;
     }
     if (macro_.RunningIndex() >= 0) return;
     ScrollTerminalToBottom();
-    if (selectedMode_ == 4) {
-        auto &editor = activeSession_->cmdEditor;
+    if (mode == 4) {
+        auto &editor = session->cmdEditor;
         if (character == L'\r') {
             auto text = editor.Text() + L"\r\n";
-            auto encoded = EncodeTerminalText(text);
-            if (SendBytesToActive(Bytes(encoded.begin(), encoded.end()), false))
+            auto encoded = EncodeTerminalText(text, TerminalInputCodePage(*session), mode);
+            if (SendBytesToSession(*session, Bytes(encoded.begin(), encoded.end()), false))
                 editor.Submitted();
         } else if (character == L'\b')
             editor.Edit(CmdLineEditor::Key::Backspace);
@@ -7530,7 +7580,7 @@ void MainWindow::SendTerminalCharacter(wchar_t character) {
         InvalidateRect(terminal_, nullptr, FALSE);
         return;
     }
-    if (activeSession_->terminal.KeyboardFlags() && (character < 32 || character == 127)) {
+    if (session->terminal.KeyboardFlags() && (character < 32 || character == 127)) {
         std::string key = character == L'\r' ? "Enter" : character == L'\t' ? "Tab" :
             character == L'\b' || character == 127 ? "Backspace" : character == 27 ? "Escape" : "";
         unsigned modifiers = (GetKeyState(VK_SHIFT) & 0x8000 ? 1u : 0u) |
@@ -7539,69 +7589,71 @@ void MainWindow::SendTerminalCharacter(wchar_t character) {
             key.assign(1, static_cast<char>('a' + character - 1));
             modifiers |= 4;
         }
-        const auto sequence = activeSession_->terminal.KeySequence(key, modifiers);
-        if (!sequence.empty()) SendBytesToActive(Bytes(sequence.begin(), sequence.end()), false);
+        const auto sequence = session->terminal.KeySequence(key, modifiers);
+        if (!sequence.empty()) SendBytesToSession(*session, Bytes(sequence.begin(), sequence.end()), false);
         return;
     }
     std::wstring text;
-    if (character == L'\r') text = selectedMode_ == 0 ? L"\r" : SelectedLineEnding();
+    if (character == L'\r') text = mode == 0 ? L"\r" : (boardSmokeVisible_ ? LineEnding(session->lineEndingIndex) : SelectedLineEnding());
     else if (character == L'\b' && selectedMode_ == 0) text.assign(1, static_cast<wchar_t>(0x7f));
     else text.assign(1, character);
-    const std::string encoded = EncodeTerminalText(text);
+    const std::string encoded = EncodeTerminalText(text, TerminalInputCodePage(*session), mode);
     if (encoded.empty() && character != 0) return;
     std::wstring echoed = text;
     if (character == L'\r' || character == L'\n' || character == 3 || character == 27) {
-        activeSession_->localEchoWidths.clear();
-    } else if ((localEchoEnabled_ || (selectedMode_ == 0 && connection_->IsUsernamePrompt())) && character == L'\b') {
+        session->localEchoWidths.clear();
+    } else if ((localEchoEnabled_ || (mode == 0 && session->connection->IsUsernamePrompt())) && character == L'\b') {
         bool wide = false;
         bool hasCol = true;
-        if (!activeSession_->localEchoWidths.empty()) {
-            wide = activeSession_->localEchoWidths.back() == 2;
-            activeSession_->localEchoWidths.pop_back();
+        if (!session->localEchoWidths.empty()) {
+            wide = session->localEchoWidths.back() == 2;
+            session->localEchoWidths.pop_back();
         } else {
-            const int col = activeSession_->terminal.CursorColumn();
-            const size_t row = activeSession_->terminal.CursorDisplayLine();
+            const int col = session->terminal.CursorColumn();
+            const size_t row = session->terminal.CursorDisplayLine();
             hasCol = col > 0;
-            if (col >= 2 && row < activeSession_->terminal.DisplayLineCount()) {
-                const auto &line = activeSession_->terminal.DisplayLine(row);
+            if (col >= 2 && row < session->terminal.DisplayLineCount()) {
+                const auto &line = session->terminal.DisplayLine(row);
                 wide = static_cast<size_t>(col - 1) < line.cells.size() && line.cells[static_cast<size_t>(col - 1)].continuation;
             }
         }
         echoed = wide ? L"\b\b  \b\b" : hasCol ? L"\b \b" : L"";
     }
-    SendBytesToActive(Bytes(encoded.begin(), encoded.end()), localEchoEnabled_ || selectedMode_ == 4, echoed);
+    SendBytesToSession(*session, Bytes(encoded.begin(), encoded.end()), localEchoEnabled_ || mode == 4, echoed);
 }
 
 void MainWindow::SendTerminalKey(WPARAM key, bool shift, bool control, bool alt) {
+    auto* session = TerminalInputSession();
+    if (!session) return;
+    const int mode = boardSmokeVisible_ ? session->mode : selectedMode_;
     if (macro_.RunningIndex() >= 0) return;
-    if (!activeSession_) return;
     ScrollTerminalToBottom();
-    if (selectedMode_ == 4) {
+    if (mode == 4) {
         using Key = CmdLineEditor::Key;
         switch (key) {
         case VK_LEFT:
-            activeSession_->cmdEditor.Edit(Key::Left);
+            session->cmdEditor.Edit(Key::Left);
             break;
         case VK_RIGHT:
-            activeSession_->cmdEditor.Edit(Key::Right);
+            session->cmdEditor.Edit(Key::Right);
             break;
         case VK_HOME:
-            activeSession_->cmdEditor.Edit(Key::Home);
+            session->cmdEditor.Edit(Key::Home);
             break;
         case VK_END:
-            activeSession_->cmdEditor.Edit(Key::End);
+            session->cmdEditor.Edit(Key::End);
             break;
         case VK_DELETE:
-            activeSession_->cmdEditor.Edit(Key::Delete);
+            session->cmdEditor.Edit(Key::Delete);
             break;
         case VK_UP:
-            activeSession_->cmdEditor.Edit(Key::Up);
+            session->cmdEditor.Edit(Key::Up);
             break;
         case VK_DOWN:
-            activeSession_->cmdEditor.Edit(Key::Down);
+            session->cmdEditor.Edit(Key::Down);
             break;
         case VK_ESCAPE:
-            activeSession_->cmdEditor.Clear();
+            session->cmdEditor.Clear();
             break;
         default:
             AppendStatus(L"CMD 本地行编辑不支持该控制键", true);
@@ -7628,13 +7680,13 @@ void MainWindow::SendTerminalKey(WPARAM key, bool shift, bool control, bool alt)
         if (key >= VK_F1 && key <= VK_F12) name = "F" + std::to_string(key - VK_F1 + 1);
         else return;
     }
-    const auto sequence = activeSession_->terminal.KeySequence(name, (shift ? 1u : 0u) | (alt ? 2u : 0u) | (control ? 4u : 0u));
+    const auto sequence = session->terminal.KeySequence(name, (shift ? 1u : 0u) | (alt ? 2u : 0u) | (control ? 4u : 0u));
     if (!sequence.empty()) {
         if (key == VK_LEFT || key == VK_RIGHT || key == VK_HOME || key == VK_END ||
             key == VK_UP || key == VK_DOWN || key == VK_ESCAPE) {
-            activeSession_->localEchoWidths.clear();
+            session->localEchoWidths.clear();
         }
-        SendBytesToActive(Bytes(sequence.begin(), sequence.end()), false);
+        SendBytesToSession(*session, Bytes(sequence.begin(), sequence.end()), false);
     }
 }
 
@@ -9036,7 +9088,11 @@ void MainWindow::QueueTerminalScreenClear() {
 }
 
 void MainWindow::PasteToTerminal() {
-    if (macro_.RunningIndex() >= 0 || !activeSession_ || !connection_ || !connection_->IsConnected()) return;
+    const auto* session = TerminalInputSession();
+    if (macro_.RunningIndex() >= 0 || !session || !session->connection || !session->connection->IsConnected()) return;
+    const bool board = boardSmokeVisible_;
+    const auto generation = boardTerminalGeneration_;
+    const auto connection = session->connection;
     if (!OpenClipboard(terminal_)) {
         AppendStatus(L"剪贴板正被其他程序使用，请重试粘贴", true);
         return;
@@ -9049,7 +9105,7 @@ void MainWindow::PasteToTerminal() {
     bool clipboardAllocationFailed = false;
     if (value) {
         const size_t capacity = GlobalSize(handle) / sizeof(wchar_t);
-        const size_t maximumUnits = selectedMode_ == 4 ? 65536 : 4 * 1024 * 1024;
+        const size_t maximumUnits = !board && selectedMode_ == 4 ? 65536 : 4 * 1024 * 1024;
         const size_t inspectedUnits = std::min(capacity, maximumUnits + 1);
         const auto* end = std::find(value, value + inspectedUnits, L'\0');
         if (end == value + inspectedUnits) {
@@ -9068,12 +9124,21 @@ void MainWindow::PasteToTerminal() {
             L"内存不足，无法粘贴；未发送，原草稿保留", true);
         return;
     }
+    const auto* current = TerminalInputSession();
+    if ((board || boardSmokeVisible_) && (!board || !boardSmokeVisible_ || generation != boardTerminalGeneration_ ||
+        !current || current != session || current->connection != connection)) return;
     PasteTerminalText(pasted);
 }
 
 void MainWindow::PasteTerminalText(const std::wstring& pasted) {
     if (pasted.empty()) return;
-    if (selectedMode_ == 4) {
+    auto* session = TerminalInputSession();
+    if (!session) return;
+    const bool board = boardSmokeVisible_;
+    const int mode = board ? session->mode : selectedMode_;
+    const auto generation = boardTerminalGeneration_;
+    const auto connection = session->connection;
+    if (mode == 4) {
         auto &editor = activeSession_->cmdEditor;
         CmdLineEditor::PastePlan plan;
         if (!editor.PreparePaste(pasted, plan)) {
@@ -9111,12 +9176,12 @@ void MainWindow::PasteTerminalText(const std::wstring& pasted) {
         return;
     }
     std::wstring transmitted = pasted;
-    if (activeSession_->terminal.BracketedPaste())
+    if (session->terminal.BracketedPaste())
         transmitted = std::wstring(1, 0x1b) + L"[200~" + pasted +
             std::wstring(1, 0x1b) + L"[201~";
-    const std::string encoded = EncodeTerminalText(transmitted);
+    const auto encoded = EncodeTerminalText(transmitted, TerminalInputCodePage(*session), mode);
     if (!encoded.empty()) {
-        if ((selectedMode_ == 1 || selectedMode_ == 3) && encoded.size() > 4096) {
+        if ((mode == 1 || mode == 3) && encoded.size() > 4096) {
             const std::wstring confirmText = L"即将向串口粘贴 " + std::to_wstring(encoded.size()) +
                 L" 字节文本，可能阻塞或冲击下位机缓冲区。\n\n是否继续发送？";
             if (MessageBoxW(window_, confirmText.c_str(), L"大文本串口粘贴确认",
@@ -9125,8 +9190,11 @@ void MainWindow::PasteTerminalText(const std::wstring& pasted) {
                 return;
             }
         }
-        if (SendBytesToActive(Bytes(encoded.begin(), encoded.end()), localEchoEnabled_, pasted)) {
-            if (localEchoEnabled_) RecordLocalEchoWidths(activeSession_->localEchoWidths, pasted);
+        auto* current = TerminalInputSession();
+        if ((board || boardSmokeVisible_) && (!board || !boardSmokeVisible_ || generation != boardTerminalGeneration_ ||
+            !current || current != session || current->connection != connection)) return;
+        if (current && SendBytesToSession(*current, Bytes(encoded.begin(), encoded.end()), localEchoEnabled_, pasted)) {
+            if (localEchoEnabled_) RecordLocalEchoWidths(current->localEchoWidths, pasted);
             ScrollTerminalToBottom();
             ClearTerminalSelection();
     if (terminalSearchBar_.Visible()) RefreshTerminalSearch(false);
@@ -9475,8 +9543,11 @@ void MainWindow::CopyTerminalSelection(bool selectAll, bool inspectRegister) {
 }
 
 std::string MainWindow::EncodeTerminalText(const std::wstring &text) {
-    const UINT page = SelectedCodePage();
-    if (selectedMode_ != 4) {
+    return EncodeTerminalText(text, SelectedCodePage(), selectedMode_);
+}
+
+std::string MainWindow::EncodeTerminalText(const std::wstring& text, UINT page, int mode) {
+    if (mode != 4) {
         const auto bytes = WideToMultiByte(text, page);
         if (bytes.empty() || MultiByteToWide(reinterpret_cast<const std::uint8_t*>(bytes.data()),
                                             bytes.size(), page) != text) {
@@ -9778,6 +9849,16 @@ void MainWindow::SyncPowerTerminal() {
 }
 
 void MainWindow::SyncTerminalVisibility() {
+    const auto* boardInput = boardSmokeVisible_ ? TerminalInputSession() : nullptr;
+    const auto boardInputId = boardInput ? boardInput->id : 0;
+    const auto boardConnection = boardInput ? boardInput->connection : nullptr;
+    if (boardTerminalInputId_ != boardInputId || boardTerminalConnection_.lock() != boardConnection) {
+        boardTerminalInputId_ = boardInputId;
+        boardTerminalConnection_ = boardConnection;
+        ++boardTerminalGeneration_;
+        pendingHighSurrogate_ = 0;
+        terminalViewport_.ClearSelection();
+    }
     const bool collapsedMonitor = LiveMonitorPage() && SidebarCollapsed();
     const bool aiExecVis = aiVisible_ && !collapsedMonitor && ShowingAiExecTerminal();
     if (aiExecParser_) {
@@ -12265,8 +12346,16 @@ bool CaptureRemoteSshCommand(SshRemoteSnapshotConfig config, const std::wstring&
 
 } // namespace
 
-void MainWindow::ShowBoardSmokePage() {
+void MainWindow::ShowBoardSmokePage(bool connect) {
     if (!boardSmokePane_.Handle()) return;
+    auto* card = FindAiCard(boardSmokeAiId_);
+    if (!card && aiCards_.size() < 12) {
+        card = CreateAiCard();
+        if (card) {
+            card->boardSmoke = true;
+            boardSmokeAiId_ = card->id;
+        }
+    }
     if (macro_.Running()) StopCommandSequence(CommandSequenceEnd::Interrupted, L"切换到测试工作栏");
     if (leftPanelCollapsed_) SetLeftPanelCollapsed(false);
     boardSmokeVisible_ = true;
@@ -12279,7 +12368,8 @@ void MainWindow::ShowBoardSmokePage() {
         boardSmokeAddresses_.erase(std::remove_if(boardSmokeAddresses_.begin(), boardSmokeAddresses_.end(),
             [](const auto& address) { return address.empty() || address == "0.0.0.0" || address.rfind("127.", 0) == 0; }),
             boardSmokeAddresses_.end());
-        if (boardSmokeAddress_.empty()) boardSmokeAddress_ = WideToMultiByte(tftpPane_.SelectedBindIp(), CP_UTF8);
+        if (std::find(boardSmokeAddresses_.begin(), boardSmokeAddresses_.end(), boardSmokeAddress_) == boardSmokeAddresses_.end())
+            boardSmokeAddress_ = boardSmokeAddresses_.empty() ? std::string{} : boardSmokeAddresses_.front();
     }
     SendMessageW(connectionList_, LB_SETCURSEL, static_cast<WPARAM>(-1), 0);
     RefreshConnectionList();
@@ -12288,6 +12378,10 @@ void MainWindow::ShowBoardSmokePage() {
     LayoutControls(bounds.right, bounds.bottom);
     SyncTerminalVisibility();
     InvalidateRect(window_, nullptr, FALSE);
+    if (connect && card && card->pane && !card->pane->Connected() && !boardSmokeTest_.Running()) {
+        card->pane->ShowConnection();
+        RefreshConnectionList();
+    }
 }
 
 void MainWindow::SelectBoardSmokeTarget(const NavItem& item) {
@@ -12375,7 +12469,7 @@ void MainWindow::RefreshBoardSmokeTargets() {
     boardSmokePane_.Choices(2, powers, powerReady ? boardSmokeChannel_ : 0);
     boardSmokePane_.Choices(3, interfaces, selectedInterface);
     std::wstring blocker;
-    if (!remote) blocker = servers.empty() ? L"无可用构建服务器，请在 AI 页连接 SSH" : L"选择构建服务器";
+    if (!remote) blocker = L"通过测试卡片连接远端 SSH AI";
     else if (!serialReady) blocker = L"选择已连接的串口";
     else if (!powerReady) blocker = L"选择本机电源的独立通道";
     else if (!parametersReady) blocker = L"请先在电源页设置并保存所选通道的电压和限流";
@@ -12386,12 +12480,15 @@ void MainWindow::RefreshBoardSmokeTargets() {
     boardSmokePane_.Targets(serialReady ? ConnectionCardTitle(*serial) : L"", blocker);
 }
 
-void MainWindow::StartBoardSmokeTest(const std::wstring& repo, const std::wstring& ref) {
+void MainWindow::StartBoardSmokeTest(const std::wstring& repo, const std::wstring& ref, BoardSmokeTest::Phase phase) {
     if (!boardSmokeVisible_ || boardSmokeTest_.Running()) return;
+    if (phase != BoardSmokeTest::Phase::Count && !BoardSmokeTest::CanRunSingle(phase)) return;
     BoardSmokeTest::Input input;
+    input.singlePhase = phase;
+    input.analysisPrompt = boardSmokePane_.AnalysisPrompt();
     input.repo = WideToMultiByte(repo, CP_UTF8);
     input.ref = ref.empty() ? "HEAD" : WideToMultiByte(ref, CP_UTF8);
-    if (!BoardSmokeTest::ValidSource(input.repo, input.ref)) {
+    if (phase != BoardSmokeTest::Phase::Environment && !BoardSmokeTest::ValidSource(input.repo, input.ref)) {
         boardSmokePane_.Notice(L"请填写 HTTPS GitLab 仓库地址和有效的分支或提交。");
         return;
     }
@@ -12399,6 +12496,17 @@ void MainWindow::StartBoardSmokeTest(const std::wstring& repo, const std::wstrin
     if (!card || !card->pane || !card->pane->Connected() ||
         !card->pane->RemoteAiSshEndpoint(input.sshHost, input.sshPort, input.sshUser, input.sshPassword)) {
         boardSmokePane_.Notice(L"请先通过现有 AI 连接设置连接远程服务器。");
+        return;
+    }
+    const SshRemoteSnapshotConfig ssh{input.sshHost, input.sshPort, input.sshUser, input.sshPassword, L"/tmp", {}};
+    input.remote = [ssh](const std::wstring& command, DWORD timeout, std::string& output, std::wstring& error,
+                         const std::atomic_bool& cancel, const BoardSmokeTest::Output& progress) {
+        return CaptureRemoteSshCommand(ssh, command, 8 * 1024 * 1024, timeout, output, error, &cancel, progress);
+    };
+    if (phase != BoardSmokeTest::Phase::Count) {
+        boardSmokePane_.Notice(L"");
+        if (!boardSmokeTest_.Start(std::move(input), powerService_))
+            boardSmokePane_.Notice(L"无法启动源码工序");
         return;
     }
     auto* serial = FindSession(boardSmokeSerialId_);
@@ -12434,13 +12542,11 @@ void MainWindow::StartBoardSmokeTest(const std::wstring& repo, const std::wstrin
     input.receive = [this, id = serial->id, page = input.serial->OutputCodePage()](const Bytes& bytes) {
         PostData(id, bytes, page);
     };
+    input.showSerialCommand = [this, id = serial->id](const Bytes& bytes) {
+        QueueReceived({id, bytes, CP_UTF8, {}, 0});
+    };
     input.powerId = boardSmokePowerId_;
     input.channel = boardSmokeChannel_;
-    const SshRemoteSnapshotConfig ssh{input.sshHost, input.sshPort, input.sshUser, input.sshPassword, L"/tmp", {}};
-    input.remote = [ssh](const std::wstring& command, DWORD timeout, std::string& output, std::wstring& error,
-                         const std::atomic_bool& cancel, const BoardSmokeTest::Output& progress) {
-        return CaptureRemoteSshCommand(ssh, command, 8 * 1024 * 1024, timeout, output, error, &cancel, progress);
-    };
     TouchPowerTestActivity();
     if (!boardSmokeTest_.Start(std::move(input), powerService_))
         boardSmokePane_.Notice(L"无法启动测试，请检查当前连接。");
@@ -13713,11 +13819,11 @@ Json MainWindow::McpExecute(const std::string& method, const Json& params) {
 }
 
 bool MainWindow::ShowingAiExecTerminal() const {
-    return aiVisible_ && aiSidebarTab_ == AiSidebarTab::Compile;
+    return !boardSmokeVisible_ && aiVisible_ && aiSidebarTab_ == AiSidebarTab::Compile;
 }
 
 TerminalViewport::State* MainWindow::ActiveTerminalViewState() {
-    if (boardSmokeVisible_) return FindSession(boardSmokeSerialId_);
+    if (boardSmokeVisible_) return boardSmokePane_.TerminalSelected() ? FindSession(boardSmokeSerialId_) : nullptr;
     if (ShowingAiExecTerminal()) {
         const auto* card = ActiveAiCard();
         return (!card || card->execHistory.empty()) ? nullptr : &aiExecTerminalState_;

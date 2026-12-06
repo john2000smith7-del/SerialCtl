@@ -1,6 +1,7 @@
 #include "BoardSmokePane.h"
 #include "CommandDocument.h"
 #include "UiMetrics.h"
+#include "UiPopupMenu.h"
 #include "Win32Helpers.h"
 #include <commdlg.h>
 #include <iomanip>
@@ -61,6 +62,9 @@ bool BoardSmokePane::Create(HWND parent, BoardSmokeTest &test, Start start, std:
         return false;
     title_ = Child(L"STATIC", L"测试配置", 0, SS_LEFT);
     ai_ = Child(L"STATIC", L"构建服务器", 0, SS_LEFT | SS_ENDELLIPSIS);
+    server_ = Child(L"EDIT", L"未连接", 0, ES_READONLY | ES_AUTOHSCROLL | WS_TABSTOP);
+    UiStyleField(server_, &fields_);
+    ShowWindow(server_, SW_HIDE);
     repoLabel_ = Child(L"STATIC", L"GitLab 仓库", 0, SS_LEFT);
     repo_ = Child(L"EDIT", L"", Repo, WS_TABSTOP | ES_AUTOHSCROLL);
     SendMessageW(repo_, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"https://gitlab.example.com/group/project"));
@@ -94,17 +98,14 @@ bool BoardSmokePane::Create(HWND parent, BoardSmokeTest &test, Start start, std:
     save_ = Child(L"BUTTON", L"保存本轮日志", Save, WS_TABSTOP | BS_OWNERDRAW);
     UiStyleButton(save_);
     UiSetButtonGlyph(save_, UiGlyph::Save, L"保存本轮日志");
-    evidenceHint_ = Child(L"STATIC", L"", 0, SS_LEFT | SS_ENDELLIPSIS);
-    caseList_ = Child(L"LISTBOX", L"", CaseList, LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOTIFY |
-                      LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP);
+    caseList_ = Child(L"LISTBOX", L"", CaseList, LBS_OWNERDRAWVARIABLE | LBS_HASSTRINGS | LBS_NOTIFY |
+                      LBS_NOINTEGRALHEIGHT | WS_TABSTOP);
+    SetWindowSubclass(caseList_, CaseProc, 1, reinterpret_cast<DWORD_PTR>(this));
     for (size_t i = 0; i < caseSummary_.size(); ++i)
         caseSummary_[i] = Child(L"STATIC", L"", CasePassed + static_cast<int>(i), SS_OWNERDRAW);
-    for (auto *item : {&log_, &report_}) {
-        *item = Child(L"EDIT", L"", 0, WS_TABSTOP | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL);
-        SendMessageW(*item, EM_SETLIMITTEXT, 160 * 1024, 0);
-        if (item == &log_) UiStyleField(*item, &fields_);
-        else SendMessageW(*item, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(D(8), D(8)));
-    }
+    log_ = Child(L"EDIT", L"", 0, WS_TABSTOP | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL);
+    SendMessageW(log_, EM_SETLIMITTEXT, 160 * 1024, 0);
+    UiStyleField(log_, &fields_);
     UiStyleField(repo_, &fields_);
     UiStyleField(ref_, &fields_);
     UiStyleButton(action_);
@@ -137,7 +138,7 @@ void BoardSmokePane::Theme(bool dark, int dpi, HFONT font, HFONT terminalFont) {
     editBrush_ = CreateSolidBrush(UiTheme(dark_).field);
     for (HWND item = GetWindow(window_, GW_CHILD); item; item = GetWindow(item, GW_HWNDNEXT))
         SendMessageW(item, WM_SETFONT, reinterpret_cast<WPARAM>(item == log_ ? terminalFont_ : font_), FALSE);
-    for (auto item : {repo_, ref_, log_, report_})
+    for (auto item : {repo_, ref_, server_, log_})
         UiSetControlBackdrop(item, UiTheme(dark_).surface);
     for (auto selector : selectors_) {
         SendMessageW(selector, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), D(26));
@@ -145,18 +146,24 @@ void BoardSmokePane::Theme(bool dark, int dpi, HFONT font, HFONT terminalFont) {
         UiSetControlBackdrop(selector, UiTheme(dark_).surface);
     }
     Layout();
-    SendMessageW(caseList_, LB_SETITEMHEIGHT, 0, D(40));
+    FillReport();
     RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 
-void BoardSmokePane::Targets(const std::wstring &serial, const std::wstring &blocker) {
-    evidenceSerial_ = serial;
+void BoardSmokePane::Targets(const std::wstring &, const std::wstring &blocker) {
     blocker_ = blocker;
     Refresh();
 }
 
 void BoardSmokePane::Choices(size_t field, const std::vector<Choice>& options, std::uint64_t selected) {
     const auto combo = selectors_[field];
+    if (field == 0 && singleRun) {
+        const auto item = std::find_if(options.begin(), options.end(), [selected](const Choice& c) { return c.first == selected; });
+        SetText(server_, item == options.end() ? L"未连接" : item->second);
+        ShowWindow(combo, SW_HIDE);
+        ShowWindow(server_, SW_SHOW);
+        return;
+    }
     if (choices_[field] != options || SendMessageW(combo, CB_GETCOUNT, 0, 0) == 0) {
         if (SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0)) return;
         choices_[field] = options;
@@ -181,14 +188,13 @@ void BoardSmokePane::Notice(const std::wstring &text) {
 void BoardSmokePane::SelectTab(int tab) {
     tab_ = tab;
     ShowWindow(log_, tab == 2 ? SW_SHOW : SW_HIDE);
-    ShowWindow(report_, tab == 1 && !view_.results.empty() ? SW_SHOW : SW_HIDE);
     ShowWindow(caseList_, tab == 1 ? SW_SHOW : SW_HIDE);
     for (auto summary : caseSummary_) ShowWindow(summary, tab == 1 ? SW_SHOW : SW_HIDE);
-    // Keep the header anchor available to the shared terminal layout.
-    ShowWindow(evidenceHint_, tab == 1 ? SW_HIDE : SW_SHOW);
     for (auto button : tabs_)
         InvalidateRect(button, nullptr, FALSE);
     Refresh();
+    FillReport();
+    Layout();
     if (changed_)
         changed_();
 }
@@ -200,9 +206,13 @@ std::wstring BoardSmokePane::FormatLog(const BoardSmokeTest::View& snapshot) {
         text += std::wstring(PhaseNames[i]) + L" · " + BoardSmokeTest::StateText(phase.state) + L" · " + phase.detail + L"\r\n";
     }
     text += L"\r\n[命令执行]\r\n" + snapshot.log + L"\r\n[串口记录]\r\n" + snapshot.terminal + L"\r\n[测试项]\r\n";
-    for (const auto& row : snapshot.results)
+    for (const auto& row : snapshot.results) {
         text += row.name + L" · " + BoardSmokeTest::StateText(row.state) + L"\r\n" + row.command + L"\r\n" + row.source +
                 L"\r\n预期：" + row.expected + L"\r\n实际：" + row.actual + L"\r\n";
+        for (const auto& step : row.instructions)
+            text += step.command + L" · " + BoardSmokeTest::StateText(step.state) + L"\r\n" + step.source +
+                    L"\r\n预期：" + step.expected + L"\r\n实际：" + step.actual + L"\r\n";
+    }
     return text;
 }
 
@@ -224,26 +234,53 @@ void BoardSmokePane::SaveLog() {
     else Notice(L"日志保存失败");
 }
 
+const std::vector<BoardSmokeTest::Result>& BoardSmokePane::DisplayCases() const {
+    using State = BoardSmokeTest::State;
+    static const std::vector<BoardSmokeTest::Result> examples{
+        {L"示例 · 版本检查", {}, {}, {}, State::Waiting, {},
+         {{L"读取版本", L"version", L"commit=<本轮提交>", {}, State::Waiting, {}}}},
+        {L"示例 · 状态查询", {}, {}, {}, State::Waiting, {},
+         {{L"读取设备状态", L"status", L"READY", {}, State::Waiting, {}},
+          {L"读取配置", L"config show", L"mode=normal", {}, State::Waiting, {}}}},
+    };
+    return view_.results.empty() && !test_->Running() ? examples : view_.results;
+}
+
 void BoardSmokePane::FillReport() {
-    auto selection = SendMessageW(caseList_, LB_GETCURSEL, 0, 0);
-    if (SendMessageW(caseList_, LB_GETCOUNT, 0, 0) != static_cast<LRESULT>(view_.results.size())) {
+    const auto& cases = DisplayCases();
+    const bool showingExamples = &cases != &view_.results;
+    if (showingExamples != showingExamples_) expandedCase_ = SIZE_MAX;
+    showingExamples_ = showingExamples;
+    std::vector<std::pair<size_t, int>> rows;
+    for (size_t i = 0; i < cases.size(); ++i) {
+        rows.emplace_back(i, -1);
+        if (expandedCase_ == i) {
+            const auto count = (std::max)(size_t{1}, cases[i].instructions.size());
+            for (size_t j = 0; j < count; ++j) rows.emplace_back(i, static_cast<int>(j));
+        }
+    }
+    if (rows != caseRows_ || SendMessageW(caseList_, LB_GETCOUNT, 0, 0) != static_cast<LRESULT>(rows.size())) {
+        const auto top = SendMessageW(caseList_, LB_GETTOPINDEX, 0, 0);
+        SendMessageW(caseList_, WM_SETREDRAW, FALSE, 0);
         SendMessageW(caseList_, LB_RESETCONTENT, 0, 0);
-        for (const auto& row : view_.results)
-            SendMessageW(caseList_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(row.name.c_str()));
+        caseRows_ = std::move(rows);
+        for (const auto& [index, step] : caseRows_) {
+            const auto& card = cases[index];
+            const auto& label = step < 0 ? card.name : (card.instructions.empty() ? card : card.instructions[step]).command;
+            SendMessageW(caseList_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+        }
+        if (top >= 0 && static_cast<size_t>(top) < caseRows_.size()) SendMessageW(caseList_, LB_SETTOPINDEX, top, 0);
+        SendMessageW(caseList_, WM_SETREDRAW, TRUE, 0);
     }
-    if (selection < 0 || static_cast<size_t>(selection) >= view_.results.size()) selection = 0;
-    if (!view_.results.empty()) SendMessageW(caseList_, LB_SETCURSEL, selection, 0);
-    std::wstring text;
-    if (!view_.results.empty()) {
-        const auto& row = view_.results[selection];
-        text += row.name + L"  ·  " + BoardSmokeTest::StateText(row.state) + L"\r\n";
-        text += L"指令  " + row.command + L"\r\n代码依据  " +
-                (row.source.empty() ? L"等待服务器提供代码依据" : row.source) + L"\r\n预期  " + row.expected +
-                L"\r\n实际回显  " + (row.actual.empty() ? L"尚无回显" : row.actual) + L"\r\n\r\n";
+    int focused = -1;
+    for (size_t i = 0; i < caseRows_.size(); ++i) {
+        const auto [index, step] = caseRows_[i];
+        const bool folding = step < 0;
+        SendMessageW(caseList_, LB_SETITEMHEIGHT, i, (std::min)(255, D(folding ? 60 : 94)));
+        if (folding && expandedCase_ == index) focused = static_cast<int>(i);
     }
-    SetText(report_, text);
-    ShowWindow(report_, tab_ == 1 && !view_.results.empty() ? SW_SHOW : SW_HIDE);
-    if (tab_ == 1) Layout();
+    if (focused >= 0 && SendMessageW(caseList_, LB_GETCURSEL, 0, 0) == LB_ERR)
+        SendMessageW(caseList_, LB_SETCURSEL, focused, 0);
     InvalidateRect(caseList_, nullptr, FALSE);
 }
 
@@ -254,6 +291,7 @@ void BoardSmokePane::Refresh() {
     const auto previousRun = view_.startedAt;
     const bool updated = test_->Snapshot(view_);
     if (previousRun != view_.startedAt) {
+        expandedCase_ = SIZE_MAX;
         SendMessageW(caseList_, LB_RESETCONTENT, 0, 0);
         stageScroll_ = 0;
         visiblePhase_ = SIZE_MAX;
@@ -262,11 +300,11 @@ void BoardSmokePane::Refresh() {
     using Control = BoardSmokeTest::Control;
     const auto control = test_->RunControl();
     const bool closing = control == Control::CancelRequested || control == Control::Finishing;
-    SetText(action_, !running ? L"开始测试" : control == Control::Paused ? L"继续测试" :
+    SetText(action_, !running ? (singleRun && !blocker_.empty() ? L"选择工序" : L"开始测试") : control == Control::Paused ? L"继续测试" :
                      control == Control::PauseRequested ? L"撤回暂停" : L"暂停测试");
     const bool valid = BoardSmokeTest::ValidSource(WideToMultiByte(Text(repo_), CP_UTF8),
                                                    WideToMultiByte(Text(ref_).empty() ? L"HEAD" : Text(ref_), CP_UTF8));
-    EnableWindow(action_, running ? !closing : blocker_.empty() && valid);
+    EnableWindow(action_, running ? !closing : singleRun || (blocker_.empty() && valid));
     EnableWindow(cancel_, running && !closing);
     EnableWindow(save_, view_.startedAt != 0);
     for (auto selector : selectors_) EnableWindow(selector, !running);
@@ -282,13 +320,10 @@ void BoardSmokePane::Refresh() {
                          running && control == Control::Paused ? L"已暂停" :
                          running && control == Control::CancelRequested ? L"正在取消，等待当前操作收尾" :
                          running && control == Control::Finishing ? L"正在收尾" :
-                         !notice_.empty() ? notice_ : running ? progress : view_.finished ? view_.stage : L"";
+                         !notice_.empty() ? notice_ : running ? progress : view_.finished ? view_.stage :
+                         !blocker_.empty() ? blocker_ : !valid ? L"填写有效的仓库地址和分支或提交" : L"";
     SetText(hint_, message);
-    if (tab_ == 0)
-        SetText(evidenceHint_, evidenceSerial_);
-    else if (tab_ == 2)
-        SetText(evidenceHint_, L"");
-    else {
+    if (tab_ == 1) {
         int passed = 0, failed = 0, pending = 0;
         for (const auto &row : view_.results) {
             if (row.state == BoardSmokeTest::State::Passed)
@@ -300,7 +335,8 @@ void BoardSmokePane::Refresh() {
         }
         SetText(caseSummary_[0], std::to_wstring(passed) + L" 通过");
         SetText(caseSummary_[1], std::to_wstring(failed) + L" 失败");
-        SetText(caseSummary_[2], std::to_wstring(pending) + (view_.finished ? L" 未执行" : L" 待执行"));
+        const bool planned = view_.finished && view_.stage == L"单步通过" && !view_.results.empty();
+        SetText(caseSummary_[2], std::to_wstring(pending) + (view_.finished && !planned ? L" 未执行" : L" 待执行"));
     }
     if (updated)
         SetText(log_, view_.log);
@@ -316,7 +352,7 @@ void BoardSmokePane::Refresh() {
         else if (bottom > stageScroll_ + bounds.bottom)
             stageScroll_ = bottom - bounds.bottom;
     }
-    if (updated || previousResults != view_.resultsRevision)
+    if (updated || previousResults != view_.resultsRevision || showingExamples_ != (&DisplayCases() != &view_.results))
         FillReport();
     if (updated || previousControl_ != control)
         InvalidateRect(stages_, nullptr, FALSE);
@@ -356,6 +392,7 @@ void BoardSmokePane::Layout() {
         const int x = left + (i % 2 ? half + gap : 0);
         place(labels[i], x, y, half, line);
         place(selectors_[i], x, y + line, half, D(156));
+        if (i == 0) place(server_, x, y + line, half, field);
         if (i % 2) y += line + field + D(8);
     }
     const int actionWidth = (std::min)(D(104), input / 3);
@@ -370,8 +407,9 @@ void BoardSmokePane::Layout() {
     y += line + D(8);
     place(stages_, left, y, input, r.bottom - left - y);
     place(splitter_, divider_, 0, gap, r.bottom);
-    toolsFrame_ = {rightFrame, inset, r.right - inset, D(81)};
-    terminalFrame_ = {rightFrame, D(89), r.right - inset, r.bottom - inset};
+    const bool wrapSummary = tab_ == 1 && output < D(522);
+    toolsFrame_ = {rightFrame, inset, r.right - inset, wrapSummary ? D(84) : D(56)};
+    terminalFrame_ = {rightFrame, toolsFrame_.bottom + D(8), r.right - inset, r.bottom - inset};
     int tabX = right;
     const int tabWidths[] = {D(52), D(64), D(82)};
     for (size_t i = 0; i < tabs_.size(); ++i) {
@@ -379,16 +417,13 @@ void BoardSmokePane::Layout() {
         tabX += tabWidths[i] + D(3);
     }
     place(save_, right + output - D(30), D(20), D(30), D(28));
-    place(evidenceHint_, right, D(54), output, line);
     for (size_t i = 0; i < caseSummary_.size(); ++i)
-        place(caseSummary_[i], right + static_cast<int>(i) * D(74), D(54), D(68), D(20));
+        place(caseSummary_[i], (wrapSummary ? right : right + output - D(306)) + static_cast<int>(i) * D(90),
+              wrapSummary ? D(50) : D(21), D(82), D(26));
     const int bodyTop = terminalFrame_.top;
     const int bodyHeight = (std::max)(1L, terminalFrame_.bottom - terminalFrame_.top);
-    const int listHeight = view_.results.empty() ? bodyHeight :
-        (std::min)(bodyHeight * 3 / 5, static_cast<int>(view_.results.size()) * D(40) + D(8));
     place(log_, rightFrame, bodyTop, terminalFrame_.right - rightFrame, bodyHeight);
-    place(caseList_, right, bodyTop + D(8), output, listHeight - D(16));
-    place(report_, right, bodyTop + listHeight + D(8), output, bodyHeight - listHeight - D(16));
+    place(caseList_, right, bodyTop + D(8), output, bodyHeight - D(16));
     InvalidateRect(window_, nullptr, FALSE);
 }
 
@@ -400,12 +435,18 @@ void BoardSmokePane::Draw(HDC dc) {
     HBRUSH brush = CreateSolidBrush(colors.window);
     FillRect(paint.Dc(), &r, brush);
     DeleteObject(brush);
-    UiCardBox(paint.Dc(), {0, 0, divider_, r.bottom}, UiAiTheme(dark_).surface, UiPanelBorder(dark_), D(12), dark_);
-    UiCardBox(paint.Dc(), {divider_ + D(12), 0, r.right, r.bottom}, UiAiTheme(dark_).surface, UiPanelBorder(dark_), D(12), dark_);
-    for (const auto& frame : {configFrame_, flowFrame_, toolsFrame_})
-        if (frame.bottom > frame.top && frame.right > frame.left)
-            UiCardBox(paint.Dc(), frame, colors.surface, UiPanelBorder(dark_), D(8), dark_);
-    if (tab_ == 1) UiBox(paint.Dc(), terminalFrame_, colors.field, colors.border, D(8));
+    const auto radius = UiCardRadius(dpi_);
+    UiCardBox(paint.Dc(), {0, 0, divider_, r.bottom}, colors.surface, UiPanelBorder(dark_), radius, dark_);
+    UiCardBox(paint.Dc(), {divider_ + DividerGap(), 0, r.right, r.bottom}, colors.surface, UiPanelBorder(dark_), radius, dark_);
+    const auto dividerInk = UiPanelBorder(dark_);
+    const auto line = CreateSolidBrush(dividerInk);
+    const RECT configSeparator{configFrame_.left + D(12), flowFrame_.top,
+                               configFrame_.right - D(12), flowFrame_.top + D(1)};
+    const RECT toolSeparator{toolsFrame_.left, toolsFrame_.bottom + D(3),
+                             toolsFrame_.right, toolsFrame_.bottom + D(4)};
+    FillRect(paint.Dc(), &configSeparator, line);
+    FillRect(paint.Dc(), &toolSeparator, line);
+    DeleteObject(line);
     const auto previous = SelectObject(paint.Dc(), font_);
     SetBkMode(paint.Dc(), TRANSPARENT);
     SetTextColor(paint.Dc(), colors.text);
@@ -464,7 +505,7 @@ void BoardSmokePane::DrawStages(const DRAWITEMSTRUCT &item) {
             DrawTextW(dc, duration.c_str(), -1, &time, DT_SINGLELINE | DT_RIGHT | DT_VCENTER);
         }
         std::wstring detail = phase.detail;
-        if (i == 1 && (view_.compile.state != State::Waiting || view_.plan.state != State::Waiting))
+        if (i == static_cast<size_t>(BoardSmokeTest::Phase::Prepare) && (view_.compile.state != State::Waiting || view_.plan.state != State::Waiting))
             detail = L"编译：" + std::wstring(BoardSmokeTest::StateText(view_.compile.state)) + L" · 测试项：" +
                      BoardSmokeTest::StateText(view_.plan.state);
         RECT content{D(38), y + D(22), right - D(8), y + rowHeight - D(8)};
@@ -483,7 +524,7 @@ void BoardSmokePane::DrawButton(const DRAWITEMSTRUCT &item) {
     const auto colors = UiTheme(dark_);
     const bool action = item.CtlID == StartOrStop;
     const bool selected = item.CtlID == static_cast<UINT>(TerminalTab + tab_);
-    const bool primary = action || selected;
+    const bool primary = action || selected || item.CtlID == IDOK;
     const bool enabled = IsWindowEnabled(item.hwndItem) != FALSE;
     const bool pressed = (item.itemState & ODS_SELECTED) != 0;
     const bool hovered = GetPropW(item.hwndItem, Ui::HoverProperty) != nullptr;
@@ -520,6 +561,105 @@ void BoardSmokePane::DrawButton(const DRAWITEMSTRUCT &item) {
     UiButtonKeyboardFocus(dc, item.rcItem, item.itemState, dpi_, UiFocusInk(dark_, primary));
 }
 
+void BoardSmokePane::DrawCase(const DRAWITEMSTRUCT& item) {
+    UiBufferedPaint paint(item.hDC, item.rcItem);
+    const auto dc = paint.Dc();
+    FillRect(dc, &item.rcItem, outputBrush_);
+    if (item.itemID >= caseRows_.size()) return;
+    const auto [index, stepIndex] = caseRows_[item.itemID];
+    const auto& cases = DisplayCases();
+    if (index >= cases.size()) return;
+    const auto& row = cases[index];
+    const auto colors = UiTheme(dark_);
+    const auto oldFont = SelectObject(dc, font_);
+    SetBkMode(dc, TRANSPARENT);
+    auto text = [&](const std::wstring& value, RECT bounds, COLORREF ink) {
+        SetTextColor(dc, ink);
+        DrawTextW(dc, value.c_str(), -1, &bounds, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+    };
+    const int top = item.rcItem.top, left = item.rcItem.left + D(2), right = item.rcItem.right - D(16);
+    const bool expanded = expandedCase_ == index;
+    const auto statusColor = [&](BoardSmokeTest::State state) {
+        using State = BoardSmokeTest::State;
+        if (state == State::Failed) return colors.danger;
+        if (state == State::Passed) return dark_ ? RGB(92, 218, 146) : RGB(25, 124, 72);
+        if (state == State::Running) return UiAccentInk(dark_);
+        return colors.muted;
+    };
+    if (stepIndex < 0) {
+        const auto ink = expanded ? RGB(255, 255, 255) : colors.text;
+        const auto fill = expanded ? colors.accent : colors.raised;
+        UiBox(dc, {left, top + D(4), right, top + D(54)}, fill, fill, UiCardRadius(dpi_));
+        caseIcons_.Draw(dc, ToolbarIcon::Cmd, {left + D(12), top + D(19), left + D(30), top + D(37)}, dark_ || expanded);
+        text(row.name, {left + D(40), top + D(7), right - D(34), top + D(28)}, ink);
+        const auto dot = expanded ? RGB(185, 210, 255) : statusColor(row.state);
+        UiBox(dc, {left + D(40), top + D(35), left + D(47), top + D(42)}, dot, dot, D(4));
+        const auto count = (std::max)(size_t{1}, row.instructions.size());
+        const auto label = std::wstring(showingExamples_ ? L"仅供预览" : BoardSmokeTest::StateText(row.state)) +
+                           L" · " + std::to_wstring(count) + L" 条指令";
+        text(label, {left + D(55), top + D(28), right - D(34), top + D(49)}, expanded ? ink : colors.muted);
+        UiDrawGlyph(dc, {right - D(26), top + D(20), right - D(12), top + D(34)}, ink,
+                    expanded ? UiGlyph::ChevronUp : UiGlyph::ChevronDown);
+    } else {
+        const auto& step = row.instructions.empty() ? row : row.instructions[stepIndex];
+        RECT strip{left + D(18), top, right - D(8), item.rcItem.bottom - D(5)};
+        const RECT rule{strip.left, top + D(7), strip.left + D(1), strip.bottom};
+        const auto separator = CreateSolidBrush(UiPanelBorder(dark_));
+        FillRect(dc, &rule, separator);
+        DeleteObject(separator);
+        const int x = strip.left + D(14), edge = strip.right - D(12);
+        text(std::to_wstring(stepIndex + 1) + L".  " + step.command,
+             {x, top + D(7), edge, top + D(27)}, colors.text);
+        text(L"预期   " + step.expected, {x, top + D(29), edge, top + D(47)}, colors.muted);
+        text(L"回显   " + (step.actual.empty() ? L"尚无回显" : step.actual),
+             {x, top + D(47), edge, top + D(65)}, colors.text);
+        const auto evidence = std::wstring(showingExamples_ ? L"示例" : BoardSmokeTest::StateText(step.state)) +
+                              (step.source.empty() ? L"" : L" · " + step.source);
+        text(evidence, {x, top + D(65), edge, top + D(83)}, statusColor(step.state));
+    }
+    SelectObject(dc, oldFont);
+}
+
+LRESULT CALLBACK BoardSmokePane::CaseProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
+    auto* self = reinterpret_cast<BoardSmokePane*>(data);
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, CaseProc, id);
+    if (msg == WM_MOUSEWHEEL) {
+        const int top = static_cast<int>(SendMessageW(hwnd, LB_GETTOPINDEX, 0, 0));
+        const int last = static_cast<int>(self->caseRows_.size()) - 1;
+        if (last >= 0) SendMessageW(hwnd, LB_SETTOPINDEX, std::clamp(top - GET_WHEEL_DELTA_WPARAM(w) / WHEEL_DELTA * 2, 0, last), 0);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+    if (msg == WM_KEYDOWN && (w == VK_RETURN || w == VK_SPACE)) {
+        SendMessageW(self->window_, WM_COMMAND, MAKEWPARAM(CaseList, LBN_SELCHANGE), reinterpret_cast<LPARAM>(hwnd));
+        return 0;
+    }
+    const auto result = DefSubclassProc(hwnd, msg, w, l);
+    if (msg == WM_PAINT && !self->caseRows_.empty()) {
+        RECT bounds{};
+        GetClientRect(hwnd, &bounds);
+        int total = 0, offset = 0;
+        const auto top = SendMessageW(hwnd, LB_GETTOPINDEX, 0, 0);
+        for (size_t i = 0; i < self->caseRows_.size(); ++i) {
+            const auto height = static_cast<int>(SendMessageW(hwnd, LB_GETITEMHEIGHT, i, 0));
+            total += height;
+            if (static_cast<LRESULT>(i) < top) offset += height;
+        }
+        if (total > bounds.bottom && bounds.bottom > 0) {
+            const int thumb = (std::min)(static_cast<int>(bounds.bottom), (std::max)(self->D(28), MulDiv(bounds.bottom, bounds.bottom, total)));
+            const int scrollRange = total - static_cast<int>(bounds.bottom);
+            const int y = MulDiv((std::min)(offset, scrollRange), bounds.bottom - thumb, scrollRange);
+            const auto dc = GetDC(hwnd);
+            if (dc) {
+                UiDrawScrollbarThumb(dc, {bounds.right - self->D(7), y, bounds.right - self->D(2), y + thumb},
+                                     self->dpi_, UiTheme(self->dark_));
+                ReleaseDC(hwnd, dc);
+            }
+        }
+    }
+    return result;
+}
+
 int BoardSmokePane::ConstrainDivider(int pixels) const {
     RECT bounds{};
     GetClientRect(window_, &bounds);
@@ -538,6 +678,135 @@ void BoardSmokePane::MoveDivider(int pixels) {
     splitPermille_ = next;
     Layout();
     if (changed_) changed_();
+}
+
+void BoardSmokePane::EditPrompt(bool readOnly) {
+    struct Template {
+        DLGTEMPLATE dialog{WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_CENTER, 0, 0, 0, 0, 320, 180};
+        WORD menu = 0, cls = 0, title = 0;
+    } resource;
+    struct Context { BoardSmokePane* pane; bool readOnly; } context{this, readOnly};
+    UiDialogBoxIndirectOwned(GetModuleHandleW(nullptr), &resource.dialog, GetAncestor(window_, GA_ROOT),
+        [](HWND dialog, UINT msg, WPARAM w, LPARAM l) -> INT_PTR {
+            auto* ctx = reinterpret_cast<Context*>(GetWindowLongPtrW(dialog, DWLP_USER));
+            constexpr int editId = 100, restoreId = 101;
+            if (msg == WM_INITDIALOG) {
+                ctx = reinterpret_cast<Context*>(l);
+                SetWindowLongPtrW(dialog, DWLP_USER, l);
+                const auto phase = static_cast<BoardSmokeTest::Phase>(ctx->pane->selectedStage_);
+                const bool analysis = phase == BoardSmokeTest::Phase::Prepare;
+                SetWindowTextW(dialog, analysis ? (ctx->readOnly ? L"查看 AI 提示词" : L"编辑 AI 提示词") : L"查看工序规则");
+                RECT bounds{};
+                GetClientRect(dialog, &bounds);
+                const int pad = ctx->pane->D(12), height = ctx->pane->D(30), width = ctx->pane->D(90);
+                const int bottom = bounds.bottom - pad - height;
+                auto child = [&](DWORD ex, const wchar_t* cls, const wchar_t* text, DWORD style,
+                                 int id, int x, int y, int cx, int cy) {
+                    const auto control = CreateWindowExW(ex, cls, text, WS_CHILD | WS_VISIBLE | WS_TABSTOP | style,
+                        x, y, cx, cy, dialog, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
+                    SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(ctx->pane->font_), TRUE);
+                    return control;
+                };
+                static constexpr const wchar_t* rules[] = {
+                    L"检查本工序所需的构建工具。整轮运行另外核对所选串口、电源和网卡。",
+                    L"检出所选仓库与版本，记录实际提交。",
+                    L"",
+                    L"校验构建产物并按仓库配置执行部署，记录校验结果。",
+                    L"等待所选板卡的启动就绪标志。",
+                    L"按卡片顺序执行已配置指令，逐条核对实际回显。",
+                    L"结束测试，回读并记录电源状态。"
+                };
+                const auto edit = child(0, L"EDIT", analysis ? ctx->pane->analysisPrompt_.c_str() : rules[ctx->pane->selectedStage_],
+                    ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL | (ctx->readOnly ? ES_READONLY : 0),
+                    editId, pad, pad, bounds.right - 2 * pad, bottom - 2 * pad);
+                SendMessageW(edit, EM_SETLIMITTEXT, 4096, 0);
+                UiStyleField(edit, &ctx->pane->fields_);
+                UiSetControlBackdrop(edit, UiTheme(ctx->pane->dark_).surface);
+                auto button = [&](const wchar_t* text, int id, int x) {
+                    UiStyleButton(child(0, L"BUTTON", text, BS_OWNERDRAW, id, x, bottom, width, height));
+                };
+                button(L"关闭", IDCANCEL, bounds.right - pad - width);
+                if (!ctx->readOnly) {
+                    button(L"保存", IDOK, bounds.right - 2 * (pad + width));
+                    button(L"恢复默认", restoreId, pad);
+                }
+                SetFocus(edit);
+                SendMessageW(edit, EM_SETSEL, 0, 0);
+                return FALSE;
+            }
+            if (msg == WM_DRAWITEM && ctx) {
+                ctx->pane->DrawButton(*reinterpret_cast<const DRAWITEMSTRUCT*>(l));
+                return TRUE;
+            }
+            if (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(w) == IDCANCEL)) { UiEndOwnedDialog(dialog, IDCANCEL); return TRUE; }
+            if (msg == WM_CTLCOLORDLG || msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORSTATIC) {
+                const auto dc = reinterpret_cast<HDC>(w);
+                if (!ctx) return FALSE;
+                const auto colors = UiTheme(ctx->pane->dark_);
+                const bool field = reinterpret_cast<HWND>(l) == GetDlgItem(dialog, editId);
+                SetTextColor(dc, colors.text);
+                SetBkColor(dc, field ? colors.field : colors.surface);
+                return reinterpret_cast<INT_PTR>(field ? ctx->pane->editBrush_ : ctx->pane->configBrush_);
+            }
+            if (msg == WM_COMMAND && ctx && !ctx->readOnly) {
+                if (LOWORD(w) == restoreId) SetText(GetDlgItem(dialog, editId), BoardSmokeTest::DefaultAnalysisPrompt());
+                else if (LOWORD(w) == IDOK) {
+                    auto prompt = Text(GetDlgItem(dialog, editId));
+                    if (prompt.find_first_not_of(L" \r\n\t") == std::wstring::npos) {
+                        SetFocus(GetDlgItem(dialog, editId));
+                        MessageBeep(MB_ICONWARNING);
+                        return TRUE;
+                    }
+                    ctx->pane->analysisPrompt_ = std::move(prompt);
+                    UiEndOwnedDialog(dialog, IDOK);
+                } else return FALSE;
+                return TRUE;
+            }
+            return FALSE;
+        }, reinterpret_cast<LPARAM>(&context));
+}
+
+void BoardSmokePane::StageMenu(POINT point) {
+    if (point.x == -1 && point.y == -1) {
+        point = {D(12), (std::max)(0, selectedStage_ * D(StageHeight) - stageScroll_) + D(8)};
+        ClientToScreen(stages_, &point);
+    } else {
+        POINT local = point;
+        ScreenToClient(stages_, &local);
+        if (local.y < 0 || local.y + stageScroll_ >= PhaseCount * D(StageHeight)) return;
+        selectedStage_ = (local.y + stageScroll_) / D(StageHeight);
+    }
+    const auto phase = static_cast<BoardSmokeTest::Phase>(selectedStage_);
+    const bool analysis = phase == BoardSmokeTest::Phase::Prepare;
+    const bool idle = !test_->Running();
+    const auto menu = CreatePopupMenu();
+    if (!menu) return;
+    AppendMenuW(menu, MF_STRING, 1, analysis ? L"查看 AI 提示词" : L"查看工序规则");
+    if (analysis) AppendMenuW(menu, MF_STRING | (idle ? MF_ENABLED : MF_GRAYED), 2, L"编辑 AI 提示词");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | (singleRun && idle && BoardSmokeTest::CanRunSingle(phase) ? MF_ENABLED : MF_GRAYED),
+                3, L"单步运行");
+    const auto action = UiPopupMenu::Track(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, window_, fields_);
+    DestroyMenu(menu);
+    if (action == 1 || action == 2) EditPrompt(action == 1);
+    else if (action == 3 && singleRun && !test_->Running()) singleRun(Text(repo_), Text(ref_), phase);
+}
+
+void BoardSmokePane::RunMenu() {
+    const auto menu = CreatePopupMenu();
+    if (!menu) return;
+    using Phase = BoardSmokeTest::Phase;
+    AppendMenuW(menu, MF_STRING, 1, L"检查构建环境");
+    AppendMenuW(menu, MF_STRING, 2, L"拉取源码");
+    AppendMenuW(menu, MF_STRING, 3, L"生成测试项");
+    RECT bounds{};
+    GetWindowRect(action_, &bounds);
+    const auto choice = TrackPopupMenu(menu, TPM_RETURNCMD, bounds.left, bounds.bottom, 0, window_, nullptr);
+    DestroyMenu(menu);
+    if (choice >= 1 && choice <= 3 && !test_->Running()) {
+        constexpr Phase phases[]{Phase::Environment, Phase::Fetch, Phase::Prepare};
+        singleRun(Text(repo_), Text(ref_), phases[choice - 1]);
+    }
 }
 
 LRESULT CALLBACK BoardSmokePane::StageProc(HWND hwnd, UINT message, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
@@ -587,8 +856,20 @@ LRESULT CALLBACK BoardSmokePane::StageProc(HWND hwnd, UINT message, WPARAM w, LP
         }
         return DefSubclassProc(hwnd, message, w, l);
     }
-    if (message == WM_LBUTTONDOWN)
+    if (message == WM_LBUTTONDOWN) {
         SetFocus(hwnd);
+        self->selectedStage_ = std::clamp((GET_Y_LPARAM(l) + self->stageScroll_) / self->D(StageHeight), 0, PhaseCount - 1);
+    }
+    if (message == WM_CONTEXTMENU) {
+        self->StageMenu({GET_X_LPARAM(l), GET_Y_LPARAM(l)});
+        return 0;
+    }
+    if (message == WM_RBUTTONUP) {
+        POINT point{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+        ClientToScreen(hwnd, &point);
+        self->StageMenu(point);
+        return 0;
+    }
     if (message == WM_GETDLGCODE)
         return DLGC_WANTARROWS;
     if (message == WM_MOUSEWHEEL)
@@ -651,36 +932,24 @@ LRESULT CALLBACK BoardSmokePane::Proc(HWND hwnd, UINT message, WPARAM w, LPARAM 
         const auto &item = *reinterpret_cast<DRAWITEMSTRUCT *>(l);
         if (item.CtlID == Stages)
             self->DrawStages(item);
-        else if (item.CtlID == CaseList || (item.CtlID >= CasePassed && item.CtlID <= CasePending)) {
+        else if (item.CtlID == CaseList) self->DrawCase(item);
+        else if (item.CtlID >= CasePassed && item.CtlID <= CasePending) {
             const auto colors = UiTheme(self->dark_);
-            const bool list = item.CtlID == CaseList;
             UiBufferedPaint paint(item.hDC, item.rcItem);
             auto dc = paint.Dc();
             FillRect(dc, &item.rcItem, self->outputBrush_);
             RECT card = item.rcItem;
-            std::wstring label;
+            const auto label = Text(item.hwndItem);
             COLORREF ink = colors.muted;
-            if (list && item.itemID < self->view_.results.size()) {
-                const auto& row = self->view_.results[item.itemID];
-                label = row.name + L" · " + BoardSmokeTest::StateText(row.state);
-                if (row.state == BoardSmokeTest::State::Failed) ink = colors.danger;
-                else if (row.state == BoardSmokeTest::State::Passed)
-                    ink = self->dark_ ? RGB(92,218,146) : RGB(25,124,72);
-                else if (row.state == BoardSmokeTest::State::Running) ink = UiAccentInk(self->dark_);
-                InflateRect(&card, -self->D(2), -self->D(3));
-            } else if (!list) {
-                label = Text(item.hwndItem);
-                if (item.CtlID == CaseFailed) ink = colors.danger;
-                if (item.CtlID == CasePassed) ink = self->dark_ ? RGB(92,218,146) : RGB(25,124,72);
-            }
+            if (item.CtlID == CaseFailed) ink = colors.danger;
+            if (item.CtlID == CasePassed) ink = self->dark_ ? RGB(92,218,146) : RGB(25,124,72);
             if (!label.empty()) {
-                const auto fill = (item.itemState & ODS_SELECTED) ? colors.accentSoft : colors.raised;
-                UiBox(dc, card, fill, colors.border, list ? self->D(8) : UiCapsuleRadius(card));
-                if (list) InflateRect(&card, -self->D(9), 0);
+                UiBox(dc, card, colors.raised, colors.border, UiCapsuleRadius(card));
+                InflateRect(&card, -self->D(8), 0);
                 const auto font = SelectObject(dc, self->font_);
                 SetBkMode(dc, TRANSPARENT);
                 SetTextColor(dc, ink);
-                DrawTextW(dc, label.c_str(), -1, &card, (list ? DT_LEFT : DT_CENTER) |
+                DrawTextW(dc, label.c_str(), -1, &card, DT_CENTER |
                           DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
                 SelectObject(dc, font);
             }
@@ -706,18 +975,27 @@ LRESULT CALLBACK BoardSmokePane::Proc(HWND hwnd, UINT message, WPARAM w, LPARAM 
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT: {
         const auto item = reinterpret_cast<HWND>(l);
-        const bool edit = item == self->repo_ || item == self->ref_ || item == self->log_ || item == self->report_;
-        const bool output = item == self->log_ || item == self->report_ || item == self->evidenceHint_;
+        const bool edit = item == self->repo_ || item == self->ref_ || item == self->server_ || item == self->log_;
         const auto colors = UiTheme(self->dark_);
         const auto dc = reinterpret_cast<HDC>(w);
         SetTextColor(dc, colors.text);
         SetBkColor(dc, edit ? UiTheme(self->dark_).field : colors.surface);
         if (edit)
             return reinterpret_cast<LRESULT>(self->editBrush_);
-        return reinterpret_cast<LRESULT>(output ? self->outputBrush_ : self->configBrush_);
+        return reinterpret_cast<LRESULT>(self->configBrush_);
     }
     case WM_COMMAND:
-        if (LOWORD(w) == CaseList && HIWORD(w) == LBN_SELCHANGE) { self->FillReport(); return 0; }
+        if (LOWORD(w) == CaseList && HIWORD(w) == LBN_SELCHANGE) {
+            const auto selected = SendMessageW(self->caseList_, LB_GETCURSEL, 0, 0);
+            if (selected >= 0 && static_cast<size_t>(selected) < self->caseRows_.size()) {
+                const auto [index, step] = self->caseRows_[selected];
+                if (step < 0) {
+                    self->expandedCase_ = self->expandedCase_ == index ? SIZE_MAX : index;
+                    self->FillReport();
+                }
+            }
+            return 0;
+        }
         if (HIWORD(w) == CBN_SELCHANGE && LOWORD(w) >= SelectFirst && LOWORD(w) < SelectFirst + 4) {
             const size_t field = LOWORD(w) - SelectFirst;
             const auto index = SendMessageW(self->selectors_[field], CB_GETCURSEL, 0, 0);
@@ -737,7 +1015,8 @@ LRESULT CALLBACK BoardSmokePane::Proc(HWND hwnd, UINT message, WPARAM w, LPARAM 
                     self->test_->TogglePause();
                 } else {
                     self->notice_.clear();
-                    self->start_(Text(self->repo_), Text(self->ref_));
+                    if (self->singleRun && !self->blocker_.empty()) self->RunMenu();
+                    else self->start_(Text(self->repo_), Text(self->ref_));
                 }
                 self->Refresh();
                 return 0;

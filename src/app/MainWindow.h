@@ -224,15 +224,19 @@ private:
     void TouchPowerTestActivity();
     void SwitchSession(size_t index, SessionFocus focus = SessionFocus::Terminal);
     void ShowPowerPage();
-    void ShowBoardSmokePage();
+    void ShowBoardSmokePage(bool connect = true);
     void SelectBoardSmokeTarget(const NavItem&);
     void RefreshBoardSmokeTargets();
-    void StartBoardSmokeTest(const std::wstring&, const std::wstring&);
+    void StartBoardSmokeTest(const std::wstring&, const std::wstring&, BoardSmokeTest::Phase = BoardSmokeTest::Phase::Count);
     void ShowAiPage(bool connect = true);
     Json AiDeviceRequest(const std::string&, const Json&);
     Json AiDeviceRequestForCard(std::uint64_t cardId, const std::string&, const Json&);
     SessionState* FindSession(std::uint64_t id);
     bool SendBytesToActive(const Bytes& data, bool localEcho, const std::wstring& echoedText = {}, std::function<bool()> allowed = {});
+    SessionState* TerminalInputSession();
+    UINT TerminalInputCodePage(const SessionState&) const;
+    bool SendBytesToSession(SessionState&, const Bytes&, bool localEcho, const std::wstring& echoedText = {},
+                            std::function<bool()> allowed = {});
     void SendTerminalCharacter(wchar_t character);
     void SendTerminalText(const std::wstring& text);
     void SendTerminalKey(WPARAM key, bool shift, bool control, bool alt);
@@ -299,6 +303,7 @@ private:
     void ShowSettings();
     void ExecuteTerminalAction(UINT command, HWND owner = nullptr);
     UINT SelectedCodePage() const;
+    std::string EncodeTerminalText(const std::wstring&, UINT page, int mode);
     std::string EncodeTerminalText(const std::wstring &);
     static std::wstring LineEnding(int index);
     std::wstring SelectedLineEnding() const { return LineEnding(lineEndingIndex_); }
@@ -495,6 +500,7 @@ private:
         std::uint64_t durationMs = 0;
     };
     struct AiCardState {
+        bool boardSmoke = false;
         std::uint64_t id = 0;
         std::wstring customTitle;
         std::unique_ptr<AiPane> pane;
@@ -545,6 +551,8 @@ private:
     bool powerVisible_ = false;
     bool boardSmokeVisible_ = false;
     std::uint64_t boardSmokeSerialId_ = 0, boardSmokeAiId_ = 0;
+    std::uint64_t boardTerminalGeneration_ = 0, boardTerminalInputId_ = 0;
+    std::weak_ptr<IConnection> boardTerminalConnection_;
     std::string boardSmokePowerId_;
     std::vector<std::string> boardSmokeAddresses_;
     std::string boardSmokeAddress_;
