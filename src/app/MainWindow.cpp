@@ -215,7 +215,8 @@ enum SettingsControlId {
     IdSettingsAuditExport = 2524,
     IdSettingsAuditClear = 2525,
     IdSettingsTabGeneral = 2530, IdSettingsTabKeys, IdSettingsTabMcp,
-    IdShortcutRecord = 2540, IdShortcutClear = 2550, IdShortcutNote = 2560, IdShortcutEdit = 2570
+    IdShortcutRecord = 2540, IdShortcutClear = 2550, IdShortcutNote = 2560, IdShortcutEdit = 2570,
+    IdShortcutFixedBase = 2600, IdShortcutFixedCount = 12
 };
 
 enum SftpMenuId {
@@ -2883,7 +2884,7 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 KillTimer(window_, ReconnectAllTimerId);
                 const bool live = (pendingSession_ && !aiRemoteConnect_) || powerPane_.HasConnection() ||
                     std::any_of(sessions_.begin(), sessions_.end(), [](const auto& s) { return !s->disconnected; });
-                if (!live) return 0;
+                if (!live && !UiTryAcquireActionCooldown(disconnectButton_, IdDisconnectAll, 250)) return 0;
                 if (live && !ConfirmActiveTransfers(L"断开全部连接", false)) return 0;
                 DisconnectNonAiConnections();
             }
@@ -4379,7 +4380,8 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
         return;
     }
 
-    if (item.CtlType == ODT_STATIC && item.CtlID >= IdShortcutRecord && item.CtlID < IdShortcutRecord + shortcuts::Count) {
+    if (item.CtlType == ODT_STATIC && ((item.CtlID >= IdShortcutRecord && item.CtlID < IdShortcutRecord + shortcuts::Count) ||
+        (item.CtlID >= IdShortcutFixedBase && item.CtlID < IdShortcutFixedBase + IdShortcutFixedCount))) {
         HBRUSH outsideBrush = CreateSolidBrush(colors.panel);
         FillRect(dc, &rect, outsideBrush);
         DeleteObject(outsideBrush);
@@ -4483,7 +4485,8 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
             return;
         }
         if (id == IdDisconnectAll || id == IdReconnectAll) {
-            const COLORREF ink=!enabled?colors.muted:id==IdReconnectAll?(darkMode_?RGB(48,209,88):RGB(28,137,61)):colors.danger;
+            const bool close = id == IdDisconnectAll && GetPropW(item.hwndItem, L"SerialCtl.BatchClose") != nullptr;
+            const COLORREF ink=!enabled?colors.muted:id==IdReconnectAll?(darkMode_?RGB(48,209,88):RGB(28,137,61)):close?colors.muted:colors.danger;
             const auto v=UiFlatIconVisual(UiTheme(darkMode_),colors.panel,enabled,pressed,hovered);
             if(v.fill!=colors.panel) UiRoundedSurface(dc,rect,v.fill,v.fill,UiCapsuleRadius(rect),Ui::Dpi);
             UiDrawButtonGlyph(dc,item,ink,Ui::Dpi);
@@ -5424,8 +5427,8 @@ void MainWindow::ConfigureConnectionDialog(HWND dialog, bool initialize) {
         dialogHeight = 88;
     }
     moveSerial(IDC_DIALOG_ERROR, margin, errorY, fullWidth, errorHeight);
-    moveSerial(IDCANCEL, share && serialLocation ? margin : dialogWidth - 156, buttonY, share && serialLocation ? 66 : 68, 18);
-    moveSerial(IDOK, share && serialLocation ? 160 : dialogWidth - 80, buttonY, share && serialLocation ? 66 : 68, 18);
+    moveSerial(IDCANCEL, serialLocation ? margin : dialogWidth - 156, buttonY, serialLocation ? 66 : 68, 18);
+    moveSerial(IDOK, serialLocation ? 160 : dialogWidth - 80, buttonY, serialLocation ? 66 : 68, 18);
     moveSerial(IDC_REMOTE_SERIAL_CONNECT_ALL, 86, buttonY, 66, 18);
     EnableWindow(GetDlgItem(dialog, IDC_REMOTE_SERIAL_CONNECT_ALL), FALSE);
     ResizeDialogClientDlu(dialog, dialogWidth, dialogHeight);
@@ -6094,7 +6097,14 @@ void MainWindow::RefreshConnectionActions() {
     bool live=powerPane_.HasConnection()||(pendingSession_&&!aiRemoteConnect_);
     bool busy=disconnectAllPending_||connectionCleanup_.Busy()||cancelledConnectionPending_;
     for(const auto& session:sessions_) {live|=!session->disconnected; busy|=session->disconnecting;}
-    EnableWindow(disconnectAllButton_,!busy&&live&&!boardSmokeTest_.Running());
+    const bool closable = std::any_of(sessions_.begin(), sessions_.end(), [](const auto& s) { return s && s->disconnected; }) ||
+                          (powerPageOpened_ && !powerPane_.HasConnection());
+    const auto label = live ? L"断开所有连接（不含 AI 和测试）" : L"关闭已断开的卡片（不含 AI 和测试）";
+    SetWindowTextW(disconnectAllButton_, label);
+    UiSetButtonGlyph(disconnectAllButton_, live ? UiGlyph::Disconnect : UiGlyph::Close, label);
+    if (live) RemovePropW(disconnectAllButton_, L"SerialCtl.BatchClose");
+    else SetPropW(disconnectAllButton_, L"SerialCtl.BatchClose", reinterpret_cast<HANDLE>(1));
+    EnableWindow(disconnectAllButton_,!busy&&(live||closable)&&!boardSmokeTest_.Running());
     const bool disconnected = std::any_of(sessions_.begin(), sessions_.end(), [](const auto& s) { return s && s->disconnected && !s->disconnecting; }) ||
         (powerPageOpened_ && !powerPane_.HasConnection());
     EnableWindow(reconnectAllButton_, !busy && !pendingSession_ && !reconnectAllActive_ && disconnected && !boardSmokeTest_.Running());
@@ -6137,6 +6147,25 @@ void MainWindow::ContinueReconnectAll() {
 
 void MainWindow::DisconnectNonAiConnections() {
     if (connectionCleanup_.Busy() || disconnectAllPending_ || boardSmokeTest_.Running()) return;
+    const bool live = (pendingSession_ && !aiRemoteConnect_) || powerPane_.HasConnection() ||
+        std::any_of(sessions_.begin(), sessions_.end(), [](const auto& s) { return s && !s->disconnected; });
+    if (!live) {
+        std::vector<std::uint64_t> ids;
+        const auto activeId = activeSession_ ? activeSession_->id : 0;
+        for (const auto& session : sessions_)
+            if (session && session->disconnected && session->id != activeId) ids.push_back(session->id);
+        if (activeId && FindSession(activeId) && FindSession(activeId)->disconnected) ids.push_back(activeId);
+        for (const auto id : ids) CloseSession(id);
+        if (powerPageOpened_ && !powerPane_.HasConnection()) {
+            powerPageOpened_ = false;
+            if (powerVisible_) { powerVisible_ = false; ShowWindow(powerPane_.Handle(), SW_HIDE); }
+        }
+        RefreshConnectionList(); RefreshConnectionActions(); SyncTerminalVisibility();
+        RECT bounds{}; GetClientRect(window_, &bounds); LayoutControls(bounds.right, bounds.bottom);
+        OperationAuditLogger::Instance().Record("MANUAL", "session.close_all", "all", "count=" + std::to_string(ids.size()));
+        AppendStatus(L"已关闭断开的连接卡片。", false);
+        return;
+    }
     xfer_.Cancel();
     sftp_.CancelIo();
     const auto macroSession = macro_.Running() ? macro_.Session() : 0;
@@ -8548,24 +8577,28 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
             add(L"BUTTON", L"清除", IdShortcutClear + i, 362, y, 60, 28, button);
         }
         add(L"STATIC", L"", IdShortcutNote, 16, 172, 404, 40);
-        add(L"STATIC", L"F2", -1, 16, 224, 404, 24);
-        HWND f2 = add(WC_COMBOBOXW, L"", IdShortcutMode, 16, 252, 260, 112,
+        add(L"STATIC", L"F2 模式", -1, 16, 224, 130, 28, SS_CENTERIMAGE | SS_NOPREFIX);
+        HWND f2 = add(WC_COMBOBOXW, L"", IdShortcutMode, 154, 224, 268, 112,
             CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_TABSTOP);
         for (const wchar_t* item : {L"自定义模式（发送 232start）", L"正常模式（原生 F2）"})
             SendMessageW(f2, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item));
         SendMessageW(f2, CB_SETCURSEL, self->serialF2CustomEnabled_ ? 0 : 1, 0);
-        add(L"BUTTON", L"恢复默认", IdShortcutReset, 16, 296, 120, 32, button);
+        add(L"BUTTON", L"恢复默认", IdShortcutReset, 154, 264, 120, 32, button);
         add(L"STATIC", L"其他快捷键", -1, 440, 12, 400, 24);
-        const wchar_t* fixedShortcuts[] = {
-            L"Ctrl+O：导入命令笔记（编辑区）", L"Ctrl+A：全选（编辑区）",
-            L"Ctrl+Enter：执行命令（编辑区）", L"Ctrl+F：查找终端",
-            L"Ctrl+Shift+A：发送选区到 AI", L"Ctrl+C：复制选区 / 终端中断",
-            L"Ctrl+V：粘贴（编辑区）", L"Ctrl+Shift+V / Shift+Insert：粘贴（终端）",
-            L"Ctrl+F6 / Ctrl+Shift+F6：切换窗格", L"Ctrl+L / Delete：SFTP 路径 / 删除",
-            L"Ctrl+X / Z / Y：剪切 / 撤销 / 重做（编辑区）", L"F2：串口快捷操作"
+        const std::pair<const wchar_t*, const wchar_t*> fixedShortcuts[] = {
+            {L"导入命令笔记（编辑区）", L"Ctrl+O"}, {L"全选（编辑区）", L"Ctrl+A"},
+            {L"执行命令（编辑区）", L"Ctrl+Enter"}, {L"查找终端", L"Ctrl+F"},
+            {L"发送选区到 AI", L"Ctrl+Shift+A"}, {L"复制选区 / 中断", L"Ctrl+C"},
+            {L"粘贴（编辑区）", L"Ctrl+V"}, {L"粘贴（终端）", L"Ctrl+Shift+V / Shift+Insert"},
+            {L"切换窗格", L"Ctrl+F6 / Ctrl+Shift+F6"}, {L"SFTP 路径 / 删除", L"Ctrl+L / Delete"},
+            {L"剪切 / 撤销 / 重做", L"Ctrl+X / Z / Y"}, {L"串口快捷操作", L"F2"}
         };
-        for (size_t i = 0; i < std::size(fixedShortcuts); ++i)
-            add(L"STATIC", fixedShortcuts[i], -1, 440, 44 + static_cast<int>(i) * 26, 400, 24, SS_CENTERIMAGE | SS_NOPREFIX);
+        static_assert(std::size(fixedShortcuts) == IdShortcutFixedCount);
+        for (size_t i = 0; i < std::size(fixedShortcuts); ++i) {
+            const int y = 44 + static_cast<int>(i) * 26;
+            add(L"STATIC", fixedShortcuts[i].first, -1, 440, y, 156, 24, SS_CENTERIMAGE | SS_NOPREFIX);
+            add(L"STATIC", fixedShortcuts[i].second, IdShortcutFixedBase + static_cast<int>(i), 604, y, 236, 24, SS_OWNERDRAW);
+        }
 
         page = 2;
         add(L"BUTTON", L"启用 MCP 网络访问", IdSettingsMcpEnabled, 16, 12, 404, 28, check);

@@ -337,6 +337,14 @@ struct AiDeviceTestAccess {
                 Require(IsWindowVisible(GetDlgItem(h, 2543)) &&
                         MainWindow::ControlText(GetDlgItem(h, 2543)) == L"Ctrl+O" &&
                         IsWindowVisible(GetDlgItem(h, 2573)), "Last log shortcut has a configurable row");
+                Require(IsWindowVisible(GetDlgItem(h, 2600)) && IsWindowVisible(GetDlgItem(h, 2611)) &&
+                        MainWindow::ControlText(GetDlgItem(h, 2600)) == L"Ctrl+O" &&
+                        MainWindow::ControlText(GetDlgItem(h, 2611)) == L"F2",
+                        "Fixed shortcuts use the shared shortcut field layout");
+                RECT lastFixed{}, footerTop{};
+                GetWindowRect(GetDlgItem(h, 2611), &lastFixed);
+                GetWindowRect(GetDlgItem(h, IDOK), &footerTop);
+                Require(lastFixed.bottom <= footerTop.top, "Fixed shortcut list does not overlap the footer");
                 SendMessageW(GetDlgItem(h, 2540), BM_CLICK, 0, 0);
                 Require(MainWindow::ControlText(GetDlgItem(h, 2570)) == L"修改" &&
                         MainWindow::ControlText(GetDlgItem(h, 2540)) == L"Ctrl+S",
@@ -1867,7 +1875,8 @@ struct AiDeviceTestAccess {
                         "Invalid live port lost its unverified identity status");
                 SetDlgItemTextW(network, IDC_HOST, L"127.0.0.1");
                 SetDlgItemTextW(network, IDC_PORT, L"22");
-                Require(!main.ReadConnectionDialog(network, error), "SSH must still require a username");
+                Require(main.ReadConnectionDialog(network, error) && main.pendingUsername_.empty(),
+                        "SSH accepts an empty username for interactive login");
                 SetDlgItemTextW(network, IDC_USER, L"fixture");
                 SetDlgItemTextW(network, IDC_PASSWORD, L"fixture-password");
                 const auto host=L"serialctl-history-ui-"+std::to_wstring(GetCurrentProcessId())+L".invalid";
@@ -3016,17 +3025,15 @@ struct AiDeviceTestAccess {
               "Power pane must notify the main window when the actual disconnect action finishes");
         const auto action = power.Action(actionId);
         Require(action["state"] == "failed" && action["unconfirmedChannels"] == Json::array({1}) &&
-                main.powerPageOpened_ && !IsWindowEnabled(main.disconnectAllButton_),
+                main.powerPageOpened_ && IsWindowEnabled(main.disconnectAllButton_),
                 "Failed OFF releases transport and retains the disconnected card");
         const auto warning = MainWindow::ControlText(main.status_);
         Require(warning.find(L"输出未知 CH1") != std::wstring::npos, "Main window displays the unknown channel");
         ui_test::SaveUiEvidence(main.window_, L"power-disconnect-card-warning.png");
         main.HandleMessage(WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(main.disconnectAllButton_), BN_CLICKED),
                            reinterpret_cast<LPARAM>(main.disconnectAllButton_));
-        Require(main.powerPageOpened_, "Batch disconnect does not close the retained power card");
-        main.HandleMessage(WM_COMMAND, MAKEWPARAM(105, BN_CLICKED), 0); // Individual card close.
         Require(!main.powerPageOpened_ && MainWindow::ControlText(main.status_).find(L"输出未知 CH1") != std::wstring::npos,
-                "Closing cards must leave the warning visible beside the ordinary status");
+                "Second batch action closes the power card but retains its warning");
         main.AppendStatus(L"", false);
         Require(MainWindow::ControlText(main.status_).find(L"输出未知 CH1") != std::wstring::npos,
                 "Ordinary status timeout cannot remove the power warning");
@@ -3075,7 +3082,7 @@ struct AiDeviceTestAccess {
                 main.statusText_.find(L"执行状态未知")!=std::wstring::npos,
                 "Explicit disconnect cleanup preserves accepted-count and unknown-execution warning");
         main.RefreshConnectionActions();
-        Require(IsWindowEnabled(main.reconnectButton_)&&!IsWindowEnabled(main.disconnectButton_),"Stopped card enables batch reconnect and disables batch disconnect");
+        Require(IsWindowEnabled(main.reconnectButton_)&&IsWindowEnabled(main.disconnectButton_),"Stopped card enables batch reconnect and close");
         ui_test::SaveUiEvidence(main.window_,L"connection-retained-native.png");
         const auto oldId=main.sessions_[0]->id;
         // A canceled startup must leave the same disconnected card intact.
@@ -3122,9 +3129,11 @@ struct AiDeviceTestAccess {
         until([&]{return !main.connectionCleanup_.Busy()&&std::all_of(main.sessions_.begin(),main.sessions_.end(),[](const auto& item){return item->disconnected;});},"All resources finish cleanup");
         Require(main.statusIsError_&&main.statusText_.find(L"后续提交已中断（1/2）")!=std::wstring::npos,
                 "All-disconnect cleanup preserves macro interruption instead of generic success");
-        main.RefreshConnectionActions();Require(!IsWindowEnabled(main.disconnectAllButton_) && IsWindowEnabled(main.reconnectButton_),"Batch controls reflect completed cleanup");
+        main.RefreshConnectionActions();Require(IsWindowEnabled(main.disconnectAllButton_) && IsWindowEnabled(main.reconnectButton_),"Batch controls reflect completed cleanup");
         AiPaneTestAccess::SetBusy(*main.FindAiCard(retainedAiId)->pane, false);
-        main.DisconnectAll();Require(main.sessions_.empty(),"Second all action closes stopped cards");
+        main.HandleMessage(WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(main.disconnectAllButton_), BN_CLICKED),
+                           reinterpret_cast<LPARAM>(main.disconnectAllButton_));
+        Require(main.sessions_.empty() && main.FindAiCard(retainedAiId), "Second batch action closes stopped cards but retains AI");
         auto exited=std::make_shared<Transport>();
         auto processRow=std::make_unique<MainWindow::SessionState>();
         processRow->id=900;processRow->mode=4;processRow->name=L"natural exit";
