@@ -968,18 +968,24 @@ int main() {
     Expect(Wait(extended, extended.Submit({{"type", "output"}, {"channels", {1}}, {"enabled", true}}))["state"] == "failed",
            "Output ON is rejected after clear until re-saved");
 
-    // Verify bound remote-power:* client has 1:1 access to batch, output, and clear.
+    // Batch settings stay local; authorized output and clear keep their existing behavior.
     const auto connId = extended.State().at("connectionId").get<std::string>();
-    const auto remoteBatch = Wait(extended, extended.Submit(
-        Json{{"type", "batch"},
-             {"mode", "independent"},
-             {"source", "remote-power:1"},
-             {"settings", Json::array({Json{{"channels", {1}}, {"voltage", 6.0}, {"current", 1.5}}})}},
-        connId, "independent"));
-    Expect(remoteBatch["state"] == "completed" &&
+    const Json localBatch{{"type", "batch"}, {"mode", "independent"}, {"source", "gui"},
+        {"settings", Json::array({Json{{"channels", {1}}, {"voltage", 6.0}, {"current", 1.5}}})}};
+    auto remoteBatch = localBatch;
+    remoteBatch["source"] = "remote-power:1";
+    const auto beforeBatch = extended.State()["channels"][0];
+    const auto denied = extended.Submit(remoteBatch, connId, "independent");
+    const auto afterDenial = extended.State()["channels"][0];
+    Expect(denied.value("error", "") == "Batch parameter updates require local GUI" && !denied.contains("id") &&
+               afterDenial["setVoltage"] == beforeBatch["setVoltage"] &&
+               afterDenial["setCurrent"] == beforeBatch["setCurrent"] && afterDenial["paramsConfirmed"] == false,
+           "Bound remote batch is not queued and does not change parameters");
+    Expect(Wait(extended, extended.Submit(localBatch))["state"] == "completed" &&
                extended.State()["channels"][0]["paramsConfirmed"] == true &&
-               extended.State()["channels"][0]["setVoltage"] == 6.0,
-           "Authorized remote-power client can save batch parameters");
+               extended.State()["channels"][0]["setVoltage"] == 6.0 &&
+               extended.State()["channels"][0]["setCurrent"] == 1.5,
+           "Local GUI batch updates still require successful parameter readback");
     const auto remoteOn = Wait(extended, extended.Submit(
         Json{{"type", "output"}, {"channels", {1}}, {"enabled", true}, {"source", "remote-power:1"}},
         connId, "independent"));

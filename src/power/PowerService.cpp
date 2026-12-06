@@ -596,9 +596,7 @@ Json PowerService::Submit(const Json &command, const std::string &connectionId, 
         if (type == "batch") {
             const auto src = command.value("source", std::string("local"));
             const bool localGui = connectionId.empty() && (src == "local" || src == "gui");
-            const bool remotePower = !connectionId.empty() && src.rfind("remote-power:", 0) == 0;
-            Require(localGui || remotePower,
-                    "Batch parameter updates require local GUI or authorized remote power");
+            Require(localGui, "Batch parameter updates require local GUI");
             Require(command.at("settings").is_array() && !command["settings"].empty() &&
                         command["settings"].size() <= 3,
                     "Invalid parameter batch");

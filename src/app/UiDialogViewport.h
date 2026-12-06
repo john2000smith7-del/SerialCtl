@@ -8,7 +8,7 @@ namespace serialctl {
 class UiDialogViewport {
     struct Item { HWND window; RECT bounds; bool footer; };
     HWND window_;
-    int dpi_, offset_ = 0, maximum_ = 0, viewport_ = 0, content_ = 0, grab_ = 0;
+    int dpi_, offset_ = 0, maximum_ = 0, top_ = 0, viewport_ = 0, content_ = 0, grab_ = 0;
     bool dragging_ = false;
     SIZE naturalSize_{};
     std::vector<Item> items_;
@@ -20,8 +20,9 @@ class UiDialogViewport {
     int D(int value) const { return MulDiv(value, dpi_, 96); }
     RECT Thumb() const {
         RECT r{}; GetClientRect(window_, &r);
-        const int height = std::min(viewport_, std::max(D(28), viewport_ * viewport_ / std::max(1, content_)));
-        const int y = maximum_ ? offset_ * (viewport_ - height) / maximum_ : 0;
+        const int track = viewport_ - top_;
+        const int height = std::min(track, std::max(D(28), track * track / std::max(1, content_ - top_)));
+        const int y = top_ + (maximum_ ? offset_ * (track - height) / maximum_ : 0);
         return {r.right - D(8), y, r.right - D(3), y + height};
     }
     void PaintThumb(HDC dc) const {
@@ -45,19 +46,19 @@ class UiDialogViewport {
         // may close this dialog and delete the viewport: copy the current item,
         // then verify ownership before touching state or advancing its iterator.
         for (const auto item : items_) {
-            if (item.footer || !IsWindow(item.window)) continue;
+            if (item.footer || item.bounds.top < top_ || !IsWindow(item.window)) continue;
             const int naturalY = item.bounds.top - offset_;
             const int height = item.bounds.bottom - item.bounds.top;
-            const bool outside = naturalY >= viewport_ || naturalY + height <= 0;
+            const bool outside = naturalY >= viewport_ || naturalY + height <= top_;
             // Keep offscreen children visible in the native Tab order. An
             // empty window region can still leak direct native painting into
             // the footer (notably under Wine); park it outside the client.
             const int y = naturalY >= viewport_ ? client.bottom + height :
-                          naturalY + height <= 0 ? -height - 1 : naturalY;
+                          naturalY + height <= top_ ? -height - 1 : naturalY;
             SetWindowPos(item.window, nullptr, item.bounds.left, y, 0, 0,
                          SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
             if (!Attached(window, this)) return;
-            const int top = std::clamp(-naturalY, 0, height), bottom = std::clamp(viewport_ - naturalY, top, height);
+            const int top = std::clamp(top_ - naturalY, 0, height), bottom = std::clamp(viewport_ - naturalY, top, height);
             HRGN clip = outside || (top == 0 && bottom == height) ? nullptr :
                 CreateRectRgn(0, top, item.bounds.right - item.bounds.left, bottom);
             SetWindowRgn(item.window, clip, FALSE);
@@ -68,7 +69,7 @@ class UiDialogViewport {
         if (HWND frame = reinterpret_cast<HWND>(GetPropW(control, L"SerialCtl.FieldFrame"))) control = frame;
         for (const auto &item : items_) {
             if (item.window != control || item.footer) continue;
-            if (item.bounds.top < offset_) Scroll(item.bounds.top);
+            if (item.bounds.top < offset_ + top_) Scroll(item.bounds.top - top_);
             else if (item.bounds.bottom > offset_ + viewport_)
                 Scroll(item.bounds.bottom - viewport_);
             break;
@@ -93,7 +94,7 @@ class UiDialogViewport {
         }
         if (m == WM_LBUTTONDOWN) {
             RECT r{}; GetClientRect(h, &r);
-            if (GET_X_LPARAM(l) >= r.right - self->D(16) && GET_Y_LPARAM(l) < self->viewport_) {
+            if (GET_X_LPARAM(l) >= r.right - self->D(16) && GET_Y_LPARAM(l) >= self->top_ && GET_Y_LPARAM(l) < self->viewport_) {
                 const auto thumb = self->Thumb();
                 self->dragging_ = true;
                 self->grab_ = std::clamp(static_cast<int>(GET_Y_LPARAM(l) - thumb.top), 0, static_cast<int>(thumb.bottom - thumb.top));
@@ -104,8 +105,8 @@ class UiDialogViewport {
         }
         if (m == WM_MOUSEMOVE && self->dragging_) {
             const auto thumb = self->Thumb();
-            self->Scroll(static_cast<int>(static_cast<long long>(GET_Y_LPARAM(l) - self->grab_) * self->maximum_ /
-                         std::max(1, self->viewport_ - static_cast<int>(thumb.bottom - thumb.top))));
+            self->Scroll(static_cast<int>(static_cast<long long>(GET_Y_LPARAM(l) - self->top_ - self->grab_) * self->maximum_ /
+                         std::max(1, self->viewport_ - self->top_ - static_cast<int>(thumb.bottom - thumb.top))));
             return 0;
         }
         if (m == WM_LBUTTONUP && self->dragging_) {
@@ -151,7 +152,8 @@ class UiDialogViewport {
         SetWindowPos(dialog, nullptr, 0, 0, self->naturalSize_.cx, self->naturalSize_.cy,
                      SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
     }
-    static void Fit(HWND dialog, int dpi, std::initializer_list<int> footerIds = {IDCANCEL, IDOK}) {
+    static void Fit(HWND dialog, int dpi, std::initializer_list<int> footerIds = {IDCANCEL, IDOK},
+                    int contentTop = 0) {
         MONITORINFO monitor{sizeof(monitor)};
         if (!GetMonitorInfoW(MonitorFromWindow(dialog, MONITOR_DEFAULTTONEAREST), &monitor)) return;
         RECT bounds{}, client{}; GetWindowRect(dialog, &bounds); GetClientRect(dialog, &client);
@@ -172,18 +174,24 @@ class UiDialogViewport {
             if (footer) { footerTop = std::min(footerTop, static_cast<int>(r.top)); footerBottom = std::max(footerBottom, static_cast<int>(r.bottom)); }
         }
         if (!footerBottom) { delete self; return; }
-        if (height >= bounds.bottom - bounds.top && naturalClient <= client.bottom) { delete self; return; }
         // Credits below the action row belong to the fixed footer as well.
         for (auto &item : self->items_) {
-            item.footer = item.footer || item.bounds.top >= footerTop;
-            if (!item.footer) self->content_ = std::max(self->content_, static_cast<int>(item.bounds.bottom));
+            item.footer = item.footer || (!contentTop && item.bounds.top >= footerTop);
+            if (!item.footer && item.bounds.top >= contentTop)
+                self->content_ = std::max(self->content_, static_cast<int>(item.bounds.bottom));
+        }
+        if (height >= bounds.bottom - bounds.top &&
+            (contentTop ? self->content_ <= footerTop - margin : naturalClient <= client.bottom)) {
+            delete self;
+            return;
         }
         UiRedrawScope redraw(dialog);
         const int newClient = height - (bounds.bottom - bounds.top - client.bottom);
         // Windows may have capped the initial outer window before children
         // were placed. Their natural content extent still determines the footer.
-        const int footerShift = newClient - naturalClient;
-        self->viewport_ = std::max(1, footerTop + footerShift - margin);
+        const int footerShift = newClient - (contentTop ? client.bottom : naturalClient);
+        self->top_ = contentTop;
+        self->viewport_ = std::max(contentTop + 1, footerTop + footerShift - margin);
         self->content_ += margin;
         self->maximum_ = std::max(0, self->content_ - self->viewport_);
         const int left = std::clamp(static_cast<int>(bounds.left), static_cast<int>(monitor.rcWork.left) + margin,
@@ -200,7 +208,7 @@ class UiDialogViewport {
             if (item.footer)
                 SetWindowPos(item.window, nullptr, item.bounds.left, item.bounds.top + footerShift, 0, 0,
                              SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-            else SetWindowSubclass(item.window, ChildProc, 86, reinterpret_cast<DWORD_PTR>(self));
+            else if (item.bounds.top >= contentTop) SetWindowSubclass(item.window, ChildProc, 86, reinterpret_cast<DWORD_PTR>(self));
             if (!Attached(dialog, self)) return;
         }
         self->Scroll(0);

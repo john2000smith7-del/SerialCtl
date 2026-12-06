@@ -5,10 +5,12 @@
 #include <string>
 int wmain(int argc, wchar_t** argv) {
     bool probe = false;
+    bool batch = false;
     std::wstring pinned;
     for (int i = 1; i < argc; ++i) {
         const std::wstring arg = argv[i];
         probe = probe || arg == L"exit";
+        batch = batch || arg == L"-batch";
         if (arg == L"-hostkey" && i + 1 < argc) pinned = argv[++i];
     }
     const std::wstring host = argc > 1 ? argv[argc - (probe ? 2 : 1)] : L"";
@@ -26,12 +28,29 @@ int wmain(int argc, wchar_t** argv) {
             std::cout << "Host key not in manually configured list\n" << std::flush;
             return 1;
         }
+        if (host.find(L"interactive") != std::wstring::npos) {
+            if (pinned.empty()) {
+                std::cout << "The server's host key is not cached\n" << std::flush;
+                return 1;
+            }
+            std::cout << "FATAL ERROR: Cannot answer interactive prompts in batch mode\n" << std::flush;
+            return 1;
+        }
         return 0;
     }
     wchar_t name[256]{}; GetEnvironmentVariableW(L"SERIALCTL_SSH_READY", name, 256);
     HANDLE ready = OpenEventW(EVENT_MODIFY_STATE, FALSE, name);
     if (ready) { SetEvent(ready); CloseHandle(ready); }
     if (host.find(L"authfail") != std::wstring::npos) { std::cerr << "FATAL ERROR: Access denied\n" << std::flush; return 1; }
+    if (host.find(L"interactive") != std::wstring::npos) {
+        if (batch) return 3;
+        std::cout << "login as: " << std::flush;
+        std::string user, password;
+        std::getline(std::cin, user);
+        std::cout << "password: " << std::flush;
+        std::getline(std::cin, password);
+        if (user != "fixture" || password != "secret") return 4;
+    }
     std::cerr << "Started a shell/command\n" << std::flush;
     if (host.find(L"crash") != std::wstring::npos) { Sleep(200); return 7; }
     if (host.find(L"noread") != std::wstring::npos) {

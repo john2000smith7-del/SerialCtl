@@ -950,12 +950,14 @@ void PowerPane::DetailsLayout(int width, int top) {
         }
         if (keywordEnabled_ || run) {
             const int tableWidth = w - 24;
-            const int tableHeight = keywordConfig_.rules.empty() ? 44 : 132;
-            const int cardHeight = 84 + tableHeight;
+            const int tableHeight = keywordConfig_.rules.empty() ? 64 : 132;
+            const bool showDetails = keywordActive || !keywordConfigError_.empty() || remote_.Active();
+            const int tableTop = showDetails ? 72 : 32;
+            const int cardHeight = tableTop + tableHeight + 12;
             keywordCard_ = {detailsInset_, top + d(y), detailsInset_ + width, top + d(y + cardHeight)};
             label(L"关键字统计", 12, y + 4, tableWidth);
-            move(KeywordStatusId, 12, y + 29, tableWidth, 44);
-            move(KeywordStatsId, 12, y + 72, tableWidth, tableHeight);
+            move(KeywordStatusId, 12, y + 29, tableWidth, showDetails ? 40 : 0);
+            move(KeywordStatsId, 12, y + tableTop, tableWidth, tableHeight);
             LayoutKeywords(tableWidth);
             y += cardHeight + 12;
         }

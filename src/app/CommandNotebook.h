@@ -55,7 +55,7 @@ class CommandNotebook {
     std::function<void(int)> action; // run=1, save=2, import=3, export=4
     std::function<void(size_t)> runLine;
     std::function<void(const std::wstring &)> drop;
-    std::function<void()> changed, optionsChanged;
+    std::function<void()> changed, optionsChanged, openFile;
 
   private:
     static LRESULT CALLBACK Proc(HWND, UINT, WPARAM, LPARAM);
@@ -91,6 +91,6 @@ class CommandNotebook {
     std::wstring text_, name_ = L"命令笔记.txt";
     std::vector<CommandLine> lines_{{0, 0, 0}};
     std::vector<size_t> remarkColumns_{std::wstring_view::npos};
-    RECT vertical_{}, horizontal_{};
+    RECT vertical_{}, horizontal_{}, fileBounds_{};
 };
 } // namespace serialctl

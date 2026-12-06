@@ -5886,7 +5886,7 @@ INT_PTR CALLBACK AiPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         add(L"STATIC", L"密码", PasswordLabel, 16, 206, 404, 22);
         add(L"EDIT", self->settings_.password.c_str(), Password, 16, 230, 404, 28,
             ES_PASSWORD | ES_AUTOHSCROLL | WS_TABSTOP);
-        add(L"BUTTON", L"记住密码（Windows 安全存储）", Remember, 16, 272, 248, 28, BS_AUTOCHECKBOX | WS_TABSTOP);
+        add(L"BUTTON", L"记住密码", Remember, 16, 272, 248, 28, BS_AUTOCHECKBOX | WS_TABSTOP);
         CheckDlgButton(h, Remember, self->settings_.rememberPassword ? BST_CHECKED : BST_UNCHECKED);
         add(L"BUTTON", L"员工工号模式", PortMode, 276, 272, 144, 28, BS_AUTOCHECKBOX | WS_TABSTOP);
         CheckDlgButton(h, PortMode, self->settings_.platformMode ? BST_CHECKED : BST_UNCHECKED);

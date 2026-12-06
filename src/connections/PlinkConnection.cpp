@@ -4,6 +4,7 @@
 #include "Win32Helpers.h"
 #include "FilePaths.h"
 
+#include <algorithm>
 #include <array>
 #include <utility>
 
@@ -32,6 +33,9 @@ PlinkConnection::~PlinkConnection() {
 
 bool PlinkConnection::Start(DataCallback onData, StatusCallback onStatus, std::wstring& error) {
     stopping_ = false;
+    authenticated_ = false;
+    usernamePrompt_ = username_.empty();
+    const bool interactive = username_.empty() || password_.empty();
     if (!stopEvent_) { error = L"创建 SSH 取消事件失败"; return false; }
     ResetEvent(stopEvent_);
     const std::wstring plink = FindPlink();
@@ -43,7 +47,7 @@ bool PlinkConnection::Start(DataCallback onData, StatusCallback onStatus, std::w
     for (int attempt = 0; attempt < 2; ++attempt) {
         hostKey_.clear();
         if (!ResolvePuttyHostKey(plink, host_, port_, username_, password_,
-                hostKey_, error, &cancelStarting_, {}, reverify)) {
+                hostKey_, error, &cancelStarting_, {}, reverify, 0, interactive)) {
             return false;
         }
         passwordPipe_.Reset();
@@ -88,9 +92,10 @@ bool PlinkConnection::Start(DataCallback onData, StatusCallback onStatus, std::w
         const bool hasPuttySession = CreatePuttySession();
         std::wstring command = QuoteCommandLineArgument(plink);
         if (hasPuttySession) command += L" -load " + QuoteCommandLineArgument(puttySessionName_);
-        command += L" -batch -v -ssh -t -no-antispoof -no-sanitise-stdout -no-sanitise-stderr -P " +
-            std::to_wstring(port_) +
-            L" -l " + QuoteCommandLineArgument(username_);
+        command += (interactive ? L" -legacy-stdio-prompts -v -ssh -t -no-antispoof -no-sanitise-stdout -no-sanitise-stderr -P " :
+                       L" -batch -v -ssh -t -no-antispoof -no-sanitise-stdout -no-sanitise-stderr -P ") +
+            std::to_wstring(port_);
+        if (!username_.empty()) command += L" -l " + QuoteCommandLineArgument(username_);
         command += L" -serialctl-resize-event " +
             std::to_wstring(reinterpret_cast<UINT_PTR>(resizeEvent_)) +
             L" -serialctl-resize-map " +
@@ -181,6 +186,10 @@ bool PlinkConnection::Start(DataCallback onData, StatusCallback onStatus, std::w
             drainDiagnostics();
             shellReady = diagnostics.find("Started a shell/command") != std::string::npos;
             if (shellReady) break;
+            DWORD outputAvailable = 0;
+            if (interactive && PeekNamedPipe(outputRead_, nullptr, 0, nullptr, &outputAvailable, nullptr) && outputAvailable) {
+                break;
+            }
             const bool exited = WaitForSingleObject(process_, 10) != WAIT_TIMEOUT;
             if (exited) {
                 drainDiagnostics();
@@ -205,14 +214,16 @@ bool PlinkConnection::Start(DataCallback onData, StatusCallback onStatus, std::w
                 }
                 if (cancelStarting_) error = L"SSH 登录已取消";
                 else if (IsPuttyAuthenticationFailure(detailWide))
-                    error = L"SSH 认证失败，请检查用户名、密码或服务器认证方式。";
+                    error = username_.empty()
+                        ? L"SSH 认证失败。服务器可能要求用户名；请填写用户名或检查已配置的认证方式。"
+                        : L"SSH 认证失败，请检查用户名、密码或服务器认证方式。";
                 else
                     error = L"SSH 会话未成功建立：" + detailWide;
                 Stop();
                 return false;
             }
         }
-        if (!hostKeyRetry) break;
+        if (!hostKeyRetry) { authenticated_ = shellReady; break; }
     }
     onData_ = std::move(onData);
     onStatus_ = std::move(onStatus);
@@ -220,7 +231,7 @@ bool PlinkConnection::Start(DataCallback onData, StatusCallback onStatus, std::w
     diagnosticThread_ = std::thread(&PlinkConnection::DiagnosticLoop, this);
     readThread_ = std::thread(&PlinkConnection::ReadLoop, this);
     if (onStatus_) {
-        onStatus_(L"SSH 已启动：" + host_ + L":" + std::to_wstring(port_), false);
+        onStatus_((authenticated_ ? L"SSH 已登录：" : L"SSH 登录中：") + host_ + L":" + std::to_wstring(port_), false);
     }
     return true;
 }
@@ -268,8 +279,19 @@ void PlinkConnection::Stop() {
     CloseResizeChannel();
     DeletePuttySession();
     passwordPipe_.Reset();
+    if (!authenticationInput_.empty()) SecureZeroMemory(authenticationInput_.data(), authenticationInput_.size());
+    authenticationInput_.clear();
+    authenticationLastWasCr_ = false;
+    authenticated_ = false;
     onData_ = {};
     onStatus_ = {};
+}
+
+Bytes PlinkConnection::PrepareInput(const Bytes& data) {
+    if (!authenticated_ && usernamePrompt_ &&
+        std::any_of(data.begin(), data.end(), [](auto c) { return c == '\r' || c == '\n'; }))
+        usernamePrompt_ = false;
+    return data;
 }
 
 bool PlinkConnection::Send(const Bytes& data, std::wstring& error) {
@@ -278,16 +300,36 @@ bool PlinkConnection::Send(const Bytes& data, std::wstring& error) {
         error = L"SSH 尚未连接";
         return false;
     }
+    Bytes send = data;
+    const bool authInput = !authenticated_;
+    if (authInput) {
+        send.clear();
+        for (auto c : data) {
+            if (c == '\n' && authenticationLastWasCr_) { authenticationLastWasCr_ = false; continue; }
+            authenticationLastWasCr_ = c == '\r';
+            if (c == '\r' || c == '\n') {
+                send.insert(send.end(), authenticationInput_.begin(), authenticationInput_.end());
+                send.push_back('\n');
+                if (!authenticationInput_.empty()) SecureZeroMemory(authenticationInput_.data(), authenticationInput_.size());
+                authenticationInput_.clear();
+                usernamePrompt_ = false;
+            } else if (c == '\b' || c == 127) {
+                if (!authenticationInput_.empty()) { authenticationInput_.back() = 0; authenticationInput_.pop_back(); }
+            } else if (c >= 32 && authenticationInput_.size() < 4096) authenticationInput_.push_back(c);
+        }
+    }
     size_t offset = 0;
-    while (offset < data.size()) {
+    while (offset < send.size()) {
         DWORD written = 0;
-        if (!writeIo_.Transfer(inputWrite_, const_cast<std::uint8_t*>(data.data() + offset),
-                static_cast<DWORD>(data.size() - offset), true, stopEvent_, written) || !written) {
+        if (!writeIo_.Transfer(inputWrite_, send.data() + offset,
+                static_cast<DWORD>(send.size() - offset), true, stopEvent_, written) || !written) {
+            if (authInput && !send.empty()) SecureZeroMemory(send.data(), send.size());
             error = L"SSH 写入失败，执行状态未知：" + Win32ErrorMessage();
             return false;
         }
         offset += written;
     }
+    if (authInput && !send.empty()) SecureZeroMemory(send.data(), send.size());
     return true;
 }
 
@@ -311,6 +353,10 @@ void PlinkConnection::DiagnosticLoop() {
     DWORD read = 0;
     while (!stopping_ && ReadFile(diagnosticRead_, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr) && read) {
         tail.append(bytes.data(), read);
+        if (!authenticated_ && tail.find("Started a shell/command") != std::string::npos) {
+            authenticated_ = true;
+            if (onStatus_) onStatus_(L"SSH 已登录", false);
+        }
         if (tail.size() > 8192) tail.erase(0, tail.size()-8192);
         const auto fatal = tail.find("FATAL ERROR:");
         if (fatal != std::string::npos && onStatus_) {

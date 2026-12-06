@@ -31,11 +31,15 @@ public:
         std::shared_ptr<QueuedConnection> serial;
         Remote remote;
         std::function<void(const Bytes&)> receive;
+        std::function<void(const Bytes&)> showSerialCommand;
+        std::wstring analysisPrompt;
+        Phase singlePhase = Phase::Count;
     };
     struct Result {
         std::wstring name, command, expected, actual;
         State state = State::Waiting;
         std::wstring source;
+        std::vector<Result> instructions;
     };
     struct View {
         std::wstring stage, log, terminal;
@@ -59,6 +63,8 @@ public:
     bool Snapshot(View&) const;
     static const wchar_t* StateText(State);
     static bool ValidSource(const std::string& repo, const std::string& ref);
+    static bool CanRunSingle(Phase phase) { return phase == Phase::Environment || phase == Phase::Fetch || phase == Phase::Prepare; }
+    static const wchar_t* DefaultAnalysisPrompt();
 
 private:
 #ifdef SERIALCTL_AI_TESTING
@@ -71,6 +77,7 @@ private:
     void PrepareWork(bool compiling, State, const std::wstring& detail);
     void SetPlan(std::vector<Result>);
     void ResultAt(size_t, State, const std::wstring& actual = {});
+    void InstructionAt(size_t, size_t, State, const std::wstring& actual = {});
     bool WaitForOutput(bool enabled, PowerService&, const Input&, std::wstring& message);
     void CheckActive(const Input&);
     void PauseAtBoundary(const Input&);

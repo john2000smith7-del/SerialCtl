@@ -29,6 +29,6 @@ bool ResolvePuttyHostKey(const std::wstring& executable, const std::wstring& hos
     std::wstring& hostKey, std::wstring& error,
     const std::atomic_bool* cancel = nullptr,
     const HostKeyConfirmation& confirm = {}, bool reverify = false,
-    std::uint64_t deadline = 0);
+    std::uint64_t deadline = 0, bool allowInteractive = false);
 
 } // namespace serialctl

@@ -22,7 +22,10 @@ public:
     void CancelStart() override { cancelStarting_ = true; }
     void Stop() override;
     bool Send(const Bytes& data, std::wstring& error) override;
+    Bytes PrepareInput(const Bytes& data) override;
     bool IsConnected() const override;
+    bool IsAuthenticated() const override { return connected_ && authenticated_; }
+    bool IsUsernamePrompt() const override { return connected_ && !authenticated_ && usernamePrompt_; }
     void ResizeTerminal(int columns, int rows) override;
 
 private:
@@ -64,6 +67,10 @@ private:
     HANDLE stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     CancellableIo readIo_, writeIo_;
     std::atomic_bool connected_{false};
+    std::atomic_bool authenticated_{false};
+    std::atomic_bool usernamePrompt_{false};
+    Bytes authenticationInput_;
+    bool authenticationLastWasCr_ = false; // Protected by writeMutex_.
     DataCallback onData_;
     StatusCallback onStatus_;
 };

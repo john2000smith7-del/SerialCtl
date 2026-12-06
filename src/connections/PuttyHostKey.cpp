@@ -128,7 +128,8 @@ bool RunProbe(const std::wstring& executable, const std::wstring& host, std::uin
     // PuTTY logs the actual fingerprint before checking an explicit -hostkey.
     // In batch mode a mismatch still aborts before password authentication.
     std::wstring command = QuoteCommandLineArgument(executable) + L" -batch -v -ssh -P " +
-        std::to_wstring(port) + L" -l " + QuoteCommandLineArgument(username);
+        std::to_wstring(port);
+    if (!username.empty()) command += L" -l " + QuoteCommandLineArgument(username);
     if (!password.empty()) command += L" -pwfile " + QuoteCommandLineArgument(passwordPipe.Name());
     if (!hostKey.empty()) command += L" -hostkey " + QuoteCommandLineArgument(hostKey);
     command += L" " + QuoteCommandLineArgument(host) + L" exit";
@@ -285,13 +286,14 @@ bool IsPuttyAuthenticationFailure(const std::wstring& message) {
     return lower.find(L"access denied") != std::wstring::npos ||
         lower.find(L"authentication failed") != std::wstring::npos ||
         lower.find(L"no supported authentication methods") != std::wstring::npos ||
+        lower.find(L"cannot answer interactive prompts") != std::wstring::npos ||
         lower.find(L"认证失败") != std::wstring::npos;
 }
 
 bool ResolvePuttyHostKey(const std::wstring& executable, const std::wstring& host,
     std::uint16_t port, const std::wstring& username, const std::wstring& password,
     std::wstring& hostKey, std::wstring& error, const std::atomic_bool* cancel,
-    const HostKeyConfirmation& confirm, bool reverify, std::uint64_t deadline) {
+    const HostKeyConfirmation& confirm, bool reverify, std::uint64_t deadline, bool allowInteractive) {
     if (deadline && GetTickCount64() >= deadline) { error = L"SSH 登录验证超时。"; return false; }
     const std::wstring cacheKey = EndpointName(host, port);
     std::wstring previous;
@@ -342,6 +344,9 @@ bool ResolvePuttyHostKey(const std::wstring& executable, const std::wstring& hos
     };
 
     auto discovered = ExtractFingerprint(output);
+    if (allowInteractive && !hostKey.empty() && IsPuttyAuthenticationFailure(output) &&
+        !IsPuttyHostKeyFailure(output) && SameFingerprint(discovered, hostKey))
+        return true;
     if (exitCode != 0 && IsPuttyHostKeyFailure(output) && discovered.empty()) {
         error = L"未能取得完整的 SSH 主机指纹，未更新身份记录。请重新核验主机。";
         return false;
@@ -379,7 +384,7 @@ bool ResolvePuttyHostKey(const std::wstring& executable, const std::wstring& hos
             // Authentication may fail after identity verification. Keep the
             // user-approved identity and handle the password separately.
             if (!remember(discovered, true, exitCode == 0)) return false;
-            if (exitCode == 0) return true;
+            if (exitCode == 0 || allowInteractive) return true;
         }
     }
 

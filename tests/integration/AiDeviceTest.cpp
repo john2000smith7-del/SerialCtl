@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include "SerialConnection.h"
+#include "SerialShortcut.h"
 #include "GatewayFixture.h"
 #include "UiTestEvidence.h"
 #include "UiMetrics.h"
@@ -199,8 +200,8 @@ struct AiDeviceTestAccess {
                 "Other session can still send while serial cleanup is blocked");
         main.Disconnect();
         until([&] { return main.sessions_[1]->disconnected; }, "Other card cleans up independently");
-        Require(main.sessions_[0]->disconnecting && IsWindowEnabled(main.reconnectButton_),
-                "Another card can reconnect before the held COM is released");
+        Require(main.sessions_[0]->disconnecting && !IsWindowEnabled(main.reconnectButton_),
+                "Batch reconnect waits while another card is still releasing resources");
         SetEvent(held->release);
         until([&] { return main.sessions_[0]->disconnected; }, "Failed card becomes reconnectable after cleanup");
         main.SwitchSession(0);
@@ -224,6 +225,9 @@ struct AiDeviceTestAccess {
         struct Cleanup { const wchar_t* path; ~Cleanup() { DeleteFileW(path); } } cleanup{ini};
         main.uiSettingsPath_ = ini;
         Require(shortcuts::Read(ini) == shortcuts::Defaults, "Legacy missing keys use defaults");
+        Require(shortcuts::Defaults[shortcuts::OpenLastLog] == shortcuts::Chord('O', shortcuts::Ctrl) &&
+                shortcuts::Valid(shortcuts::Defaults) && shortcuts::Defaults[shortcuts::Import] == shortcuts::Chord('O', shortcuts::Ctrl),
+                "Ctrl+O defaults to separate actions in the terminal and notebook");
         WSADATA wsa{};
         Require(WSAStartup(MAKEWORD(2, 2), &wsa) == 0, "Initialize loopback fixture");
         struct SocketGuard {
@@ -324,41 +328,40 @@ struct AiDeviceTestAccess {
                 GetWindowRect(GetDlgItem(h, IDCANCEL), &keysCancel);
                 Require(sameRect(generalBounds, keysBounds) && sameRect(generalOk, keysOk) &&
                         sameRect(generalCancel, keysCancel), "Settings dialog and footer must stay fixed on Shortcuts page");
-                Require(!IsWindowVisible(GetDlgItem(h, 2501)) && IsWindowVisible(GetDlgItem(h, 2521)) &&
-                        IsWindowVisible(GetDlgItem(h, 2540)) && IsWindowVisible(GetDlgItem(h, 2570)) &&
-                        IsWindowVisible(GetDlgItem(h, 2550)), "Keyboard page, display box, Modify and Clear buttons visible");
-                Require(MainWindow::ControlText(GetDlgItem(h, 2570)) == L"修改" &&
-                        MainWindow::ControlText(GetDlgItem(h, 2540)) == L"Ctrl+S",
-                        "Shortcut row starts read-only with Modify button");
-                SendMessageW(GetDlgItem(h, 2540), BM_CLICK, 0, 0);
-                Require(MainWindow::ControlText(GetDlgItem(h, 2570)) == L"修改" &&
-                        MainWindow::ControlText(GetDlgItem(h, 2540)) == L"Ctrl+S",
-                        "Clicking read-only shortcut box must not clear or enter recording");
+                constexpr int saveKey=2600, clearKey=2601, importKey=2604, lastKeyId=2619;
+                Require(IsWindowVisible(GetDlgItem(h, 2570)) && IsWindowVisible(GetDlgItem(h, 2522)) &&
+                        !IsWindowEnabled(GetDlgItem(h, saveKey)) && !GetDlgItem(h, 2550) && !GetDlgItem(h, 2571),
+                        "One Modify and Reset action and read-only fields before editing");
+                RECT firstKey{}, lastKey{}, tabAfter{}, saveAfter{}, editBefore{}, editAfter{};
+                GetWindowRect(GetDlgItem(h, saveKey), &firstKey);
+                GetWindowRect(GetDlgItem(h, 2570), &editBefore);
+                SendMessageW(h, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA * 32), 0);
+                GetWindowRect(GetDlgItem(h, lastKeyId), &lastKey);
+                GetWindowRect(GetDlgItem(h, 2531), &tabAfter);
+                GetWindowRect(GetDlgItem(h, IDOK), &saveAfter);
+                GetWindowRect(GetDlgItem(h, 2570), &editAfter);
+                Require(lastKey.left == firstKey.left && lastKey.top >= tabAfter.bottom &&
+                        lastKey.bottom <= saveAfter.top && EqualRect(&keysOk, &saveAfter) && EqualRect(&editBefore, &editAfter),
+                        "Scrolling reveals the last binding while footer actions stay fixed");
                 click(2570);
+                click(saveKey);
                 capture(L"record");
-                Require(GetFocus() == GetDlgItem(h, 2570) &&
-                        MainWindow::ControlText(GetDlgItem(h, 2570)) == L"取消" &&
-                        MainWindow::ControlText(GetDlgItem(h, 2540)) == L"请按键…",
-                        "Clicking Modify enters recording mode with Cancel button and prompt");
+                Require(GetFocus() == GetDlgItem(h, saveKey) &&
+                        MainWindow::ControlText(GetDlgItem(h, saveKey)) == L"请按键…", "Click a key field to record");
                 Require(key(GetFocus(), VK_ESCAPE, false) && IsWindowVisible(h) &&
-                        MainWindow::ControlText(GetDlgItem(h, 2570)) == L"修改" &&
-                        MainWindow::ControlText(GetDlgItem(h, 2540)) == L"Ctrl+S",
-                        "Escape cancels shortcut recording without closing settings");
-                click(2570);
-                Require(GetFocus() == GetDlgItem(h, 2570) && key(GetFocus(), 'C', true), "Modify captures Ctrl+C via dialog navigation");
+                        MainWindow::ControlText(GetDlgItem(h, saveKey)) == L"Ctrl+S", "Escape cancels the active capture");
+                click(saveKey);
+                Require(key(GetFocus(), 'T', true, true), "Record duplicate binding");
                 click(IDOK);
-                Require(IsWindowVisible(h) && MainWindow::ControlText(GetDlgItem(h, 2560)).find(L"Ctrl+C") != std::wstring::npos,
-                        "Reserved key explains conflict without applying draft");
+                Require(IsWindowVisible(h) && MainWindow::ControlText(GetDlgItem(h, 2560)).find(L"Ctrl+Shift+T") != std::wstring::npos,
+                        "Duplicate binding blocks saving and identifies the conflict");
                 click(2522);
-                click(2570);
-                Require(key(GetFocus(), 'T', true, true), "Modify duplicate action");
-                click(IDOK);
-                Require(MainWindow::ControlText(GetDlgItem(h, 2560)).find(L"Ctrl+Shift+T") != std::wstring::npos,
-                        "Duplicate binding identifies conflict");
-                click(2522);
-                click(2570);
-                Require(key(GetFocus(), 'K', true), "Modify valid custom save key");
-                click(2551);
+                click(saveKey);
+                Require(key(GetFocus(), 'K', true), "Record a new Save binding");
+                click(importKey);
+                Require(key(GetFocus(), 'J', true, true), "Edit a formerly fixed shortcut in the same editing session");
+                click(clearKey);
+                Require(key(GetFocus(), VK_BACK, false), "Backspace clears the selected binding");
                 click(2532);
                 RECT mcpBounds{}, mcpOk{}, mcpCancel{};
                 GetWindowRect(h, &mcpBounds);
@@ -385,7 +388,8 @@ struct AiDeviceTestAccess {
                 click(2530);
                 Require(IsDlgButtonChecked(h, 2501) != (main.localEchoEnabled_ ? BST_CHECKED : BST_UNCHECKED), "General draft survived page switches");
                 click(2531);
-                Require(MainWindow::ControlText(GetDlgItem(h, 2540)) == L"Ctrl+K", "Shortcut draft survived page switches");
+                Require(MainWindow::ControlText(GetDlgItem(h, 2600)) == L"Ctrl+K" &&
+                        MainWindow::ControlText(GetDlgItem(h, 2604)) == L"Ctrl+Shift+J", "Shortcut drafts survived page switches");
                 click(dark ? IDOK : IDCANCEL);
             });
             if (!dark) Require(main.shortcutBindings_ == shortcuts::Defaults, "Cancel discards bindings");
@@ -399,8 +403,8 @@ struct AiDeviceTestAccess {
         Require(main.notebook_.Create(parent, 781), "Create native command editor");
         main.notebook_.Style(false, 96, main.uiFont_, main.uiFont_);
         ShowWindow(main.notebook_.Handle(), SW_SHOW);
-        unsigned saves = 0;
-        main.notebook_.action = [&](int action) { if (action == 2) ++saves; };
+        unsigned saves = 0, imports = 0;
+        main.notebook_.action = [&](int action) { if (action == 2) ++saves; if (action == 3) ++imports; };
         const auto hwnd = main.notebook_.Editor();
         SetFocus(hwnd);
         auto route = [&](unsigned vk, bool shift = false, bool repeat = false) {
@@ -415,6 +419,8 @@ struct AiDeviceTestAccess {
         };
         Require(route('K') && route('K', false, true) && !route('K', true) && !route('S') && saves == 1,
                 "Editor exact rebind, suppression before translation, no auto-repeat or old path");
+        Require(route('O') && imports == 0 && route('J', true) && imports == 1,
+                "Notebook import uses the saved reassignment and releases its old binding");
         main.terminal_ = CreateWindowExW(0, L"STATIC", L"Terminal key fixture", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
             0, 0, 480, 320, parent, nullptr, main.instance_, nullptr);
         Require(main.terminal_ && SetWindowSubclass(main.terminal_, MainWindow::TerminalSubclassProc, 1,
@@ -432,6 +438,11 @@ struct AiDeviceTestAccess {
         main.selectedMode_ = 2;
         main.sessions_.push_back(std::move(session));
         SetFocus(main.terminal_);
+        unsigned opened = 0;
+        main.openLastLogForTest_ = [&](const std::wstring& path) { ++opened; Require(path == L"fixture.log", "Open shortcut uses remembered path"); };
+        main.lastManualLogPath_ = L"fixture.log";
+        Require(route('O') && route('O', false, true) && opened == 1, "Terminal Ctrl+O opens once and ignores repeat");
+        main.openLastLogForTest_ = {};
         Require(!route('C', true), "Cleared binding does not claim the terminal key");
         Require(route('K', false, true) && !route('S'), "Rebind is shared with interactive terminal");
         const auto folder = std::filesystem::path(tmp).lexically_normal().parent_path();
@@ -689,16 +700,45 @@ struct AiDeviceTestAccess {
             repo = url;
             ref = revision;
         }), "Create native board smoke workspace");
+        pane.singleRun = [](const auto&, const auto&, BoardSmokeTest::Phase) {};
+        SendMessageW(pane.tabs_[1], BM_CLICK, 0, 0);
+        Require(SendMessageW(pane.caseList_, LB_GETCOUNT, 0, 0) == 2 &&
+                pane.view_.results.empty() && BoardSmokePane::FormatLog(pane.view_).find(L"示例") == std::wstring::npos,
+                "Example cards are visible before a run without entering the result or export");
+        SendMessageW(pane.tabs_[0], BM_CLICK, 0, 0);
+        static thread_local bool promptOpened = false;
+        promptOpened = false;
+        const auto promptTimer = SetTimer(nullptr, 0, 20, [](HWND, UINT, UINT_PTR, DWORD) {
+            EnumThreadWindows(GetCurrentThreadId(), [](HWND dialog, LPARAM) -> BOOL {
+                wchar_t title[32]{};
+                GetWindowTextW(dialog, title, static_cast<int>(std::size(title)));
+                if (wcscmp(title, L"编辑 AI 提示词") != 0) return TRUE;
+                const auto edit = GetDlgItem(dialog, 100);
+                promptOpened = edit && GetWindowTextLengthW(edit) > 0;
+                SetWindowTextW(edit, L"Controlled analysis prompt");
+                SendMessageW(dialog, WM_COMMAND, IDOK, 0);
+                return FALSE;
+            }, 0);
+        });
+        Require(promptTimer != 0, "Schedule native prompt dialog input");
+        pane.selectedStage_ = static_cast<int>(BoardSmokeTest::Phase::Prepare);
+        pane.EditPrompt(false);
+        KillTimer(nullptr, promptTimer);
+        Require(promptOpened && pane.AnalysisPrompt() == L"Controlled analysis prompt",
+                "Prompt editor saves text without a connected device");
         const auto font = reinterpret_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
         for (const auto dpi : {96, 144}) {
             pane.Theme(dpi == 144, dpi, font, font);
             MoveWindow(pane.Handle(), 0, 0, MulDiv(770, dpi, 96), MulDiv(508, dpi, 96), TRUE);
-            const auto edit = FindWindowExW(pane.Handle(), nullptr, L"Edit", nullptr);
+            const auto edit = pane.repo_;
             const auto action = FindWindowExW(pane.Handle(), nullptr, L"Button", L"开始测试");
             const auto report = FindWindowExW(pane.Handle(), nullptr, L"Button", L"测试项");
             Require(edit && action && report && IsWindowEnabled(report), "Native test inputs and early test tab exist");
             pane.Targets(L"COM3", L"请选择电源");
-            Require(!IsWindowEnabled(action), "No start until both existing device cards are bound");
+            wchar_t actionLabel[24]{};
+            GetWindowTextW(action, actionLabel, static_cast<int>(std::size(actionLabel)));
+            Require(IsWindowEnabled(action) && std::wstring(actionLabel) == L"选择工序",
+                    "Missing hardware exposes the standalone stages through the main action");
             pane.Targets(L"COM3", L"");
             pane.Choices(1, {{3, L"COM3"}, {4, L"COM4"}}, 3);
             std::uint64_t selected = 0;
@@ -730,17 +770,23 @@ struct AiDeviceTestAccess {
             test.view_.startedAt = GetTickCount64() - 402000;
             test.view_.phases[static_cast<size_t>(Phase::Ready)] = {State::Running, L"等待 board>"};
             test.view_.results.push_back({L"读取版本", L"version", L"commit=本轮提交", {}, State::Waiting, L"src/cli.c:42"});
+            BoardSmokeTest::Result gpio;
+            gpio.name = L"GPIO";
+            gpio.instructions = {{L"set", L"gpio set", L"OK", L"OK", State::Passed, L"src/cli.c:51"},
+                                 {L"read", L"gpio read", L"GPIO=1", L"GPIO=0", State::Failed, L"src/cli.c:52"}};
+            gpio.state = State::Failed;
+            test.view_.results.push_back(std::move(gpio));
             ++test.view_.revision;
             ++test.view_.resultsRevision;
         }
         pane.Refresh();
         SendMessageW(pane.tabs_[1], BM_CLICK, 0, 0);
-        Require(!pane.TerminalSelected() && GetWindowLongPtrW(pane.report_, GWL_STYLE) & WS_VISIBLE,
+        Require(!pane.TerminalSelected() && GetWindowLongPtrW(pane.caseList_, GWL_STYLE) & WS_VISIBLE,
                 "Cases are available before execution and terminal is deselected");
-        std::wstring reportText(GetWindowTextLengthW(pane.report_) + 1, L'\0');
-        GetWindowTextW(pane.report_, reportText.data(), static_cast<int>(reportText.size()));
-        Require(reportText.find(L"src/cli.c:42") != std::wstring::npos && reportText.find(L"version") != std::wstring::npos,
-                "Cases preserve source evidence and command");
+        SendMessageW(pane.caseList_, LB_SETCURSEL, 1, 0);
+        SendMessageW(pane.caseList_, WM_KEYDOWN, VK_RETURN, 0);
+        Require(pane.expandedCase_ == 1 && pane.caseRows_ == std::vector<std::pair<size_t, int>>{{0,-1},{1,-1},{1,0},{1,1}},
+                "Grouped commands expand in order under their header");
         const auto exported = BoardSmokePane::FormatLog(test.view_);
         Require(exported.find(L"[串口记录]") != std::wstring::npos && exported.find(L"src/cli.c:42") != std::wstring::npos,
                 "Saved log includes serial evidence and test sources");
@@ -773,6 +819,45 @@ struct AiDeviceTestAccess {
             Require(!addresses.empty(), "Enumerate a local address for the controlled preflight");
             input.tftpAddress = addresses.front();
             input.channel = 1;
+            BoardSmokeTest::Input preflight;
+            preflight.singlePhase = BoardSmokeTest::Phase::Environment;
+            int calls = 0;
+            preflight.remote = [&calls](const std::wstring&, DWORD, std::string&, std::wstring&,
+                                       const std::atomic_bool&, const BoardSmokeTest::Output&) { ++calls; return true; };
+            Require(worker.Start(std::move(preflight), power), "Start single-stage environment check");
+            worker.Join();
+            BoardSmokeTest::View preflightView;
+            worker.Snapshot(preflightView);
+            Require(calls == 1 && preflightView.finished &&
+                    preflightView.phases[0].state == BoardSmokeTest::State::Passed &&
+                    preflightView.phases[1].state == BoardSmokeTest::State::Skipped && transport->writes == 0,
+                    "Single-stage environment check does not fetch, deploy or write to serial");
+            BoardSmokeTest::Input sourceOnly;
+            sourceOnly.repo = input.repo;
+            sourceOnly.ref = input.ref;
+            sourceOnly.singlePhase = BoardSmokeTest::Phase::Prepare;
+            sourceOnly.analysisPrompt = L"Fixture prompt";
+            sourceOnly.remote = [](const std::wstring& command, DWORD, std::string&, std::wstring&,
+                                   const std::atomic_bool&, const BoardSmokeTest::Output& output) {
+                if (!output) return true;
+                if (command.find(L"Fixture prompt") == std::wstring::npos) return false;
+                output("Git: checked out 0123456789012345678901234567890123456789\n"
+                       "AI: analyzing command dispatch from main\n");
+                output("SERIALCTL_SMOKE_PLAN {\"version\":{\"command\":\"v\",\"expect\":\"commit={commit}\"},"
+                       "\"buildTime\":{\"command\":\"t\",\"expect\":\"built={build_time}\"},"
+                       "\"checks\":[{\"name\":\"GPIO\",\"instructions\":[{\"command\":\"set\",\"expect\":\"OK\"},"
+                       "{\"command\":\"read\",\"expect\":\"GPIO=1\"}]}]}\n");
+                return true;
+            };
+            Require(worker.Start(std::move(sourceOnly), power), "Start source analysis without a board binding");
+            worker.Join();
+            BoardSmokeTest::View sourceView;
+            worker.Snapshot(sourceView);
+            Require(sourceView.finished && sourceView.phases[2].state == BoardSmokeTest::State::Passed &&
+                    sourceView.phases[3].state == BoardSmokeTest::State::Skipped && sourceView.results.size() == 3 &&
+                    sourceView.results.back().state == BoardSmokeTest::State::Waiting &&
+                    sourceView.results.back().instructions.size() == 2 && transport->writes == 0,
+                    "Analysis publishes pending grouped cards and stops before deployment");
             input.remote = [](const std::wstring& command, DWORD, std::string&, std::wstring&,
                               const std::atomic_bool& cancel, const BoardSmokeTest::Output& output) {
                 if (command.rfind(L"bash -lc", 0) != 0) return true;
@@ -841,6 +926,23 @@ struct AiDeviceTestAccess {
         }
         MainWindow main;
         Require(main.Create(GetModuleHandleW(nullptr), SW_SHOWNOACTIVATE), "Create real workstation window");
+        main.ShowBoardSmokePage(false);
+        const auto* testCard = main.FindAiCard(main.boardSmokeAiId_);
+        Require(testCard && testCard->boardSmoke && main.AiCardTitle(*testCard) == L"板卡测试",
+                "Test entry creates a dedicated navigation card");
+        const auto testCardId = testCard->id;
+        main.ShowAiPage(false);
+        Require(main.aiVisible_ && !main.boardSmokeVisible_ && main.activeAiCardId_ != testCardId,
+                "AI toolbar selects a separate conversation card");
+        main.SelectAiCard(testCardId, false);
+        Require(main.boardSmokeVisible_ && !main.aiVisible_ && !IsWindowVisible(testCard->pane->Handle()),
+                "Selecting the test card restores the test page without the conversation pane");
+        SetWindowPos(main.window_, nullptr, 0, 0, Ui::Scale(1280), Ui::Scale(900), SWP_NOZORDER | SWP_NOACTIVATE);
+        main.boardSmokePane_.SelectTab(1);
+        SendMessageW(main.boardSmokePane_.caseList_, LB_SETCURSEL, 1, 0);
+        SendMessageW(main.boardSmokePane_.caseList_, WM_KEYDOWN, VK_RETURN, 0);
+        ui_test::SaveUiEvidence(main.window_, L"board-workstation-example-cards.png");
+        main.boardSmokePane_.SelectTab(0);
         auto session = std::make_unique<MainWindow::SessionState>();
         session->id = 900;
         session->mode = 1;
@@ -849,8 +951,8 @@ struct AiDeviceTestAccess {
         session->logger = std::make_shared<SessionLogger>();
         main.sessions_.push_back(std::move(session));
         main.SwitchSession(0);
-        main.boardSmokeVisible_ = true;
         main.boardSmokeSerialId_ = 900;
+        main.ShowBoardSmokePage(false);
         main.boardSmokeTest_.view_ = test.view_;
         main.boardSmokeTest_.view_.elapsedMs = 402000;
         main.boardSmokeTest_.view_.log = L"[受控数据]\r\nGit: checked out fixture-commit\r\nDocker: build passed\r\n镜像写入完成，等待新固件命令入口\r\n";
@@ -884,6 +986,61 @@ struct AiDeviceTestAccess {
                 "Real receive dispatcher and parser deliver live board output to the workstation");
         Require(IsWindowVisible(main.terminal_) && main.ActiveTerminalViewState() == main.sessions_.front().get(),
                 "Workstation displays the selected live session through the shared terminal");
+
+        auto addInputFixture = [&](std::uint64_t id) {
+            auto fixture = std::make_unique<MainWindow::SessionState>();
+            fixture->id = id;
+            fixture->mode = 3;
+            fixture->name = L"受控远程串口";
+            auto transport = std::make_shared<Transport>();
+            fixture->connection = transport;
+            fixture->logger = std::make_shared<SessionLogger>();
+            main.sessions_.push_back(std::move(fixture));
+            return transport;
+        };
+        const auto ordinary = addInputFixture(901);
+        const auto board = addInputFixture(902);
+        main.SwitchSession(1);
+        main.SendTerminalCharacter(L'N');
+        Require(ordinary->writes == 1 && ordinary->sent == Bytes{'N'}, "Normal terminal keeps its own input target");
+        main.boardSmokeSerialId_ = 902;
+        main.sessions_[2]->lineEndingIndex = 2;
+        main.sessions_[2]->codePage = 936;
+        main.ShowBoardSmokePage(false);
+        main.localEchoEnabled_ = false;
+        main.serialF2CustomEnabled_ = true;
+        SendMessageW(main.terminal_, WM_CHAR, L'中', 0);
+        Require(board->writes == 1 && board->sent == Bytes{0xd6, 0xd0} && ordinary->writes == 1,
+                "Board typing uses the displayed serial session and its encoding");
+        main.PasteTerminalText(L"fixture");
+        Require(board->writes == 2 && board->sent == Bytes({'f','i','x','t','u','r','e'}),
+                "Paste text is sent exactly once to the displayed serial session");
+        SendMessageW(main.terminal_, WM_KEYDOWN, VK_F2, 0);
+        const auto customF2 = SerialF2Payload();
+        Bytes expectedF2(customF2.begin(), customF2.end());
+        const auto ending = MainWindow::LineEnding(2);
+        expectedF2.insert(expectedF2.end(), ending.begin(), ending.end());
+        Require(board->writes == 3 && board->sent == expectedF2 && ordinary->writes == 1,
+                "The manual F2 shortcut uses the board session and its line ending");
+        main.boardSmokePane_.SelectTab(1);
+        main.PasteTerminalText(L"hidden");
+        main.boardSmokePane_.SelectTab(0);
+        board->connected = false;
+        SendMessageW(main.terminal_, WM_CHAR, L'X', 0);
+        main.PasteTerminalText(L"disconnected");
+        SendMessageW(main.terminal_, WM_KEYDOWN, VK_F2, 0);
+        Require(board->writes == 3 && ordinary->writes == 1, "Hidden or disconnected board input never falls back");
+        main.boardSmokePane_.selectionChanged(1, 999);
+        SendMessageW(main.terminal_, WM_CHAR, L'X', 0);
+        Require(board->writes == 3 && ordinary->writes == 1, "Missing board target does not send to any session");
+        main.boardSmokePane_.selectionChanged(1, 901);
+        SendMessageW(main.terminal_, WM_CHAR, L'Y', 0);
+        Require(ordinary->writes == 2 && ordinary->sent == Bytes{'Y'} && board->writes == 3,
+                "After a target change new input reaches only the new displayed session");
+        main.SwitchSession(0);
+        main.boardSmokeSerialId_ = 900;
+        main.ShowBoardSmokePage(false);
+
         auto& boardPane = main.boardSmokePane_;
         const auto content = boardPane.ContentBounds();
         RECT terminalBounds{};
@@ -1854,7 +2011,8 @@ struct AiDeviceTestAccess {
                         "Invalid live port lost its unverified identity status");
                 SetDlgItemTextW(network, IDC_HOST, L"127.0.0.1");
                 SetDlgItemTextW(network, IDC_PORT, L"22");
-                Require(!main.ReadConnectionDialog(network, error), "SSH must still require a username");
+                Require(main.ReadConnectionDialog(network, error) && main.pendingUsername_.empty(),
+                        "SSH accepts an empty username for interactive login");
                 SetDlgItemTextW(network, IDC_USER, L"fixture");
                 SetDlgItemTextW(network, IDC_PASSWORD, L"fixture-password");
                 const auto host=L"serialctl-history-ui-"+std::to_wstring(GetCurrentProcessId())+L".invalid";
@@ -2282,7 +2440,7 @@ struct AiDeviceTestAccess {
         Require(!(GetWindowLongPtrW(main.aiPet_.Handle(), GWL_STYLE) & WS_CHILD) &&
                 GetWindow(main.aiPet_.Handle(), GW_OWNER) == nullptr,
                 "Desktop companion must be unowned so main-window minimization cannot hide it");
-        Require(connectionRows.bottom + 8 <= footer.top, "Desktop companion still reserves connection-list space");
+        Require(footer.bottom <= connectionRows.top, "Batch icons remain above the connection list");
         for (const bool dark : {false, true}) {
             main.darkMode_ = dark; main.ApplyTheme();
             ui_test::SaveUiEvidence(parent, dark ? L"v208-ai-pet-main-dark.png" : L"v208-ai-pet-main-light.png");
@@ -3003,7 +3161,7 @@ struct AiDeviceTestAccess {
               "Power pane must notify the main window when the actual disconnect action finishes");
         const auto action = power.Action(actionId);
         Require(action["state"] == "failed" && action["unconfirmedChannels"] == Json::array({1}) &&
-                main.powerPageOpened_ && MainWindow::ControlText(main.disconnectAllButton_) == L"全部关闭",
+                main.powerPageOpened_ && IsWindowEnabled(main.disconnectAllButton_),
                 "Failed OFF releases transport and retains the disconnected card");
         const auto warning = MainWindow::ControlText(main.status_);
         Require(warning.find(L"输出未知 CH1") != std::wstring::npos, "Main window displays the unknown channel");
@@ -3011,7 +3169,7 @@ struct AiDeviceTestAccess {
         main.HandleMessage(WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(main.disconnectAllButton_), BN_CLICKED),
                            reinterpret_cast<LPARAM>(main.disconnectAllButton_));
         Require(!main.powerPageOpened_ && MainWindow::ControlText(main.status_).find(L"输出未知 CH1") != std::wstring::npos,
-                "Closing cards must leave the warning visible beside the ordinary status");
+                "Second batch action closes the power card but retains its warning");
         main.AppendStatus(L"", false);
         Require(MainWindow::ControlText(main.status_).find(L"输出未知 CH1") != std::wstring::npos,
                 "Ordinary status timeout cannot remove the power warning");
@@ -3060,7 +3218,7 @@ struct AiDeviceTestAccess {
                 main.statusText_.find(L"执行状态未知")!=std::wstring::npos,
                 "Explicit disconnect cleanup preserves accepted-count and unknown-execution warning");
         main.RefreshConnectionActions();
-        Require(IsWindowEnabled(main.reconnectButton_)&&MainWindow::ControlText(main.disconnectButton_)==L"关闭卡片","Stopped card exposes reconnect and close");
+        Require(IsWindowEnabled(main.reconnectButton_)&&IsWindowEnabled(main.disconnectButton_),"Stopped card enables batch reconnect and close");
         ui_test::SaveUiEvidence(main.window_,L"connection-retained-native.png");
         const auto oldId=main.sessions_[0]->id;
         // A canceled startup must leave the same disconnected card intact.
@@ -3095,13 +3253,23 @@ struct AiDeviceTestAccess {
             item->connection=std::make_shared<Transport>();item->logger=std::make_shared<SessionLogger>();main.sessions_.push_back(std::move(item));}
         main.SwitchSession(0);main.RunNotebook({L"first-before-all-disconnect",L"must-not-follow-all-disconnect"});
         Require(main.macro_.Running()&&main.macro_.Accepted()==1,"All-disconnect starts after one accepted step");
-        main.DisconnectAll();
+        const auto* retainedAi = main.CreateAiCard();
+        Require(retainedAi != nullptr, "Create AI card for batch exclusion");
+        const auto retainedAiId = retainedAi->id;
+        AiPaneTestAccess::SetBusy(*retainedAi->pane, true);
+        main.HandleMessage(WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(main.disconnectAllButton_), BN_CLICKED),
+                           reinterpret_cast<LPARAM>(main.disconnectAllButton_));
         Require(main.sessions_.size()==3,"All-disconnect retains every terminal card");
+        Require(main.FindAiCard(retainedAiId) && main.FindAiCard(retainedAiId)->pane->TaskRunning(),
+                "Batch disconnect leaves the AI card and its task untouched");
         until([&]{return !main.connectionCleanup_.Busy()&&std::all_of(main.sessions_.begin(),main.sessions_.end(),[](const auto& item){return item->disconnected;});},"All resources finish cleanup");
         Require(main.statusIsError_&&main.statusText_.find(L"后续提交已中断（1/2）")!=std::wstring::npos,
                 "All-disconnect cleanup preserves macro interruption instead of generic success");
-        main.RefreshConnectionActions();Require(MainWindow::ControlText(main.disconnectAllButton_)==L"全部关闭","Footer switches only after cleanup");
-        main.DisconnectAll();Require(main.sessions_.empty(),"Second all action closes stopped cards");
+        main.RefreshConnectionActions();Require(IsWindowEnabled(main.disconnectAllButton_) && IsWindowEnabled(main.reconnectButton_),"Batch controls reflect completed cleanup");
+        AiPaneTestAccess::SetBusy(*main.FindAiCard(retainedAiId)->pane, false);
+        main.HandleMessage(WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(main.disconnectAllButton_), BN_CLICKED),
+                           reinterpret_cast<LPARAM>(main.disconnectAllButton_));
+        Require(main.sessions_.empty() && main.FindAiCard(retainedAiId), "Second batch action closes stopped cards but retains AI");
         auto exited=std::make_shared<Transport>();
         auto processRow=std::make_unique<MainWindow::SessionState>();
         processRow->id=900;processRow->mode=4;processRow->name=L"natural exit";

@@ -36,6 +36,8 @@ class QueuedConnection final : public IConnection {
     bool IsConnected() const override {
         return connected_ && inner_->IsConnected();
     }
+    bool IsAuthenticated() const override { return connected_ && inner_->IsAuthenticated(); }
+    bool IsUsernamePrompt() const override { return connected_ && inner_->IsUsernamePrompt(); }
     unsigned InputCodePage() const override {
         return inner_->InputCodePage();
     }

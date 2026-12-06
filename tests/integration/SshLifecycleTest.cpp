@@ -44,6 +44,62 @@ void VerifyKeepaliveConfiguration() {
 }
 int main(int argc, char** argv) {
     try {
+        if (argc == 3 && std::string(argv[1]) == "--real-interactive") {
+            const auto isolatedPath = L"Software\\SerialCtlSshFixture-" + std::to_wstring(GetCurrentProcessId());
+            HKEY isolatedKey = nullptr;
+            Require(RegCreateKeyExW(HKEY_CURRENT_USER, isolatedPath.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE,
+                                    KEY_ALL_ACCESS, nullptr, &isolatedKey, nullptr) == ERROR_SUCCESS,
+                    "create isolated SSH registry root");
+            struct IsolatedRegistry {
+                HKEY key;
+                std::wstring path;
+                ~IsolatedRegistry() {
+                    RegOverridePredefKey(HKEY_CURRENT_USER, nullptr);
+                    RegCloseKey(key);
+                    RegDeleteTreeW(HKEY_CURRENT_USER, path.c_str());
+                }
+            } isolated{isolatedKey, isolatedPath};
+            Require(RegOverridePredefKey(HKEY_CURRENT_USER, isolatedKey) == ERROR_SUCCESS, "isolate SSH registry");
+            const auto port = static_cast<std::uint16_t>(std::stoi(argv[2]));
+            std::mutex outputMutex;
+            std::string output;
+            std::wstring error;
+            PlinkConnection login(L"127.0.0.1", port, L"", L"", 80, 24);
+            const bool started = login.Start([&](const Bytes& data) {
+                std::lock_guard<std::mutex> lock(outputMutex);
+                output.append(data.begin(), data.end());
+            }, {}, error);
+            if (!started) {
+                const int size = WideCharToMultiByte(CP_UTF8, 0, error.data(), static_cast<int>(error.size()), nullptr, 0, nullptr, nullptr);
+                std::string message(static_cast<size_t>(size), '\0');
+                if (size) WideCharToMultiByte(CP_UTF8, 0, error.data(), static_cast<int>(error.size()), message.data(), size, nullptr, nullptr);
+                std::cerr << "SSH start error: " << message << "\n";
+            }
+            Require(started, "real SSH interactive start");
+            auto waitText = [&](const std::string& value) {
+                const auto deadline = GetTickCount64() + 10000;
+                while (GetTickCount64() < deadline) {
+                    { std::lock_guard<std::mutex> lock(outputMutex); if (output.find(value) != std::string::npos) return true; }
+                    Sleep(10);
+                }
+                return false;
+            };
+            Require(waitText("login as:") && !login.IsAuthenticated() && login.IsUsernamePrompt(), "real SSH username prompt");
+            Require(login.Send(Bytes{'f','i','x','t','u','r','e','\r'}, error), "real SSH username input");
+            Require(waitText("password:") && !login.IsAuthenticated() && !login.IsUsernamePrompt(), "real SSH password prompt");
+            Require(login.Send(Bytes{'s','e','c','r','e','t','\r'}, error), "real SSH password input");
+            const auto deadline = GetTickCount64() + 10000;
+            while (!login.IsAuthenticated() && GetTickCount64() < deadline) Sleep(10);
+            Require(login.IsAuthenticated() && waitText("fixture-ready"), "real SSH shell authenticated");
+            login.Stop();
+            HKEY key = nullptr;
+            if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\SerialCtl\\TrustedHostKeys", 0, KEY_SET_VALUE, &key) == ERROR_SUCCESS) {
+                RegDeleteValueW(key, (L"127.0.0.1:" + std::to_wstring(port)).c_str());
+                RegCloseKey(key);
+            }
+            std::cout << "[PASS] Actual bundled plink with isolated SSH server: interactive login and confirmed shell\n";
+            return 0;
+        }
         const bool delayResizeStart = argc == 2 && std::string(argv[1]) == "--delay-resize-start";
         Require(argc == 1 || delayResizeStart, "expected optional --delay-resize-start");
         // Warm GUID/pipe runtime state. The harness uses joined std::threads,
@@ -210,6 +266,28 @@ int main(int argc, char** argv) {
             rotated.Stop();
             if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\SerialCtl\\TrustedHostKeys", 0, KEY_SET_VALUE, &key) == ERROR_SUCCESS) {
                 RegDeleteValueW(key, (rotatedHost + L":22").c_str());
+                RegCloseKey(key);
+            }
+        }
+        {
+            const auto host = L"serialctl-lifecycle-interactive-" + std::to_wstring(GetCurrentProcessId());
+            std::atomic_bool sawPrompt{false};
+            PlinkConnection login(host, 22, L"", L"", 80, 24);
+            Require(login.Start([&](const Bytes&) { sawPrompt = true; }, {}, error), "interactive SSH starts with prompt");
+            const auto promptDeadline = GetTickCount64() + 3000;
+            while (!sawPrompt && GetTickCount64() < promptDeadline) Sleep(10);
+            Require(sawPrompt && login.IsConnected() && !login.IsAuthenticated(), "prompt visible while login remains pending");
+            Require(login.Send(Bytes{'f','i','x','t','u','r','e','\r'}, error), "send interactive username");
+            Sleep(100);
+            Require(!login.IsAuthenticated(), "username alone does not mark login complete");
+            Require(login.Send(Bytes{'s','e','c','r','e','t','\r'}, error), "send interactive password");
+            const auto loginDeadline = GetTickCount64() + 3000;
+            while (!login.IsAuthenticated() && GetTickCount64() < loginDeadline) Sleep(10);
+            Require(login.IsAuthenticated(), "only shell confirmation marks interactive login complete");
+            login.Stop();
+            HKEY key = nullptr;
+            if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\SerialCtl\\TrustedHostKeys", 0, KEY_SET_VALUE, &key) == ERROR_SUCCESS) {
+                RegDeleteValueW(key, (host + L":22").c_str());
                 RegCloseKey(key);
             }
         }
