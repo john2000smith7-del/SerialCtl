@@ -24,6 +24,17 @@ import re
 MAIN_WINDOW_CLASS = 'SerialCtlWin7NativeWindowV3'
 UPDATE_RESTART_ID = 325
 STATUS_ID = 111
+CONNECTION_LIST_ID = 106
+CMD_ID = 300
+# This fixture starts exactly one CMD session, so the batch action on
+# newer clients disconnects only that session, without closing its card.
+# Legacy clients also have a batch button (302); prefer their dedicated
+# per-card control when it exists. It can be hidden until a session opens.
+# New clients expose only the batch action.
+DISCONNECT_CONTROLS = (
+    (105, '断开连接', '关闭卡片'),
+    (302, '断开所有连接（不含 AI 和测试）', '关闭已断开的卡片（不含 AI 和测试）'),
+)
 
 
 def update_action(window, get_child, class_name, text, *, expects_capsule=False):
@@ -35,6 +46,16 @@ def update_action(window, get_child, class_name, text, *, expects_capsule=False)
     else:
         require(not expects_capsule, 'Expected Update Restart control is missing from the initial main window')
     return action
+
+
+def disconnect_action(window, get_child, class_name):
+    for control_id, connected, disconnected in DISCONNECT_CONTROLS:
+        action = get_child(window, control_id)
+        if action:
+            require(class_name(action).upper() == 'BUTTON',
+                    f'Unexpected control at disconnect ID {control_id}')
+            return action, connected, disconnected
+    raise RuntimeError('No supported disconnect control in the capsule client')
 
 
 def validate_client_versions(previous, older, candidate, *, forward_fixture):
@@ -311,11 +332,29 @@ def main():
                         wait(archive_started.is_set,30)
                         stable(False,0.35)
                         if not corrupt_archive[0]:
-                            cmd=user.GetDlgItem(window,300);click(cmd,strict=True)
-                            listing=user.GetDlgItem(window,106)
-                            disconnect=user.GetDlgItem(window,105)
-                            wait(lambda:user.SendMessageW(listing,0x18b,0,0)>0 and user.IsWindowEnabled(disconnect)
-                                 and text(disconnect)=='断开连接',20)
+                            case['phase']='open-cmd-during-paused-download'
+                            listing=user.GetDlgItem(window,CONNECTION_LIST_ID)
+                            require(listing,'Connection list is missing')
+                            def connection_count():
+                                return user.SendMessageW(listing,0x18b,0,0)  # LB_GETCOUNT
+                            require(connection_count()==0,'Expected no sessions before opening the fixture CMD')
+                            disconnect, connected_label, disconnected_label=disconnect_action(
+                                window,user.GetDlgItem,class_name)
+                            def cmd_session_state(label):
+                                return (connection_count()==1 and user.IsWindowVisible(disconnect) and
+                                        user.IsWindowEnabled(disconnect) and text(disconnect)==label)
+                            cmd=user.GetDlgItem(window,CMD_ID);click(cmd,strict=True)
+                            try:
+                                wait(lambda:cmd_session_state(connected_label),20,
+                                     message='The single CMD session did not become disconnectable during download')
+                            except RuntimeError:
+                                case['cmdState'] = {'sessionCount':connection_count(),
+                                                    'disconnectVisible':bool(user.IsWindowVisible(disconnect)),
+                                                    'disconnectEnabled':bool(user.IsWindowEnabled(disconnect)),
+                                                    'expectedLabel':connected_label}
+                                try: case['cmdState']['actualLabel'] = text(disconnect,250)
+                                except RuntimeError: pass
+                                raise
                             case['cmdUsableDuringDownload']='PASS'
                             stable(False,0.35)
                         archive_ready.set()
@@ -353,13 +392,13 @@ def main():
                         click(action,strict=True)
                         wait(lambda:'再次点击 Update Restart' in text(user.GetDlgItem(window,STATUS_ID)),5)
                         stable(True)
-                        require(user.IsWindowEnabled(disconnect) and text(disconnect)=='断开连接','Busy click disconnected CMD')
+                        require(cmd_session_state(connected_label),'Busy click disconnected CMD')
                         same_stage()
                         case['busyClickKeepsCmd']='PASS'
                         case['phase']='disconnect-and-retain-card'
                         click(disconnect,strict=True)
-                        wait(lambda:user.IsWindowEnabled(disconnect) and text(disconnect)=='关闭卡片',20)
-                        require(user.SendMessageW(listing,0x18b,0,0)>0,'Disconnected card disappeared')
+                        wait(lambda:cmd_session_state(disconnected_label),20,
+                             message='Disconnect did not leave the single CMD card available to close')
                         stable(True)
                         same_stage()
                         case.update(retainedDisconnectedCard='PASS',noAutomaticRestart='PASS',sameStage='PASS',
