@@ -563,6 +563,11 @@ private:
     HWND connectionHeader_ = nullptr;
     HWND connectionList_ = nullptr;
     HWND disconnectAllButton_ = nullptr;
+    HWND reconnectAllButton_ = nullptr;
+    std::vector<std::uint64_t> reconnectAllSessions_, reconnectAllAi_;
+    bool reconnectAllPower_ = false, reconnectAllActive_ = false;
+    void ContinueReconnectAll();
+    std::wstring commandSourcePath_;
     bool windowResizing_ = false;
     bool disconnectAllPending_ = false;
     std::string powerDisconnectActionId_;

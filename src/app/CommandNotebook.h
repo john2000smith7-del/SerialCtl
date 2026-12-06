@@ -55,7 +55,7 @@ class CommandNotebook {
     std::function<void(int)> action; // run=1, save=2, import=3, export=4
     std::function<void(size_t)> runLine;
     std::function<void(const std::wstring &)> drop;
-    std::function<void()> changed, optionsChanged;
+    std::function<void()> changed, optionsChanged, openFile;
 
   private:
     static LRESULT CALLBACK Proc(HWND, UINT, WPARAM, LPARAM);

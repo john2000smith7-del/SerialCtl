@@ -89,8 +89,8 @@ bool PlinkConnection::Start(DataCallback onData, StatusCallback onStatus, std::w
         std::wstring command = QuoteCommandLineArgument(plink);
         if (hasPuttySession) command += L" -load " + QuoteCommandLineArgument(puttySessionName_);
         command += L" -batch -v -ssh -t -no-antispoof -no-sanitise-stdout -no-sanitise-stderr -P " +
-            std::to_wstring(port_) +
-            L" -l " + QuoteCommandLineArgument(username_);
+            std::to_wstring(port_);
+        if (!username_.empty()) command += L" -l " + QuoteCommandLineArgument(username_);
         command += L" -serialctl-resize-event " +
             std::to_wstring(reinterpret_cast<UINT_PTR>(resizeEvent_)) +
             L" -serialctl-resize-map " +
@@ -205,7 +205,9 @@ bool PlinkConnection::Start(DataCallback onData, StatusCallback onStatus, std::w
                 }
                 if (cancelStarting_) error = L"SSH 登录已取消";
                 else if (IsPuttyAuthenticationFailure(detailWide))
-                    error = L"SSH 认证失败，请检查用户名、密码或服务器认证方式。";
+                    error = username_.empty()
+                        ? L"SSH 认证失败。服务器可能要求用户名；请填写用户名或检查已配置的认证方式。"
+                        : L"SSH 认证失败，请检查用户名、密码或服务器认证方式。";
                 else
                     error = L"SSH 会话未成功建立：" + detailWide;
                 Stop();

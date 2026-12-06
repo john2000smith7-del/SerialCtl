@@ -107,6 +107,7 @@ constexpr UINT_PTR PowerTestIdleTimerId = 4016;
 constexpr UINT_PTR TerminalSearchRefreshTimerId = 4017;
 constexpr UINT_PTR SftpProgressTimerId = 4018;
 constexpr UINT_PTR SharedTransferTimerId = 4019;
+constexpr UINT_PTR ReconnectAllTimerId = 4020;
 constexpr ULONGLONG PowerTestIdleTimeoutMs = 30ULL * 60ULL * 1000ULL;
 constexpr int IdCommandDragGhost = 9020;
 constexpr std::uint32_t DefaultCommandIntervalMs = 500;
@@ -164,7 +165,8 @@ enum ControlId {
     IdAiExecCopy = 324,
     IdUpdateRestart = 325,
     IdBoardSmoke = 326,
-    IdSharedTransferProgress = 327
+    IdSharedTransferProgress = 327,
+    IdReconnectAll = 328
 };
 
 bool IsToolbarButton(int id) {
@@ -2587,6 +2589,7 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         PollLogExport();
         return 0;
     case WM_TIMER:
+        if (wParam == ReconnectAllTimerId) { ContinueReconnectAll(); return 0; }
         if (wParam == SharedTransferTimerId) {
             if (IsWindowVisible(sharedTransferProgress_)) InvalidateRect(sharedTransferProgress_, nullptr, FALSE);
             return 0;
@@ -2873,11 +2876,27 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 Reconnect();
             }
             else if (id == IdDisconnectAll) {
+                reconnectAllActive_ = false;
+                KillTimer(window_, ReconnectAllTimerId);
                 const bool live = pendingSession_ || AnyAiConnected() || powerPane_.HasConnection() ||
                     std::any_of(sessions_.begin(), sessions_.end(), [](const auto& s) { return !s->disconnected; });
                 if (!live && !UiTryAcquireActionCooldown(disconnectAllButton_, IdDisconnectAll, 250)) return 0;
                 if (live && !ConfirmActiveTransfers(L"断开全部连接", false)) return 0;
                 DisconnectAll();
+            }
+            else if (id == IdReconnectAll) {
+                if (boardSmokeTest_.Running() || reconnectAllActive_ || pendingSession_ || connectionCleanup_.Busy()) return 0;
+                if (macro_.Running()) { AppendStatus(L"请先停止正在执行的命令，再全部重连。", true); return 0; }
+                reconnectAllSessions_.clear(); reconnectAllAi_.clear();
+                for (const auto& session : sessions_)
+                    if (session && session->disconnected && !session->disconnecting) reconnectAllSessions_.push_back(session->id);
+                for (const auto& card : aiCards_)
+                    if (card && card->pane && !card->pane->Connected() && !card->pane->Busy()) reconnectAllAi_.push_back(card->id);
+                reconnectAllPower_ = powerPageOpened_ && !powerPane_.HasConnection();
+                reconnectAllActive_ = true;
+                AppendStatus(L"正在逐个重新连接断开的卡片。", false);
+                SetTimer(window_, ReconnectAllTimerId, 100, nullptr);
+                RefreshConnectionActions();
             }
             else if (id == IdSaveCommands) SaveCommands();
             else if (id == IdImport) ImportCommands();
@@ -3331,6 +3350,7 @@ void MainWindow::CreateControls() {
     addTip(connectionHeader_);
     SendMessageW(connectionHeader_, WM_SETFONT, reinterpret_cast<WPARAM>(titleFont_), TRUE);
     disconnectAllButton_ = CreateChild(L"BUTTON", L"全部断开", BS_OWNERDRAW, IdDisconnectAll);
+    reconnectAllButton_ = CreateChild(L"BUTTON", L"全部重连", BS_OWNERDRAW, IdReconnectAll);
     connectionList_ = CreateChild(L"LISTBOX", L"", LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT | LBS_NOTIFY, IdConnectionList);
 
     SetWindowSubclass(connectionList_, OverlayListSubclassProc, 2, reinterpret_cast<DWORD_PTR>(this));
@@ -3511,6 +3531,16 @@ void MainWindow::CreateControls() {
         if (!command.empty()) RunNotebook({std::move(command)});
     };
     notebook_.drop = [this](const std::wstring& path) { ImportCommandFile(path); };
+    notebook_.openFile = [this] {
+        const auto path = commandSourcePath_.empty() ? NotebookPath() : commandSourcePath_;
+        const DWORD attributes = GetFileAttributesW(path.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            MessageBoxW(window_, L"文件不存在，请先保存或导入文件。", L"命令笔记", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+        if (reinterpret_cast<INT_PTR>(ShellExecuteW(window_, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
+            MessageBoxW(window_, L"无法打开命令文件。", L"命令笔记", MB_OK | MB_ICONERROR);
+    };
     notebook_.optionsChanged = [this] { SaveUiState(); };
     notebook_.Style(darkMode_, Ui::Dpi, smallFont_, terminalFont_);
     commandHint_ = CreateChild(L"STATIC", L"", SS_CENTER, 308);
@@ -3629,7 +3659,7 @@ void MainWindow::LayoutControls(int width, int height) {
     batch.Move(disconnectButton_, leftInnerRight - Ui::CompactHeight * 2 - Ui::Space, headerTop, Ui::CompactHeight, Ui::CompactHeight, TRUE);
     batch.Move(reconnectButton_, leftInnerRight - Ui::CompactHeight, headerTop, Ui::CompactHeight, Ui::CompactHeight, TRUE);
     const int connectionHeight = std::max(Ui::Scale(20), sideCardBottom - Ui::PanelPadding -
-        Ui::CompactHeight - Ui::Space - leftListTop - (statusHeight_ ? statusHeight_ + Ui::Space + Ui::Scale(Ui::StatusHeaderHeight96) : 0));
+        2 * Ui::CompactHeight - 2 * Ui::Space - leftListTop - (statusHeight_ ? statusHeight_ + Ui::Space + Ui::Scale(Ui::StatusHeaderHeight96) : 0));
     const int desiredPetHeight = aiPet_.DesiredHeight();
     const int petHeight = !leftPanelCollapsed_ && !leftPanelAnimating_ && !aiPet_.Desktop() && aiVisible_ && desiredPetHeight &&
         connectionHeight >= Ui::Scale(120) + desiredPetHeight + Ui::Space ? desiredPetHeight : 0;
@@ -3642,6 +3672,8 @@ void MainWindow::LayoutControls(int width, int height) {
     }
 
     batch.Move(disconnectAllButton_, leftInnerLeft, sideCardBottom - Ui::PanelPadding - Ui::CompactHeight,
+               leftInnerRight - leftInnerLeft, Ui::CompactHeight, FALSE);
+    batch.Move(reconnectAllButton_, leftInnerLeft, sideCardBottom - Ui::PanelPadding - 2 * Ui::CompactHeight - Ui::Space,
                leftInnerRight - leftInnerLeft, Ui::CompactHeight, FALSE);
     const bool monitor = LiveMonitorPage() && !SidebarCollapsed();
     const int monitorStart = layout.rightLeft + Ui::PanelPadding;
@@ -3792,7 +3824,7 @@ void MainWindow::LayoutControls(int width, int height) {
     batch.Show(powerPane_.Handle(), powerVisible_ ? SW_SHOW : SW_HIDE);
     batch.Show(reconnectButton_, !boardSmokeVisible_ && !leftPanelCollapsed_ && !leftPanelAnimating_ && (activeSession_ || aiVisible_ || powerVisible_) ? SW_SHOW : SW_HIDE);
     batch.Show(disconnectButton_, !boardSmokeVisible_ && !leftPanelCollapsed_ && !leftPanelAnimating_ && (aiVisible_ || powerVisible_ || activeSession_) ? SW_SHOW : SW_HIDE);
-    for(HWND control : {connectionList_,disconnectAllButton_}) batch.Show(control,!leftPanelCollapsed_ && !leftPanelAnimating_ ? SW_SHOW : SW_HIDE);
+    for(HWND control : {connectionList_,disconnectAllButton_,reconnectAllButton_}) batch.Show(control,!leftPanelCollapsed_ && !leftPanelAnimating_ ? SW_SHOW : SW_HIDE);
     batch.Show(status_,!leftPanelCollapsed_ && !leftPanelAnimating_ ? SW_SHOW : SW_HIDE);
     if (aiVisible_ || powerVisible_) EnableWindow(disconnectButton_, TRUE);
     EnableWindow(rightPanelToggleButton_, TRUE);
@@ -4559,10 +4591,17 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
                              id == IdMenuCancelLogExport || id == IdMenuOpenLastManualLog;
         if (utility) {
             RECT text = rect;
-            text.left += Ui::Scale(38);
-            text.right -= Ui::Scale(12);
+            SIZE size{};
+            const auto label = ControlText(item.hwndItem);
+            const auto oldFont = SelectObject(dc, uiFont_);
+            GetTextExtentPoint32W(dc, label.c_str(), static_cast<int>(label.size()), &size);
+            SelectObject(dc, oldFont);
+            const int group = std::min<int>(rect.right - rect.left - Ui::Scale(16), size.cx + Ui::Scale(24));
+            const int start = rect.left + (rect.right - rect.left - group) / 2;
+            text.left = start + Ui::Scale(24);
+            text.right = rect.right - Ui::Scale(8);
             const int cy = (rect.top + rect.bottom) / 2;
-            RECT icon{rect.left + Ui::Scale(12), cy - Ui::Scale(9), rect.left + Ui::Scale(30), cy + Ui::Scale(9)};
+            RECT icon{start, cy - Ui::Scale(9), start + Ui::Scale(18), cy + Ui::Scale(9)};
             const auto color = visual.ink;
             if (id == IdSendSelectionToAi)
                 toolbarIcons_.Draw(dc, ToolbarIcon::Ai, icon, darkMode_ || (pressed && enabled));
@@ -4577,8 +4616,12 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
                                                           : UiGlyph::Document);
             DrawTextSimple(dc, ControlText(item.hwndItem), text, color, uiFont_,
                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-        } else if (!UiDrawButtonGlyph(dc, item, visual.ink, Ui::Dpi)) {
-            DrawTextSimple(dc, ControlText(item.hwndItem), UiCapsuleContentRect(rect, Ui::Dpi), visual.ink, uiFont_,
+        } else if (!UiDrawButtonGlyph(dc, item,
+                   id == IDC_SSH_HISTORY_DELETE && enabled && (pressed || hovered) ? colors.danger : visual.ink, Ui::Dpi)) {
+            const auto textInk = id == IdSettingsMcpStart && enabled
+                ? (mcpEmbeddedServer_ && mcpEmbeddedServer_->IsRunning() ? colors.danger :
+                   (darkMode_ ? RGB(48, 209, 88) : RGB(28, 137, 61))) : visual.ink;
+            DrawTextSimple(dc, ControlText(item.hwndItem), UiCapsuleContentRect(rect, Ui::Dpi), textInk, uiFont_,
                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
         }
         return;
@@ -5360,9 +5403,9 @@ void MainWindow::ConfigureConnectionDialog(HWND dialog, bool initialize) {
         dialogHeight = 88;
     }
     moveSerial(IDC_DIALOG_ERROR, margin, errorY, fullWidth, errorHeight);
-    moveSerial(IDCANCEL, dialogWidth - 156, buttonY, 68, 18);
-    moveSerial(IDOK, dialogWidth - 80, buttonY, 68, 18);
-    moveSerial(IDC_REMOTE_SERIAL_CONNECT_ALL, margin, buttonY, 68, 18);
+    moveSerial(IDCANCEL, share && serialLocation ? margin : dialogWidth - 156, buttonY, share && serialLocation ? 66 : 68, 18);
+    moveSerial(IDOK, share && serialLocation ? 160 : dialogWidth - 80, buttonY, share && serialLocation ? 66 : 68, 18);
+    moveSerial(IDC_REMOTE_SERIAL_CONNECT_ALL, 86, buttonY, 66, 18);
     EnableWindow(GetDlgItem(dialog, IDC_REMOTE_SERIAL_CONNECT_ALL), FALSE);
     ResizeDialogClientDlu(dialog, dialogWidth, dialogHeight);
 
@@ -5557,10 +5600,6 @@ bool MainWindow::ReadConnectionDialog(HWND dialog, std::wstring& error, bool con
     pendingEmployeeNumber_.clear();
     if (pendingMode_ != 3 && (pendingHost_.empty() || port == 0 || port > 65535)) {
         error = L"主机或端口无效。";
-        return false;
-    }
-    if (pendingMode_ == 0 && pendingUsername_.empty()) {
-        error = L"SSH 用户名不能为空。";
         return false;
     }
     if (pendingMode_ == 3) {
@@ -6046,8 +6085,53 @@ void MainWindow::RefreshConnectionActions() {
     for(const auto& session:sessions_) {live|=!session->disconnected; busy|=session->disconnecting;}
     SetWindowTextW(disconnectAllButton_,busy?L"正在断开…":live?L"全部断开":L"全部关闭");
     EnableWindow(disconnectAllButton_,!busy&&(live||!sessions_.empty()||!aiCards_.empty()||powerPageOpened_));
+    const bool disconnected = std::any_of(sessions_.begin(), sessions_.end(), [](const auto& s) { return s && s->disconnected && !s->disconnecting; }) ||
+        std::any_of(aiCards_.begin(), aiCards_.end(), [](const auto& c) { return c && c->pane && !c->pane->Connected() && !c->pane->Busy(); }) ||
+        (powerPageOpened_ && !powerPane_.HasConnection());
+    EnableWindow(reconnectAllButton_, !busy && !pendingSession_ && !reconnectAllActive_ && disconnected && !boardSmokeTest_.Running());
     InvalidateRect(disconnectButton_,nullptr,FALSE); InvalidateRect(reconnectButton_,nullptr,FALSE);
     InvalidateRect(disconnectAllButton_,nullptr,FALSE);
+    InvalidateRect(reconnectAllButton_,nullptr,FALSE);
+}
+
+void MainWindow::ContinueReconnectAll() {
+    if (!reconnectAllActive_ || closing_) { KillTimer(window_, ReconnectAllTimerId); return; }
+    if (boardSmokeTest_.Running() || macro_.Running()) {
+        reconnectAllActive_ = false;
+        KillTimer(window_, ReconnectAllTimerId);
+        AppendStatus(L"测试或命令正在运行，已停止批量重连。", true);
+        RefreshConnectionActions();
+        return;
+    }
+    if (pendingSession_ || pendingReconnectId_ || connectionCleanup_.Busy()) return;
+    while (!reconnectAllSessions_.empty()) {
+        const auto id = reconnectAllSessions_.front();
+        reconnectAllSessions_.erase(reconnectAllSessions_.begin());
+        const auto it = std::find_if(sessions_.begin(), sessions_.end(), [id](const auto& s) { return s && s->id == id; });
+        if (it == sessions_.end() || !(*it)->disconnected || (*it)->disconnecting) continue;
+        SwitchSession(static_cast<size_t>(std::distance(sessions_.begin(), it)));
+        Reconnect();
+        return;
+    }
+    if (!reconnectAllAi_.empty()) {
+        const auto id = reconnectAllAi_.front(); reconnectAllAi_.erase(reconnectAllAi_.begin());
+        KillTimer(window_, ReconnectAllTimerId);
+        auto* card = FindAiCard(id);
+        if (card && card->pane && !card->pane->Connected() && !card->pane->Busy()) SelectAiCard(id, true);
+        if (reconnectAllActive_) SetTimer(window_, ReconnectAllTimerId, 100, nullptr);
+        return;
+    }
+    if (reconnectAllPower_) {
+        reconnectAllPower_ = false;
+        KillTimer(window_, ReconnectAllTimerId);
+        if (powerPageOpened_ && !powerPane_.HasConnection()) { ShowPowerPage(); powerPane_.ShowConnection(); }
+        if (reconnectAllActive_) SetTimer(window_, ReconnectAllTimerId, 100, nullptr);
+        return;
+    }
+    reconnectAllActive_ = false;
+    KillTimer(window_, ReconnectAllTimerId);
+    AppendStatus(L"全部重连操作结束，请查看各连接卡片的实际状态。", false);
+    RefreshConnectionActions();
 }
 
 void MainWindow::DisconnectAll() {
@@ -8262,15 +8346,24 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
     };
     auto refreshMcp = [&] {
         const bool running = self->mcpEmbeddedServer_ && self->mcpEmbeddedServer_->IsRunning();
-        const auto& ip = self->mcpBindIp_;
+        auto ip = self->mcpBindIp_;
+        if (ip == "0.0.0.0") {
+            const auto addresses = TftpServer::EnumerateLocalIps();
+            const auto found = std::find_if(addresses.begin(), addresses.end(), [](const auto& value) {
+                return !value.empty() && value.rfind("127.", 0) != 0 && value != "0.0.0.0";
+            });
+            ip = found == addresses.end() ? "127.0.0.1" : *found;
+        }
         const auto host = MultiByteToWide(reinterpret_cast<const uint8_t*>(ip.data()), ip.size(), CP_UTF8);
-        const auto url = L"监听地址：http://" + host + L":" + std::to_wstring(self->mcpPort_) + L"/mcp";
+        const auto url = L"http://" + host + L":" + std::to_wstring(self->mcpPort_) + L"/mcp";
         SetDlgItemTextW(dialog, IdSettingsMcpUrl, url.c_str());
         const auto status = running ? std::wstring(L"运行中") : self->mcpStartError_.empty() ?
             std::wstring(L"已停止") : L"启动失败：" + self->mcpStartError_;
         SetDlgItemTextW(dialog, IdSettingsMcpStatus, status.c_str());
         HWND action = GetDlgItem(dialog, IdSettingsMcpStart);
         SetWindowTextW(action, running ? L"停止服务" : L"启动服务");
+        EnableWindow(GetDlgItem(dialog, IdSettingsMcpUrl), running);
+        EnableWindow(GetDlgItem(dialog, IdSettingsMcpRiskNote), running && !self->mcpAuthToken_.empty());
         EnableWindow(action, running || IsDlgButtonChecked(dialog, IdSettingsMcpEnabled) == BST_CHECKED);
         InvalidateRect(action, nullptr, FALSE);
     };
@@ -8342,14 +8435,12 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         add(L"STATIC", L"全局", -1, 16, 12, 404, 24);
         add(L"BUTTON", L"本地回显", IdSettingsEcho, 16, 36, 196, 28, check);
         add(L"BUTTON", L"毫秒时间戳", IdSettingsTimestamp, 224, 36, 196, 28, check);
-        const auto sessionLabel = hasSession ? L"当前会话 · " + self->activeSession_->name :
-            std::wstring(L"当前会话 · 未选择终端");
+        const auto sessionLabel = std::wstring(L"当前会话");
         add(L"STATIC", sessionLabel.c_str(), -1, 16, 76, 404, 24, SS_ENDELLIPSIS);
-        add(L"BUTTON", L"记录 RX/TX 原始字节（Base64）", IdSettingsRawTrace,
+        add(L"BUTTON", L"记录 RX/TX 原始字节", IdSettingsRawTrace,
             16, 104, 404, 28, check);
         add(L"STATIC", L"收发编码", -1, 16, 144, 196, 24);
-        const wchar_t* endingLabel = hasSession && self->activeSession_->mode == 0 ? L"Enter（SSH 固定 CR）" :
-            hasSession && self->activeSession_->mode == 4 ? L"Enter（CMD 提交整行）" : L"Enter 换行方式";
+        const wchar_t* endingLabel = L"Enter 换行方式";
         add(L"STATIC", endingLabel, -1, 224, 144, 196, 24);
         HWND encoding = add(WC_COMBOBOXW, L"", IdSettingsEncoding, 16, 168, 196, 180,
             CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_TABSTOP | WS_VSCROLL);
@@ -8376,15 +8467,15 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         add(L"STATIC", L"会话操作", -1, 16, 208, 404, 24);
         add(L"BUTTON", L"保存日志…", IdMenuSaveLog, 16, 240, 196, 32, button);
         add(L"BUTTON", L"打开上次保存位置", IdMenuOpenLastManualLog, 224, 240, 196, 32, button);
-        add(L"BUTTON", L"复制", IdMenuCopy, 16, 280, 128, 32, button);
-        add(L"BUTTON", L"粘贴", IdMenuPaste, 156, 280, 128, 32, button);
-        add(L"BUTTON", L"全选", IdMenuSelectAll, 296, 280, 124, 32, button);
+        add(L"BUTTON", L"复制", IdMenuCopy, 16, 280, 129, 32, button);
+        add(L"BUTTON", L"粘贴", IdMenuPaste, 153, 280, 130, 32, button);
+        add(L"BUTTON", L"全选", IdMenuSelectAll, 291, 280, 129, 32, button);
         add(L"BUTTON", L"发送选中内容到 AI", IdSendSelectionToAi, 16, 320, 196, 32, button);
         add(L"BUTTON", L"清空终端", IdMenuClear, 224, 320, 196, 32, button);
-        add(L"STATIC", L"诊断与日志导出", -1, 16, 364, 404, 24);
-        add(L"BUTTON", L"保存网络连接诊断…", IdMenuNetworkDiagnostics, 16, 392, 196, 32, button);
-        add(L"BUTTON", L"取消日志导出", IdMenuCancelLogExport, 224, 392, 196, 32, button);
-        HWND help = add(L"STATIC", L"", IdSettingsExportNote, 16, 436, 404, 24, SS_ENDELLIPSIS);
+        add(L"STATIC", L"诊断与日志导出", -1, 16, 512, 404, 24);
+        add(L"BUTTON", L"保存网络连接诊断…", IdMenuNetworkDiagnostics, 16, 540, 196, 32, button);
+        add(L"BUTTON", L"取消日志导出", IdMenuCancelLogExport, 224, 540, 196, 32, button);
+        HWND help = add(L"STATIC", L"", IdSettingsExportNote, 16, 580, 404, 24, SS_ENDELLIPSIS);
         TOOLINFOW tool{sizeof(tool)};
         tool.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
         tool.hwnd = dialog;
@@ -8392,19 +8483,19 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         tool.lpszText = state->exportTip;
         SendMessageW(self->statusTip_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
         SendMessageW(help, WM_SETFONT, reinterpret_cast<WPARAM>(self->smallFont_), FALSE);
-        add(L"BUTTON",L"Test",IdSettingsTest,16,468,84,28,check);
+        add(L"BUTTON",L"Test",IdSettingsTest,16,364,84,28,check);
         CheckDlgButton(dialog,IdSettingsTest,PowerService::ConnectionAvailable()?BST_CHECKED:BST_UNCHECKED);
-        auto testNote=add(L"STATIC",L"仅本次运行 · 验证后立即生效",IdSettingsTestNote,104,468,316,32,SS_NOPREFIX);
+        auto testNote=add(L"STATIC",L"",IdSettingsTestNote,104,364,316,32,SS_NOPREFIX);
         SendMessageW(testNote,WM_SETFONT,reinterpret_cast<WPARAM>(self->smallFont_),FALSE);
-        add(L"STATIC", L"操作审计日志（程序目录 logs\\operations）", -1, 16, 504, 404, 24);
-        add(L"BUTTON", L"退出时自动清理", IdSettingsAuditAutoDelete, 16, 532, 148, 28, check);
+        add(L"STATIC", L"操作审计日志", -1, 16, 440, 404, 24);
+        add(L"BUTTON", L"退出时自动清理", IdSettingsAuditAutoDelete, 16, 400, 196, 28, check);
         CheckDlgButton(dialog, IdSettingsAuditAutoDelete,
                        OperationAuditLogger::Instance().AutoDeleteOnExit() ? BST_CHECKED : BST_UNCHECKED);
-        add(L"BUTTON", L"导出操作日志…", IdSettingsAuditExport, 172, 532, 132, 28, button);
-        add(L"BUTTON", L"清理记录", IdSettingsAuditClear, 312, 532, 108, 28, button);
+        add(L"BUTTON", L"导出操作日志…", IdSettingsAuditExport, 16, 468, 196, 32, button);
+        add(L"BUTTON", L"清理记录", IdSettingsAuditClear, 224, 468, 196, 32, button);
 
         page = 1;
-        const wchar_t* labels[] = {L"保存（终端 / 命令本）", L"清屏（终端）", L"毫秒时间戳（终端）"};
+        const wchar_t* labels[] = {L"保存", L"清屏", L"毫秒时间戳"};
         for (int i = 0; i < shortcuts::Count; ++i) {
             const int y = 12 + 40 * i;
             add(L"STATIC", labels[i], -1, 16, y, 152, 28, SS_CENTERIMAGE | SS_NOPREFIX);
@@ -8415,8 +8506,8 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
             add(L"BUTTON", L"清除", IdShortcutClear + i, 360, y, 60, 28, button);
         }
         add(L"STATIC", L"", IdShortcutNote, 16, 132, 404, 48);
-        add(L"STATIC", L"F2 · 本地串口与远程共享串口", -1, 16, 184, 404, 24);
-        HWND f2 = add(WC_COMBOBOXW, L"", IdShortcutMode, 16, 212, 404, 112,
+        add(L"STATIC", L"F2", -1, 16, 184, 404, 24);
+        HWND f2 = add(WC_COMBOBOXW, L"", IdShortcutMode, 16, 212, 260, 112,
             CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_TABSTOP);
         for (const wchar_t* item : {L"自定义模式（发送 232start）", L"正常模式（原生 F2）"})
             SendMessageW(f2, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item));
@@ -8424,13 +8515,12 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         add(L"BUTTON", L"恢复默认", IdShortcutReset, 16, 256, 120, 32, button);
 
         page = 2;
-        add(L"BUTTON", L"启用 MCP 网络访问（退出即停止）", IdSettingsMcpEnabled, 16, 12, 404, 28, check);
+        add(L"BUTTON", L"启用 MCP 网络访问", IdSettingsMcpEnabled, 16, 12, 404, 28, check);
         CheckDlgButton(dialog, IdSettingsMcpEnabled, self->mcpEnabled_ ? BST_CHECKED : BST_UNCHECKED);
-        add(L"STATIC", L"", IdSettingsMcpUrl, 16, 52, 404, 24, SS_ENDELLIPSIS);
-        add(L"STATIC", L"非回环访问需要授权；远程工作区与电源操作仍受服务端限制。",
-            IdSettingsMcpRiskNote, 16, 84, 404, 48);
-        add(L"STATIC", L"", IdSettingsMcpStatus, 16, 140, 404, 56);
-        add(L"BUTTON", L"启动服务", IdSettingsMcpStart, 16, 204, 120, 32, button);
+        add(L"BUTTON", L"", IdSettingsMcpUrl, 16, 52, 300, 32, button);
+        add(L"BUTTON", L"复制授权", IdSettingsMcpRiskNote, 324, 52, 96, 32, button);
+        add(L"STATIC", L"", IdSettingsMcpStatus, 16, 96, 404, 48);
+        add(L"BUTTON", L"启动服务", IdSettingsMcpStart, 16, 152, 120, 32, button);
         page = -1;
         add(L"BUTTON", L"取消", IDCANCEL, 644, 412, 96, 36, button);
         add(L"BUTTON", L"保存", IDOK, 748, 412, 96, 36, button);
@@ -8478,6 +8568,9 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
                                  !GetPropW(reinterpret_cast<HWND>(lParam), L"SerialCtl.Secondary")
                              ? colors.text
                              : colors.muted);
+        if (GetDlgCtrlID(reinterpret_cast<HWND>(lParam)) == IdSettingsMcpStatus)
+            SetTextColor(dc, self->mcpEmbeddedServer_ && self->mcpEmbeddedServer_->IsRunning()
+                ? (self->darkMode_ ? RGB(48, 209, 88) : RGB(28, 137, 61)) : colors.danger);
         SetBkColor(dc, colors.panel);
         return reinterpret_cast<INT_PTR>(self->panelBrush_);
     }
@@ -8565,6 +8658,37 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         }
         if (id == IdSettingsMcpEnabled) {
             refreshMcp();
+            return TRUE;
+        }
+        if (id == IdSettingsMcpUrl) {
+            std::vector<std::string> addresses;
+            if (self->mcpBindIp_ == "0.0.0.0") {
+                for (const auto& ip : TftpServer::EnumerateLocalIps())
+                    if (!ip.empty() && ip != "0.0.0.0" && ip.rfind("127.", 0) != 0) addresses.push_back(ip);
+            } else addresses.push_back(self->mcpBindIp_);
+            if (addresses.empty()) addresses.push_back("127.0.0.1");
+            size_t chosen = 0;
+            if (addresses.size() > 1) {
+                HMENU menu = CreatePopupMenu();
+                for (size_t i = 0; i < addresses.size(); ++i) {
+                    const auto label = MultiByteToWide(reinterpret_cast<const uint8_t*>(addresses[i].data()), addresses[i].size(), CP_UTF8);
+                    AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(i + 1), label.c_str());
+                }
+                RECT bounds{}; GetWindowRect(GetDlgItem(dialog, id), &bounds);
+                const auto result = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, bounds.left, bounds.bottom, 0, dialog, nullptr);
+                DestroyMenu(menu);
+                if (!result) return TRUE;
+                chosen = result - 1;
+            }
+            const auto& ip = addresses[chosen];
+            const auto host = MultiByteToWide(reinterpret_cast<const uint8_t*>(ip.data()), ip.size(), CP_UTF8);
+            const auto url = L"http://" + host + L":" + std::to_wstring(self->mcpPort_) + L"/mcp";
+            if (SetClipboardText(dialog, url)) self->AppendStatus(L"MCP 地址已复制", false);
+            return TRUE;
+        }
+        if (id == IdSettingsMcpRiskNote) {
+            const auto token = MultiByteToWide(reinterpret_cast<const uint8_t*>(self->mcpAuthToken_.data()), self->mcpAuthToken_.size(), CP_UTF8);
+            if (SetClipboardText(dialog, L"Authorization: Bearer " + token)) self->AppendStatus(L"MCP 授权信息已复制", false);
             return TRUE;
         }
         if (id == IdSettingsMcpStart) {
@@ -11129,6 +11253,8 @@ bool MainWindow::SaveCommands() {
     if (macro_.FileProtected()) { AppendStatus(L"命令文件读取失败，原文件已保护；请导入有效文件",true); return false; }
     std::wstring error;
     if (!WriteCommandDocument(NotebookPath(), notebook_.Text(), error)) { AppendStatus(error,true); return false; }
+    commandSourcePath_ = NotebookPath();
+    notebook_.SetName(L"命令笔记.txt");
     notebook_.Saved(); macro_.MarkSaved(); UpdateCommandActions(); AppendStatus(L"命令笔记已保存",false); return true;
 }
 void MainWindow::MarkCommandsDirty() { macro_.MarkDirty(); UpdateCommandActions(); }
@@ -11248,6 +11374,7 @@ void MainWindow::ImportCommandFile(const std::wstring& path) {
         macro_.ProtectFile(false);
     }
     notebook_.SetText(text,true);
+    commandSourcePath_ = path;
     notebook_.SetName(path.substr(path.find_last_of(L"\\/")+1));
     RefreshCommandList();
     AppendStatus(L"已导入常用命令。", false);

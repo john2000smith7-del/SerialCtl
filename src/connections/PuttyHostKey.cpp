@@ -128,7 +128,8 @@ bool RunProbe(const std::wstring& executable, const std::wstring& host, std::uin
     // PuTTY logs the actual fingerprint before checking an explicit -hostkey.
     // In batch mode a mismatch still aborts before password authentication.
     std::wstring command = QuoteCommandLineArgument(executable) + L" -batch -v -ssh -P " +
-        std::to_wstring(port) + L" -l " + QuoteCommandLineArgument(username);
+        std::to_wstring(port);
+    if (!username.empty()) command += L" -l " + QuoteCommandLineArgument(username);
     if (!password.empty()) command += L" -pwfile " + QuoteCommandLineArgument(passwordPipe.Name());
     if (!hostKey.empty()) command += L" -hostkey " + QuoteCommandLineArgument(hostKey);
     command += L" " + QuoteCommandLineArgument(host) + L" exit";

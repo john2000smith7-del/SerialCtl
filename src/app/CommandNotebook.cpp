@@ -38,6 +38,7 @@ bool CommandNotebook::Create(HWND parent, int id) {
     if (!rich)
         return false;
     WNDCLASSW wc{};
+    wc.style = CS_DBLCLKS;
     wc.lpfnWndProc = Proc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpszClassName = L"SerialCtlCommandNotebook";
@@ -240,7 +241,8 @@ void CommandNotebook::Paint(HDC dc) {
     GetClientRect(window_, &r);
     const auto c = UiTheme(dark_);
     Fill(dc, r, c.surface);
-    RECT file{0, 0, r.right - D(36), D(32)};
+    RECT file{D(2), D(2), r.right - D(36), D(30)};
+    UiRoundedSurface(dc, file, c.raised, c.raised, UiCapsuleRadius(file), dpi_);
     UiDrawGlyph(dc, {D(8), D(8), D(24), D(24)}, c.muted, UiGlyph::Document);
     file.left = D(32);
     TextAt(dc, ui_, file, name_ + (dirty_ ? L"  •" : L""), c.text);
@@ -739,6 +741,13 @@ LRESULT CommandNotebook::Message(UINT m, WPARAM w, LPARAM l) {
     case WM_MOUSEWHEEL:
         Wheel(w);
         return 0;
+    case WM_LBUTTONDBLCLK:
+        if (GET_Y_LPARAM(l) >= D(2) && GET_Y_LPARAM(l) < D(30) && GET_X_LPARAM(l) >= D(2)) {
+            RECT bounds{}; GetClientRect(window_, &bounds);
+            if (GET_X_LPARAM(l) < bounds.right - D(36) && openFile) openFile();
+            return 0;
+        }
+        break;
     case WM_LBUTTONDOWN: {
         POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
         if (p.x < gutter_ && p.y >= top_ && p.y < bottom_ - D(16) && !running_) {
