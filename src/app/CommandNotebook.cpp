@@ -241,11 +241,19 @@ void CommandNotebook::Paint(HDC dc) {
     GetClientRect(window_, &r);
     const auto c = UiTheme(dark_);
     Fill(dc, r, c.surface);
-    RECT file{D(2), D(2), r.right - D(36), D(30)};
-    UiRoundedSurface(dc, file, c.surface, c.border, UiCapsuleRadius(file), dpi_);
-    UiDrawGlyph(dc, {D(8), D(8), D(24), D(24)}, c.muted, UiGlyph::Document);
+    const auto fileName = name_ + (dirty_ ? L"  •" : L"");
+    SIZE extent{};
+    const auto oldFont = SelectObject(dc, ui_);
+    GetTextExtentPoint32W(dc, fileName.c_str(), static_cast<int>(fileName.size()), &extent);
+    SelectObject(dc, oldFont);
+    const int fileWidth = std::max(1, std::min<int>(r.right - D(38), extent.cx + D(48)));
+    RECT file{D(2), D(2), D(2) + fileWidth, D(30)};
+    fileBounds_ = file;
+    UiRoundedSurface(dc, file, c.raised, c.raised, UiCapsuleRadius(file), dpi_);
+    UiDrawGlyph(dc, {D(10), D(8), D(26), D(24)}, c.muted, UiGlyph::Document);
     file.left = D(32);
-    TextAt(dc, ui_, file, name_ + (dirty_ ? L"  •" : L""), c.text);
+    file.right -= D(8);
+    TextAt(dc, ui_, file, fileName, c.text);
     RECT editRect{0, top_, r.right, bottom_};
     Fill(dc, editRect, c.surface);
     POINT scroll{};
@@ -742,9 +750,8 @@ LRESULT CommandNotebook::Message(UINT m, WPARAM w, LPARAM l) {
         Wheel(w);
         return 0;
     case WM_LBUTTONDBLCLK:
-        if (GET_Y_LPARAM(l) >= D(2) && GET_Y_LPARAM(l) < D(30) && GET_X_LPARAM(l) >= D(2)) {
-            RECT bounds{}; GetClientRect(window_, &bounds);
-            if (GET_X_LPARAM(l) < bounds.right - D(36) && openFile) openFile();
+        if (POINT point{GET_X_LPARAM(l), GET_Y_LPARAM(l)}; PtInRect(&fileBounds_, point)) {
+            if (openFile) openFile();
             return 0;
         }
         break;

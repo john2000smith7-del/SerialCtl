@@ -199,8 +199,8 @@ struct AiDeviceTestAccess {
                 "Other session can still send while serial cleanup is blocked");
         main.Disconnect();
         until([&] { return main.sessions_[1]->disconnected; }, "Other card cleans up independently");
-        Require(main.sessions_[0]->disconnecting && IsWindowEnabled(main.reconnectButton_),
-                "Another card can reconnect before the held COM is released");
+        Require(main.sessions_[0]->disconnecting && !IsWindowEnabled(main.reconnectButton_),
+                "Batch reconnect waits while another card is still releasing resources");
         SetEvent(held->release);
         until([&] { return main.sessions_[0]->disconnected; }, "Failed card becomes reconnectable after cleanup");
         main.SwitchSession(0);
@@ -224,6 +224,10 @@ struct AiDeviceTestAccess {
         struct Cleanup { const wchar_t* path; ~Cleanup() { DeleteFileW(path); } } cleanup{ini};
         main.uiSettingsPath_ = ini;
         Require(shortcuts::Read(ini) == shortcuts::Defaults, "Legacy missing keys use defaults");
+        Require(shortcuts::Defaults[shortcuts::OpenLastLog] == shortcuts::Chord('O', shortcuts::Ctrl) &&
+                shortcuts::Valid(shortcuts::Defaults) && shortcuts::Reserved(shortcuts::Chord('O', shortcuts::Ctrl)) &&
+                !shortcuts::Reserved(shortcuts::Chord('O', shortcuts::Ctrl), shortcuts::OpenLastLog),
+                "Ctrl+O is configurable for opening the last log while remaining reserved for command import");
         WSADATA wsa{};
         Require(WSAStartup(MAKEWORD(2, 2), &wsa) == 0, "Initialize loopback fixture");
         struct SocketGuard {
@@ -330,6 +334,9 @@ struct AiDeviceTestAccess {
                 Require(MainWindow::ControlText(GetDlgItem(h, 2570)) == L"修改" &&
                         MainWindow::ControlText(GetDlgItem(h, 2540)) == L"Ctrl+S",
                         "Shortcut row starts read-only with Modify button");
+                Require(IsWindowVisible(GetDlgItem(h, 2543)) &&
+                        MainWindow::ControlText(GetDlgItem(h, 2543)) == L"Ctrl+O" &&
+                        IsWindowVisible(GetDlgItem(h, 2573)), "Last log shortcut has a configurable row");
                 SendMessageW(GetDlgItem(h, 2540), BM_CLICK, 0, 0);
                 Require(MainWindow::ControlText(GetDlgItem(h, 2570)) == L"修改" &&
                         MainWindow::ControlText(GetDlgItem(h, 2540)) == L"Ctrl+S",
@@ -415,6 +422,7 @@ struct AiDeviceTestAccess {
         };
         Require(route('K') && route('K', false, true) && !route('K', true) && !route('S') && saves == 1,
                 "Editor exact rebind, suppression before translation, no auto-repeat or old path");
+        Require(!route('O'), "Editor Ctrl+O remains available to command import");
         main.terminal_ = CreateWindowExW(0, L"STATIC", L"Terminal key fixture", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
             0, 0, 480, 320, parent, nullptr, main.instance_, nullptr);
         Require(main.terminal_ && SetWindowSubclass(main.terminal_, MainWindow::TerminalSubclassProc, 1,
@@ -432,6 +440,11 @@ struct AiDeviceTestAccess {
         main.selectedMode_ = 2;
         main.sessions_.push_back(std::move(session));
         SetFocus(main.terminal_);
+        unsigned opened = 0;
+        main.openLastLogForTest_ = [&](const std::wstring& path) { ++opened; Require(path == L"fixture.log", "Open shortcut uses remembered path"); };
+        main.lastManualLogPath_ = L"fixture.log";
+        Require(route('O') && route('O', false, true) && opened == 1, "Terminal Ctrl+O opens once and ignores repeat");
+        main.openLastLogForTest_ = {};
         Require(!route('C', true), "Cleared binding does not claim the terminal key");
         Require(route('K', false, true) && !route('S'), "Rebind is shared with interactive terminal");
         const auto folder = std::filesystem::path(tmp).lexically_normal().parent_path();
@@ -2282,7 +2295,7 @@ struct AiDeviceTestAccess {
         Require(!(GetWindowLongPtrW(main.aiPet_.Handle(), GWL_STYLE) & WS_CHILD) &&
                 GetWindow(main.aiPet_.Handle(), GW_OWNER) == nullptr,
                 "Desktop companion must be unowned so main-window minimization cannot hide it");
-        Require(connectionRows.bottom + 8 <= footer.top, "Desktop companion still reserves connection-list space");
+        Require(footer.bottom <= connectionRows.top, "Batch icons remain above the connection list");
         for (const bool dark : {false, true}) {
             main.darkMode_ = dark; main.ApplyTheme();
             ui_test::SaveUiEvidence(parent, dark ? L"v208-ai-pet-main-dark.png" : L"v208-ai-pet-main-light.png");
@@ -3003,13 +3016,15 @@ struct AiDeviceTestAccess {
               "Power pane must notify the main window when the actual disconnect action finishes");
         const auto action = power.Action(actionId);
         Require(action["state"] == "failed" && action["unconfirmedChannels"] == Json::array({1}) &&
-                main.powerPageOpened_ && MainWindow::ControlText(main.disconnectAllButton_) == L"全部关闭",
+                main.powerPageOpened_ && !IsWindowEnabled(main.disconnectAllButton_),
                 "Failed OFF releases transport and retains the disconnected card");
         const auto warning = MainWindow::ControlText(main.status_);
         Require(warning.find(L"输出未知 CH1") != std::wstring::npos, "Main window displays the unknown channel");
         ui_test::SaveUiEvidence(main.window_, L"power-disconnect-card-warning.png");
         main.HandleMessage(WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(main.disconnectAllButton_), BN_CLICKED),
                            reinterpret_cast<LPARAM>(main.disconnectAllButton_));
+        Require(main.powerPageOpened_, "Batch disconnect does not close the retained power card");
+        main.HandleMessage(WM_COMMAND, MAKEWPARAM(105, BN_CLICKED), 0); // Individual card close.
         Require(!main.powerPageOpened_ && MainWindow::ControlText(main.status_).find(L"输出未知 CH1") != std::wstring::npos,
                 "Closing cards must leave the warning visible beside the ordinary status");
         main.AppendStatus(L"", false);
@@ -3060,7 +3075,7 @@ struct AiDeviceTestAccess {
                 main.statusText_.find(L"执行状态未知")!=std::wstring::npos,
                 "Explicit disconnect cleanup preserves accepted-count and unknown-execution warning");
         main.RefreshConnectionActions();
-        Require(IsWindowEnabled(main.reconnectButton_)&&MainWindow::ControlText(main.disconnectButton_)==L"关闭卡片","Stopped card exposes reconnect and close");
+        Require(IsWindowEnabled(main.reconnectButton_)&&!IsWindowEnabled(main.disconnectButton_),"Stopped card enables batch reconnect and disables batch disconnect");
         ui_test::SaveUiEvidence(main.window_,L"connection-retained-native.png");
         const auto oldId=main.sessions_[0]->id;
         // A canceled startup must leave the same disconnected card intact.
@@ -3095,12 +3110,20 @@ struct AiDeviceTestAccess {
             item->connection=std::make_shared<Transport>();item->logger=std::make_shared<SessionLogger>();main.sessions_.push_back(std::move(item));}
         main.SwitchSession(0);main.RunNotebook({L"first-before-all-disconnect",L"must-not-follow-all-disconnect"});
         Require(main.macro_.Running()&&main.macro_.Accepted()==1,"All-disconnect starts after one accepted step");
-        main.DisconnectAll();
+        const auto* retainedAi = main.CreateAiCard();
+        Require(retainedAi != nullptr, "Create AI card for batch exclusion");
+        const auto retainedAiId = retainedAi->id;
+        AiPaneTestAccess::SetBusy(*retainedAi->pane, true);
+        main.HandleMessage(WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(main.disconnectAllButton_), BN_CLICKED),
+                           reinterpret_cast<LPARAM>(main.disconnectAllButton_));
         Require(main.sessions_.size()==3,"All-disconnect retains every terminal card");
+        Require(main.FindAiCard(retainedAiId) && main.FindAiCard(retainedAiId)->pane->TaskRunning(),
+                "Batch disconnect leaves the AI card and its task untouched");
         until([&]{return !main.connectionCleanup_.Busy()&&std::all_of(main.sessions_.begin(),main.sessions_.end(),[](const auto& item){return item->disconnected;});},"All resources finish cleanup");
         Require(main.statusIsError_&&main.statusText_.find(L"后续提交已中断（1/2）")!=std::wstring::npos,
                 "All-disconnect cleanup preserves macro interruption instead of generic success");
-        main.RefreshConnectionActions();Require(MainWindow::ControlText(main.disconnectAllButton_)==L"全部关闭","Footer switches only after cleanup");
+        main.RefreshConnectionActions();Require(!IsWindowEnabled(main.disconnectAllButton_) && IsWindowEnabled(main.reconnectButton_),"Batch controls reflect completed cleanup");
+        AiPaneTestAccess::SetBusy(*main.FindAiCard(retainedAiId)->pane, false);
         main.DisconnectAll();Require(main.sessions_.empty(),"Second all action closes stopped cards");
         auto exited=std::make_shared<Transport>();
         auto processRow=std::make_unique<MainWindow::SessionState>();

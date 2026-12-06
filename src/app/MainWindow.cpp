@@ -2161,6 +2161,10 @@ bool MainWindow::PreTranslate(MSG& message) {
             }
             return true;
         }
+        if (interactive && matches(shortcuts::OpenLastLog)) {
+            if (shortcuts::FirstPress(message.lParam)) OpenLastManualLog(window_);
+            return true;
+        }
     }
     if (terminalSearchBar_.Visible() &&
         (message.hwnd == terminalSearchBar_.Handle() || IsChild(terminalSearchBar_.Handle(), message.hwnd))) {
@@ -2792,8 +2796,7 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         break;
     case WM_COMMAND:
         if (LOWORD(wParam) == IdDisconnectAll && HIWORD(wParam) == BN_CLICKED && boardSmokeTest_.Running()) {
-            boardSmokeTest_.Cancel();
-            AppendStatus(L"板卡测试正在停止，待确认下电后可全部断开。", false);
+            AppendStatus(L"板卡测试正在使用连接，请先结束测试。", true);
             return 0;
         }
         if(LOWORD(wParam)==IdConnectionHeader && HIWORD(wParam)==BN_CLICKED) { SetLeftPanelCollapsed(!leftPanelCollapsed_); return 0; }
@@ -2878,20 +2881,18 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             else if (id == IdDisconnectAll) {
                 reconnectAllActive_ = false;
                 KillTimer(window_, ReconnectAllTimerId);
-                const bool live = pendingSession_ || AnyAiConnected() || powerPane_.HasConnection() ||
+                const bool live = (pendingSession_ && !aiRemoteConnect_) || powerPane_.HasConnection() ||
                     std::any_of(sessions_.begin(), sessions_.end(), [](const auto& s) { return !s->disconnected; });
-                if (!live && !UiTryAcquireActionCooldown(disconnectAllButton_, IdDisconnectAll, 250)) return 0;
+                if (!live) return 0;
                 if (live && !ConfirmActiveTransfers(L"断开全部连接", false)) return 0;
-                DisconnectAll();
+                DisconnectNonAiConnections();
             }
             else if (id == IdReconnectAll) {
                 if (boardSmokeTest_.Running() || reconnectAllActive_ || pendingSession_ || connectionCleanup_.Busy()) return 0;
                 if (macro_.Running()) { AppendStatus(L"请先停止正在执行的命令，再全部重连。", true); return 0; }
-                reconnectAllSessions_.clear(); reconnectAllAi_.clear();
+                reconnectAllSessions_.clear();
                 for (const auto& session : sessions_)
                     if (session && session->disconnected && !session->disconnecting) reconnectAllSessions_.push_back(session->id);
-                for (const auto& card : aiCards_)
-                    if (card && card->pane && !card->pane->Connected() && !card->pane->Busy()) reconnectAllAi_.push_back(card->id);
                 reconnectAllPower_ = powerPageOpened_ && !powerPane_.HasConnection();
                 reconnectAllActive_ = true;
                 AppendStatus(L"正在逐个重新连接断开的卡片。", false);
@@ -3350,16 +3351,17 @@ void MainWindow::CreateControls() {
     for (auto button : toolbarButtons_) addTip(button);
     addTip(settingsButton_);
     addTip(themeButton_);
-    disconnectButton_ = CreateChild(L"BUTTON", L"断开", BS_OWNERDRAW, IdDisconnect);
-    reconnectButton_ = CreateChild(L"BUTTON", L"重连", BS_OWNERDRAW, IdReconnect);
-    UiSetButtonGlyph(disconnectButton_, UiGlyph::Disconnect, L"断开连接");
-    UiSetButtonGlyph(reconnectButton_, UiGlyph::Reconnect, L"重新连接");
+    disconnectButton_ = CreateChild(L"BUTTON", L"断开所有连接（不含 AI 和测试）", BS_OWNERDRAW, IdDisconnectAll);
+    reconnectButton_ = CreateChild(L"BUTTON", L"重连所有连接（不含 AI 和测试）", BS_OWNERDRAW, IdReconnectAll);
+    UiSetButtonGlyph(disconnectButton_, UiGlyph::Disconnect, L"断开所有连接（不含 AI 和测试）");
+    UiSetButtonGlyph(reconnectButton_, UiGlyph::Reconnect, L"重连所有连接（不含 AI 和测试）");
+    addTip(disconnectButton_); addTip(reconnectButton_);
 
     connectionHeader_ = CreateChild(L"BUTTON", leftPanelCollapsed_ ? L"展开连接栏" : L"收起连接栏", BS_OWNERDRAW, IdConnectionHeader);
     addTip(connectionHeader_);
     SendMessageW(connectionHeader_, WM_SETFONT, reinterpret_cast<WPARAM>(titleFont_), TRUE);
-    disconnectAllButton_ = CreateChild(L"BUTTON", L"全部断开", BS_OWNERDRAW, IdDisconnectAll);
-    reconnectAllButton_ = CreateChild(L"BUTTON", L"重连", BS_OWNERDRAW, IdReconnectAll);
+    disconnectAllButton_ = disconnectButton_;
+    reconnectAllButton_ = reconnectButton_;
     connectionList_ = CreateChild(L"LISTBOX", L"", LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT | LBS_NOTIFY, IdConnectionList);
 
     SetWindowSubclass(connectionList_, OverlayListSubclassProc, 2, reinterpret_cast<DWORD_PTR>(this));
@@ -3668,7 +3670,7 @@ void MainWindow::LayoutControls(int width, int height) {
     batch.Move(disconnectButton_, leftInnerRight - Ui::CompactHeight * 2 - Ui::Space, headerTop, Ui::CompactHeight, Ui::CompactHeight, TRUE);
     batch.Move(reconnectButton_, leftInnerRight - Ui::CompactHeight, headerTop, Ui::CompactHeight, Ui::CompactHeight, TRUE);
     const int connectionHeight = std::max(Ui::Scale(20), sideCardBottom - Ui::PanelPadding -
-        Ui::CompactHeight - Ui::Space - leftListTop - (statusHeight_ ? statusHeight_ + Ui::Space + Ui::Scale(Ui::StatusHeaderHeight96) : 0));
+        leftListTop - (statusHeight_ ? statusHeight_ + Ui::Space + Ui::Scale(Ui::StatusHeaderHeight96) : 0));
     const int desiredPetHeight = aiPet_.DesiredHeight();
     const int petHeight = !leftPanelCollapsed_ && !leftPanelAnimating_ && !aiPet_.Desktop() && aiVisible_ && desiredPetHeight &&
         connectionHeight >= Ui::Scale(120) + desiredPetHeight + Ui::Space ? desiredPetHeight : 0;
@@ -3680,12 +3682,6 @@ void MainWindow::LayoutControls(int width, int height) {
         batch.Show(aiPet_.Handle(), petHeight ? SW_SHOW : SW_HIDE);
     }
 
-    const int bottomButtonWidth = std::max(1, (leftInnerRight - leftInnerLeft - Ui::Space) / 2);
-    batch.Move(reconnectAllButton_, leftInnerLeft, sideCardBottom - Ui::PanelPadding - Ui::CompactHeight,
-               bottomButtonWidth, Ui::CompactHeight, FALSE);
-    batch.Move(disconnectAllButton_, leftInnerLeft + bottomButtonWidth + Ui::Space,
-               sideCardBottom - Ui::PanelPadding - Ui::CompactHeight,
-               leftInnerRight - leftInnerLeft - bottomButtonWidth - Ui::Space, Ui::CompactHeight, FALSE);
     const bool monitor = LiveMonitorPage() && !SidebarCollapsed();
     const int monitorStart = layout.rightLeft + Ui::PanelPadding;
     const int monitorInnerWidth = width - Ui::Gap - layout.rightLeft - Ui::PanelPadding * 2;
@@ -3833,11 +3829,10 @@ void MainWindow::LayoutControls(int width, int height) {
         batch.Show(boardSmokePane_.Handle(), boardSmokeVisible_ ? SW_SHOW : SW_HIDE);
     }
     batch.Show(powerPane_.Handle(), powerVisible_ ? SW_SHOW : SW_HIDE);
-    batch.Show(reconnectButton_, !boardSmokeVisible_ && !leftPanelCollapsed_ && !leftPanelAnimating_ && (activeSession_ || aiVisible_ || powerVisible_) ? SW_SHOW : SW_HIDE);
-    batch.Show(disconnectButton_, !boardSmokeVisible_ && !leftPanelCollapsed_ && !leftPanelAnimating_ && (aiVisible_ || powerVisible_ || activeSession_) ? SW_SHOW : SW_HIDE);
-    for(HWND control : {connectionList_,disconnectAllButton_,reconnectAllButton_}) batch.Show(control,!leftPanelCollapsed_ && !leftPanelAnimating_ ? SW_SHOW : SW_HIDE);
+    batch.Show(reconnectButton_, !leftPanelCollapsed_ && !leftPanelAnimating_ ? SW_SHOW : SW_HIDE);
+    batch.Show(disconnectButton_, !leftPanelCollapsed_ && !leftPanelAnimating_ ? SW_SHOW : SW_HIDE);
+    batch.Show(connectionList_, !leftPanelCollapsed_ && !leftPanelAnimating_ ? SW_SHOW : SW_HIDE);
     batch.Show(status_,!leftPanelCollapsed_ && !leftPanelAnimating_ ? SW_SHOW : SW_HIDE);
-    if (aiVisible_ || powerVisible_) EnableWindow(disconnectButton_, TRUE);
     EnableWindow(rightPanelToggleButton_, TRUE);
     const int rightLeft = layout.rightLeft;
     const int rightInnerLeft = rightLeft + Ui::PanelPadding;
@@ -3923,7 +3918,7 @@ void MainWindow::LayoutControls(int width, int height) {
     }
 
     batch.Move(status_, leftInnerLeft,
-               sideCardBottom - Ui::PanelPadding - Ui::CompactHeight - Ui::Space - statusHeight_,
+               sideCardBottom - Ui::PanelPadding - statusHeight_,
                leftInnerRight - leftInnerLeft, statusHeight_, TRUE);
     // Visibility and final geometry must be committed together. Showing a child
     // here with ShowWindow would expose its old bounds before the batch applies.
@@ -3967,7 +3962,7 @@ void MainWindow::PaintWindow(HDC dc) {
     const auto visible = [dc](RECT box) { InflateRect(&box, 2, 2); return RectVisible(dc, &box) != FALSE; };
     if (visible(leftCard)) UiCardBox(dc, leftCard, colors.panel, UiPanelBorder(darkMode_), Ui::CardRadius, darkMode_);
     if(!leftPanelCollapsed_ && !leftPanelAnimating_) {
-        const int line=leftCard.bottom-Ui::PanelPadding-Ui::CompactHeight-Ui::Space-statusHeight_-Ui::Scale(Ui::StatusHeaderHeight96/2);
+        const int line=leftCard.bottom-Ui::PanelPadding-statusHeight_-Ui::Scale(Ui::StatusHeaderHeight96/2);
         UiSeparator(dc,leftCard.left+Ui::PanelPadding,leftCard.right-Ui::PanelPadding,line,colors.border);
     }
     if (visible(terminalFrame))
@@ -4487,27 +4482,12 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
                                       rightPanelAutoCollapsed_);
             return;
         }
-        if (id == IdDisconnect || id == IdReconnect) {
-            const auto* activeAi = ActiveAiPane();
-            const bool close=(activeSession_&&!aiVisible_&&!powerVisible_&&activeSession_->disconnected&&pendingReconnectId_!=activeSession_->id)||
-                (aiVisible_&&(!activeAi||!activeAi->Connected()))||(powerVisible_&&!powerPane_.HasConnection());
-            const COLORREF ink=!enabled?colors.muted:id==IdReconnect?(darkMode_?RGB(48,209,88):RGB(28,137,61)):close?colors.muted:colors.danger;
+        if (id == IdDisconnectAll || id == IdReconnectAll) {
+            const COLORREF ink=!enabled?colors.muted:id==IdReconnectAll?(darkMode_?RGB(48,209,88):RGB(28,137,61)):colors.danger;
             const auto v=UiFlatIconVisual(UiTheme(darkMode_),colors.panel,enabled,pressed,hovered);
             if(v.fill!=colors.panel) UiRoundedSurface(dc,rect,v.fill,v.fill,UiCapsuleRadius(rect),Ui::Dpi);
             UiDrawButtonGlyph(dc,item,ink,Ui::Dpi);
             UiButtonKeyboardFocus(dc,rect,item.itemState,Ui::Dpi,ink); return;
-        }
-        if (id == IdDisconnectAll) {
-            const auto visual = UiButtonVisual(UiTheme(darkMode_), enabled, pressed, hovered);
-            DrawRoundedBox(dc, rect, UiCapsuleRadius(rect), visual.fill, visual.border);
-            UiButtonKeyboardFocus(dc, rect, item.itemState, GetDeviceCaps(dc, LOGPIXELSX),
-                UiFocusInk(darkMode_, enabled && (pressed || id == IDOK || id == IdSend)));
-            DrawTextSimple(dc, ControlText(item.hwndItem), UiCapsuleContentRect(rect, Ui::Dpi),
-                           !enabled  ? colors.muted
-                           : pressed ? visual.ink
-                                     : colors.danger,
-                           uiFont_, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-            return;
         }
         if (id == IdCommandTab || id == IdSftpTab || id == IdXferTab) {
             const bool active = (id == IdXferTab) ? (xferPanelVisible_ || tftpPanelVisible_)
@@ -6111,25 +6091,11 @@ void MainWindow::Reconnect() {
 }
 
 void MainWindow::RefreshConnectionActions() {
-    const auto* activeAi = ActiveAiPane();
-    const bool special=aiVisible_||powerVisible_;
-    const bool available=activeSession_&&!special;
-    const bool reconnecting=available&&pendingReconnectId_==activeSession_->id;
-    const bool closingCard=(available&&activeSession_->disconnected&&!reconnecting)||(aiVisible_&&(!activeAi||!activeAi->Connected()))||(powerVisible_&&!powerPane_.HasConnection());
-    const auto caption=closingCard?L"关闭卡片":reconnecting?L"取消重连":L"断开连接";
-    SetWindowTextW(disconnectButton_,caption);
-    UiSetButtonGlyph(disconnectButton_, closingCard?UiGlyph::Close:UiGlyph::Disconnect, caption);
-    EnableWindow(disconnectButton_,special||(available&&!activeSession_->disconnecting&&!cancelledConnectionPending_));
-    const bool reconnectable=(available&&activeSession_->disconnected&&!activeSession_->disconnecting)||
-        (aiVisible_&&(!activeAi||!activeAi->Connected()))||(powerVisible_&&!powerPane_.HasConnection()&&!disconnectAllPending_);
-    EnableWindow(reconnectButton_,reconnectable&&!pendingSession_&&!pendingReconnectId_&&!connectionCleanup_.Busy());
-    bool live=AnyAiConnected()||powerPane_.HasConnection()||pendingSession_!=nullptr;
+    bool live=powerPane_.HasConnection()||(pendingSession_&&!aiRemoteConnect_);
     bool busy=disconnectAllPending_||connectionCleanup_.Busy()||cancelledConnectionPending_;
     for(const auto& session:sessions_) {live|=!session->disconnected; busy|=session->disconnecting;}
-    SetWindowTextW(disconnectAllButton_,busy?L"断开中…":live?L"断开":L"关闭");
-    EnableWindow(disconnectAllButton_,!busy&&(live||!sessions_.empty()||!aiCards_.empty()||powerPageOpened_));
+    EnableWindow(disconnectAllButton_,!busy&&live&&!boardSmokeTest_.Running());
     const bool disconnected = std::any_of(sessions_.begin(), sessions_.end(), [](const auto& s) { return s && s->disconnected && !s->disconnecting; }) ||
-        std::any_of(aiCards_.begin(), aiCards_.end(), [](const auto& c) { return c && c->pane && !c->pane->Connected() && !c->pane->Busy(); }) ||
         (powerPageOpened_ && !powerPane_.HasConnection());
     EnableWindow(reconnectAllButton_, !busy && !pendingSession_ && !reconnectAllActive_ && disconnected && !boardSmokeTest_.Running());
     InvalidateRect(disconnectButton_,nullptr,FALSE); InvalidateRect(reconnectButton_,nullptr,FALSE);
@@ -6156,14 +6122,6 @@ void MainWindow::ContinueReconnectAll() {
         Reconnect();
         return;
     }
-    if (!reconnectAllAi_.empty()) {
-        const auto id = reconnectAllAi_.front(); reconnectAllAi_.erase(reconnectAllAi_.begin());
-        KillTimer(window_, ReconnectAllTimerId);
-        auto* card = FindAiCard(id);
-        if (card && card->pane && !card->pane->Connected() && !card->pane->Busy()) SelectAiCard(id, true);
-        if (reconnectAllActive_) SetTimer(window_, ReconnectAllTimerId, 100, nullptr);
-        return;
-    }
     if (reconnectAllPower_) {
         reconnectAllPower_ = false;
         KillTimer(window_, ReconnectAllTimerId);
@@ -6175,6 +6133,34 @@ void MainWindow::ContinueReconnectAll() {
     KillTimer(window_, ReconnectAllTimerId);
     AppendStatus(L"全部重连操作结束，请查看各连接卡片的实际状态。", false);
     RefreshConnectionActions();
+}
+
+void MainWindow::DisconnectNonAiConnections() {
+    if (connectionCleanup_.Busy() || disconnectAllPending_ || boardSmokeTest_.Running()) return;
+    xfer_.Cancel();
+    sftp_.CancelIo();
+    const auto macroSession = macro_.Running() ? macro_.Session() : 0;
+    StopCommandSequence(CommandSequenceEnd::Interrupted, L"用户断开所有连接");
+    const std::wstring outcome = macroSession ? statusText_ : L"";
+    if (auto* owner = FindSession(macroSession)) owner->disconnectCommandOutcome = outcome;
+    if (pendingSession_ && !aiRemoteConnect_) {
+        connectionCancel_ = true;
+        CancelPendingConnection();
+    }
+    for (const auto& session : sessions_) if (session && !session->disconnected) BeginDisconnect(*session);
+    OperationAuditLogger::Instance().Record("MANUAL", "session.disconnect_all", "all",
+                                            "count=" + std::to_string(sessions_.size()));
+    bool powerFailed = false;
+    if (powerPane_.HasConnection()) {
+        const auto action = powerPane_.DisconnectConnection(false);
+        powerDisconnectActionId_ = action.value("id", std::string());
+        if (action.contains("error")) powerFailed = true;
+        else disconnectAllPending_ = true;
+    }
+    RefreshConnectionActions(); RefreshConnectionList();
+    auto status = outcome.empty() ? std::wstring(L"正在断开连接，卡片将保留。") : outcome;
+    if (powerFailed) status += L"\n电源断开请求失败；请检查连接和输出状态。";
+    AppendStatus(status, powerFailed || !outcome.empty());
 }
 
 void MainWindow::DisconnectAll() {
@@ -8217,7 +8203,13 @@ void MainWindow::RememberManualLogSave(const std::wstring& path) {
 
 void MainWindow::OpenLastManualLog(HWND owner) {
     const auto path = lastManualLogPath_;
-    if (path.empty()) return;
+#ifdef SERIALCTL_AI_TESTING
+    if (openLastLogForTest_) { openLastLogForTest_(path); return; }
+#endif
+    if (path.empty()) {
+        MessageBoxW(owner ? owner : window_, L"还没有保存过会话日志。", L"打开上次保存位置", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
     const auto folder = std::filesystem::path(path).parent_path().wstring();
     auto notify = [&](const wchar_t* text) { MessageBoxW(owner ? owner : window_, text,
         L"打开上次保存位置", MB_OK | MB_ICONINFORMATION); };
@@ -8545,24 +8537,35 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         add(L"BUTTON", L"清理记录", IdSettingsAuditClear, 224, 468, 196, 32, button);
 
         page = 1;
-        const wchar_t* labels[] = {L"保存", L"清屏", L"毫秒时间戳"};
+        const wchar_t* labels[] = {L"保存", L"清屏", L"毫秒时间戳", L"打开上次保存位置"};
         for (int i = 0; i < shortcuts::Count; ++i) {
             const int y = 12 + 40 * i;
-            add(L"STATIC", labels[i], -1, 16, y, 152, 28, SS_CENTERIMAGE | SS_NOPREFIX);
+            add(L"STATIC", labels[i], -1, 16, y, 130, 28, SS_CENTERIMAGE | SS_NOPREFIX);
             const auto text = ShortcutLabel(state->bindings[i]);
-            add(L"STATIC", text.c_str(), IdShortcutRecord + i, 176, y, 108, 28, SS_OWNERDRAW);
-            HWND editBtn = add(L"BUTTON", L"修改", IdShortcutEdit + i, 292, y, 60, 28, button);
+            add(L"STATIC", text.c_str(), IdShortcutRecord + i, 154, y, 132, 28, SS_OWNERDRAW);
+            HWND editBtn = add(L"BUTTON", L"修改", IdShortcutEdit + i, 294, y, 60, 28, button);
             SetWindowSubclass(editBtn, ShortcutRecordProc, 1, reinterpret_cast<DWORD_PTR>(state));
-            add(L"BUTTON", L"清除", IdShortcutClear + i, 360, y, 60, 28, button);
+            add(L"BUTTON", L"清除", IdShortcutClear + i, 362, y, 60, 28, button);
         }
-        add(L"STATIC", L"", IdShortcutNote, 16, 132, 404, 48);
-        add(L"STATIC", L"F2", -1, 16, 184, 404, 24);
-        HWND f2 = add(WC_COMBOBOXW, L"", IdShortcutMode, 16, 212, 260, 112,
+        add(L"STATIC", L"", IdShortcutNote, 16, 172, 404, 40);
+        add(L"STATIC", L"F2", -1, 16, 224, 404, 24);
+        HWND f2 = add(WC_COMBOBOXW, L"", IdShortcutMode, 16, 252, 260, 112,
             CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_TABSTOP);
         for (const wchar_t* item : {L"自定义模式（发送 232start）", L"正常模式（原生 F2）"})
             SendMessageW(f2, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item));
         SendMessageW(f2, CB_SETCURSEL, self->serialF2CustomEnabled_ ? 0 : 1, 0);
-        add(L"BUTTON", L"恢复默认", IdShortcutReset, 16, 256, 120, 32, button);
+        add(L"BUTTON", L"恢复默认", IdShortcutReset, 16, 296, 120, 32, button);
+        add(L"STATIC", L"其他快捷键", -1, 440, 12, 400, 24);
+        const wchar_t* fixedShortcuts[] = {
+            L"Ctrl+O：导入命令笔记（编辑区）", L"Ctrl+A：全选（编辑区）",
+            L"Ctrl+Enter：执行命令（编辑区）", L"Ctrl+F：查找终端",
+            L"Ctrl+Shift+A：发送选区到 AI", L"Ctrl+C：复制选区 / 终端中断",
+            L"Ctrl+V：粘贴（编辑区）", L"Ctrl+Shift+V / Shift+Insert：粘贴（终端）",
+            L"Ctrl+F6 / Ctrl+Shift+F6：切换窗格", L"Ctrl+L / Delete：SFTP 路径 / 删除",
+            L"Ctrl+X / Z / Y：剪切 / 撤销 / 重做（编辑区）", L"F2：串口快捷操作"
+        };
+        for (size_t i = 0; i < std::size(fixedShortcuts); ++i)
+            add(L"STATIC", fixedShortcuts[i], -1, 440, 44 + static_cast<int>(i) * 26, 400, 24, SS_CENTERIMAGE | SS_NOPREFIX);
 
         page = 2;
         add(L"BUTTON", L"启用 MCP 网络访问", IdSettingsMcpEnabled, 16, 12, 404, 28, check);
@@ -8763,7 +8766,7 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
             for (size_t i = 0; i < shortcuts::Count; ++i) {
                 const auto chord = state->bindings[i];
                 if (!chord) continue;
-                const wchar_t* occupied = shortcuts::Reserved(chord);
+                const wchar_t* occupied = shortcuts::Reserved(chord, static_cast<shortcuts::Action>(i));
                 for (size_t j = 0; !occupied && j < i; ++j)
                     if (state->bindings[j] == chord) occupied = shortcuts::Names[j];
                 if (!occupied) continue;
@@ -9436,9 +9439,9 @@ std::wstring MainWindow::LineEnding(int index) {
 
 void MainWindow::SetConnectedUi(bool connected) {
     connected = connected && (!activeSession_ || (!activeSession_->disconnecting && !activeSession_->disconnected));
-    ShowWindow(disconnectButton_, (aiVisible_ || powerVisible_ || activeSession_) ? SW_SHOW : SW_HIDE);
+    ShowWindow(disconnectButton_, !leftPanelCollapsed_ && !leftPanelAnimating_ ? SW_SHOW : SW_HIDE);
     RefreshConnectionActions();
-    ShowWindow(reconnectButton_, !leftPanelCollapsed_ && !leftPanelAnimating_ && (activeSession_ || aiVisible_ || powerVisible_) ? SW_SHOW : SW_HIDE);
+    ShowWindow(reconnectButton_, !leftPanelCollapsed_ && !leftPanelAnimating_ ? SW_SHOW : SW_HIDE);
 
     EnableWindow(sftpTabButton_, connected && selectedMode_ == 0 && connection_ && connection_->IsAuthenticated() &&
                  activeSession_ && !activeSession_->username.empty() && SftpClient::IsAvailable());

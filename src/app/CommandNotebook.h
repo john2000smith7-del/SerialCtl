@@ -91,6 +91,6 @@ class CommandNotebook {
     std::wstring text_, name_ = L"命令笔记.txt";
     std::vector<CommandLine> lines_{{0, 0, 0}};
     std::vector<size_t> remarkColumns_{std::wstring_view::npos};
-    RECT vertical_{}, horizontal_{};
+    RECT vertical_{}, horizontal_{}, fileBounds_{};
 };
 } // namespace serialctl

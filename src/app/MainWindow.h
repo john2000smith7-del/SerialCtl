@@ -218,6 +218,7 @@ private:
     void RefreshConnectionActions();
     std::uint64_t pendingReconnectId_ = 0;
     void DisconnectAll();
+    void DisconnectNonAiConnections();
     bool ConfirmActiveTransfers(const wchar_t* actionLabel, bool activeSessionOnly) const;
     void TouchPowerTestActivity();
     void SwitchSession(size_t index, SessionFocus focus = SessionFocus::Terminal);
@@ -275,6 +276,7 @@ private:
     void SaveCurrentLog(HWND owner = nullptr);
 #ifdef SERIALCTL_AI_TESTING
     std::function<std::wstring(HWND, const std::wstring&, const wchar_t*)> logSavePickerForTest_;
+    std::function<void(const std::wstring&)> openLastLogForTest_;
 #endif
     void OpenLastManualLog(HWND owner);
     void RememberManualLogSave(const std::wstring &path);
@@ -564,7 +566,7 @@ private:
     HWND connectionList_ = nullptr;
     HWND disconnectAllButton_ = nullptr;
     HWND reconnectAllButton_ = nullptr;
-    std::vector<std::uint64_t> reconnectAllSessions_, reconnectAllAi_;
+    std::vector<std::uint64_t> reconnectAllSessions_;
     bool reconnectAllPower_ = false, reconnectAllActive_ = false;
     void ContinueReconnectAll();
     std::wstring commandSourcePath_;
