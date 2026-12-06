@@ -225,9 +225,8 @@ struct AiDeviceTestAccess {
         main.uiSettingsPath_ = ini;
         Require(shortcuts::Read(ini) == shortcuts::Defaults, "Legacy missing keys use defaults");
         Require(shortcuts::Defaults[shortcuts::OpenLastLog] == shortcuts::Chord('O', shortcuts::Ctrl) &&
-                shortcuts::Valid(shortcuts::Defaults) && shortcuts::Reserved(shortcuts::Chord('O', shortcuts::Ctrl)) &&
-                !shortcuts::Reserved(shortcuts::Chord('O', shortcuts::Ctrl), shortcuts::OpenLastLog),
-                "Ctrl+O is configurable for opening the last log while remaining reserved for command import");
+                shortcuts::Valid(shortcuts::Defaults) && shortcuts::Defaults[shortcuts::Import] == shortcuts::Chord('O', shortcuts::Ctrl),
+                "Ctrl+O defaults to separate actions in the terminal and notebook");
         WSADATA wsa{};
         Require(WSAStartup(MAKEWORD(2, 2), &wsa) == 0, "Initialize loopback fixture");
         struct SocketGuard {
@@ -328,61 +327,40 @@ struct AiDeviceTestAccess {
                 GetWindowRect(GetDlgItem(h, IDCANCEL), &keysCancel);
                 Require(sameRect(generalBounds, keysBounds) && sameRect(generalOk, keysOk) &&
                         sameRect(generalCancel, keysCancel), "Settings dialog and footer must stay fixed on Shortcuts page");
-                Require(!IsWindowVisible(GetDlgItem(h, 2501)) && IsWindowVisible(GetDlgItem(h, 2521)) &&
-                        IsWindowVisible(GetDlgItem(h, 2540)) && IsWindowVisible(GetDlgItem(h, 2570)) &&
-                        IsWindowVisible(GetDlgItem(h, 2550)), "Keyboard page, display box, Modify and Clear buttons visible");
-                Require(MainWindow::ControlText(GetDlgItem(h, 2570)) == L"修改" &&
-                        MainWindow::ControlText(GetDlgItem(h, 2540)) == L"Ctrl+S",
-                        "Shortcut row starts read-only with Modify button");
-                Require(IsWindowVisible(GetDlgItem(h, 2543)) &&
-                        MainWindow::ControlText(GetDlgItem(h, 2543)) == L"Ctrl+O" &&
-                        IsWindowVisible(GetDlgItem(h, 2573)), "Last log shortcut has a configurable row");
-                Require(IsWindowVisible(GetDlgItem(h, 2600)) && IsWindowVisible(GetDlgItem(h, 2611)) &&
-                        MainWindow::ControlText(GetDlgItem(h, 2600)) == L"Ctrl+O" &&
-                        MainWindow::ControlText(GetDlgItem(h, 2611)) == L"F2",
-                        "Fixed shortcuts use the shared shortcut field layout");
-                RECT firstKey{}, lastKey{}, tabsBefore{}, tabsAfter{}, saveAfter{};
-                GetWindowRect(GetDlgItem(h, 2540), &firstKey);
-                GetWindowRect(GetDlgItem(h, 2531), &tabsBefore);
-                SendMessageW(h, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA * 16), 0);
-                GetWindowRect(GetDlgItem(h, 2610), &lastKey);
-                GetWindowRect(GetDlgItem(h, 2531), &tabsAfter);
+                constexpr int saveKey=2600, clearKey=2601, importKey=2604, lastKeyId=2619;
+                Require(IsWindowVisible(GetDlgItem(h, 2570)) && IsWindowVisible(GetDlgItem(h, 2522)) &&
+                        !IsWindowEnabled(GetDlgItem(h, saveKey)) && !GetDlgItem(h, 2550) && !GetDlgItem(h, 2571),
+                        "One Modify and Reset action and read-only fields before editing");
+                RECT firstKey{}, lastKey{}, tabAfter{}, saveAfter{}, editBefore{}, editAfter{};
+                GetWindowRect(GetDlgItem(h, saveKey), &firstKey);
+                GetWindowRect(GetDlgItem(h, 2570), &editBefore);
+                SendMessageW(h, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA * 32), 0);
+                GetWindowRect(GetDlgItem(h, lastKeyId), &lastKey);
+                GetWindowRect(GetDlgItem(h, 2531), &tabAfter);
                 GetWindowRect(GetDlgItem(h, IDOK), &saveAfter);
-                Require(lastKey.left == firstKey.left && lastKey.right == firstKey.right &&
-                        lastKey.bottom - lastKey.top == firstKey.bottom - firstKey.top &&
-                        lastKey.top >= tabsAfter.bottom && lastKey.bottom <= saveAfter.top &&
-                        EqualRect(&tabsBefore, &tabsAfter) && EqualRect(&keysOk, &saveAfter),
-                        "Scroll reveals the final shortcut in the same grid while tabs and footer stay fixed");
-                SendMessageW(h, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA * 16), 0);
-                SendMessageW(GetDlgItem(h, 2540), BM_CLICK, 0, 0);
-                Require(MainWindow::ControlText(GetDlgItem(h, 2570)) == L"修改" &&
-                        MainWindow::ControlText(GetDlgItem(h, 2540)) == L"Ctrl+S",
-                        "Clicking read-only shortcut box must not clear or enter recording");
+                GetWindowRect(GetDlgItem(h, 2570), &editAfter);
+                Require(lastKey.left == firstKey.left && lastKey.top >= tabAfter.bottom &&
+                        lastKey.bottom <= saveAfter.top && EqualRect(&keysOk, &saveAfter) && EqualRect(&editBefore, &editAfter),
+                        "Scrolling reveals the last binding while footer actions stay fixed");
                 click(2570);
+                click(saveKey);
                 capture(L"record");
-                Require(GetFocus() == GetDlgItem(h, 2570) &&
-                        MainWindow::ControlText(GetDlgItem(h, 2570)) == L"取消" &&
-                        MainWindow::ControlText(GetDlgItem(h, 2540)) == L"请按键…",
-                        "Clicking Modify enters recording mode with Cancel button and prompt");
+                Require(GetFocus() == GetDlgItem(h, saveKey) &&
+                        MainWindow::ControlText(GetDlgItem(h, saveKey)) == L"请按键…", "Click a key field to record");
                 Require(key(GetFocus(), VK_ESCAPE, false) && IsWindowVisible(h) &&
-                        MainWindow::ControlText(GetDlgItem(h, 2570)) == L"修改" &&
-                        MainWindow::ControlText(GetDlgItem(h, 2540)) == L"Ctrl+S",
-                        "Escape cancels shortcut recording without closing settings");
-                click(2570);
-                Require(GetFocus() == GetDlgItem(h, 2570) && key(GetFocus(), 'C', true), "Modify captures Ctrl+C via dialog navigation");
+                        MainWindow::ControlText(GetDlgItem(h, saveKey)) == L"Ctrl+S", "Escape cancels the active capture");
+                click(saveKey);
+                Require(key(GetFocus(), 'T', true, true), "Record duplicate binding");
                 click(IDOK);
-                Require(IsWindowVisible(h) && MainWindow::ControlText(GetDlgItem(h, 2560)).find(L"Ctrl+C") != std::wstring::npos,
-                        "Reserved key explains conflict without applying draft");
+                Require(IsWindowVisible(h) && MainWindow::ControlText(GetDlgItem(h, 2560)).find(L"Ctrl+Shift+T") != std::wstring::npos,
+                        "Duplicate binding blocks saving and identifies the conflict");
                 click(2522);
-                click(2570);
-                Require(key(GetFocus(), 'T', true, true), "Modify duplicate action");
-                click(IDOK);
-                Require(MainWindow::ControlText(GetDlgItem(h, 2560)).find(L"Ctrl+Shift+T") != std::wstring::npos,
-                        "Duplicate binding identifies conflict");
-                click(2522);
-                click(2570);
-                Require(key(GetFocus(), 'K', true), "Modify valid custom save key");
-                click(2551);
+                click(saveKey);
+                Require(key(GetFocus(), 'K', true), "Record a new Save binding");
+                click(importKey);
+                Require(key(GetFocus(), 'J', true, true), "Edit a formerly fixed shortcut in the same editing session");
+                click(clearKey);
+                Require(key(GetFocus(), VK_BACK, false), "Backspace clears the selected binding");
                 click(2532);
                 RECT mcpBounds{}, mcpOk{}, mcpCancel{};
                 GetWindowRect(h, &mcpBounds);
@@ -409,7 +387,8 @@ struct AiDeviceTestAccess {
                 click(2530);
                 Require(IsDlgButtonChecked(h, 2501) != (main.localEchoEnabled_ ? BST_CHECKED : BST_UNCHECKED), "General draft survived page switches");
                 click(2531);
-                Require(MainWindow::ControlText(GetDlgItem(h, 2540)) == L"Ctrl+K", "Shortcut draft survived page switches");
+                Require(MainWindow::ControlText(GetDlgItem(h, 2600)) == L"Ctrl+K" &&
+                        MainWindow::ControlText(GetDlgItem(h, 2604)) == L"Ctrl+Shift+J", "Shortcut drafts survived page switches");
                 click(dark ? IDOK : IDCANCEL);
             });
             if (!dark) Require(main.shortcutBindings_ == shortcuts::Defaults, "Cancel discards bindings");
@@ -423,8 +402,8 @@ struct AiDeviceTestAccess {
         Require(main.notebook_.Create(parent, 781), "Create native command editor");
         main.notebook_.Style(false, 96, main.uiFont_, main.uiFont_);
         ShowWindow(main.notebook_.Handle(), SW_SHOW);
-        unsigned saves = 0;
-        main.notebook_.action = [&](int action) { if (action == 2) ++saves; };
+        unsigned saves = 0, imports = 0;
+        main.notebook_.action = [&](int action) { if (action == 2) ++saves; if (action == 3) ++imports; };
         const auto hwnd = main.notebook_.Editor();
         SetFocus(hwnd);
         auto route = [&](unsigned vk, bool shift = false, bool repeat = false) {
@@ -439,7 +418,8 @@ struct AiDeviceTestAccess {
         };
         Require(route('K') && route('K', false, true) && !route('K', true) && !route('S') && saves == 1,
                 "Editor exact rebind, suppression before translation, no auto-repeat or old path");
-        Require(!route('O'), "Editor Ctrl+O remains available to command import");
+        Require(route('O') && imports == 0 && route('J', true) && imports == 1,
+                "Notebook import uses the saved reassignment and releases its old binding");
         main.terminal_ = CreateWindowExW(0, L"STATIC", L"Terminal key fixture", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
             0, 0, 480, 320, parent, nullptr, main.instance_, nullptr);
         Require(main.terminal_ && SetWindowSubclass(main.terminal_, MainWindow::TerminalSubclassProc, 1,

@@ -215,8 +215,7 @@ enum SettingsControlId {
     IdSettingsAuditExport = 2524,
     IdSettingsAuditClear = 2525,
     IdSettingsTabGeneral = 2530, IdSettingsTabKeys, IdSettingsTabMcp,
-    IdShortcutRecord = 2540, IdShortcutClear = 2550, IdShortcutNote = 2560, IdShortcutEdit = 2570,
-    IdShortcutFixedBase = 2600, IdShortcutFixedCount = 12
+    IdShortcutNote = 2560, IdShortcutEdit = 2570, IdShortcutRecord = 2600
 };
 
 enum SftpMenuId {
@@ -2114,7 +2113,8 @@ bool MainWindow::PreTranslate(MSG& message) {
         performanceMetrics_.Record(PerformanceMetrics::Timing::UiResponse,
             static_cast<std::uint64_t>(elapsedMs) * 1000);
     }
-    if (message.message == WM_KEYDOWN && message.wParam == VK_F6 && (GetKeyState(VK_CONTROL) & 0x8000)) {
+    const unsigned paneChord = shortcuts::KeyDown(message.message) ? shortcuts::Current(static_cast<unsigned>(message.wParam)) : 0;
+    if (paneChord && (paneChord == shortcutBindings_[shortcuts::NextPane] || paneChord == shortcutBindings_[shortcuts::PreviousPane])) {
         HWND activeAiHandle = ActiveAiPane() ? ActiveAiPane()->Handle() : nullptr;
         std::vector<HWND> panes{connectionList_, boardSmokeVisible_ ? boardSmokePane_.Handle() :
                                 aiVisible_ ? activeAiHandle : powerVisible_ ? powerPane_.Handle() : terminal_,
@@ -2126,7 +2126,7 @@ bool MainWindow::PreTranslate(MSG& message) {
             const auto current = std::find_if(panes.begin(), panes.end(), [&](HWND h) {
                 return h == message.hwnd || IsChild(h, message.hwnd);
             });
-            const int step = (GetKeyState(VK_SHIFT) & 0x8000) ? -1 : 1;
+            const int step = paneChord == shortcutBindings_[shortcuts::PreviousPane] ? -1 : 1;
             const int index = current == panes.end() ? 0 :
                 (static_cast<int>(current - panes.begin()) + step + static_cast<int>(panes.size())) % panes.size();
             HWND next = panes[static_cast<size_t>(index)];
@@ -2144,12 +2144,67 @@ bool MainWindow::PreTranslate(MSG& message) {
         const bool editor = message.hwnd == notebook_.Editor();
         const bool interactive = message.hwnd == terminal_ && !ShowingAiExecTerminal();
         auto matches = [&](shortcuts::Action action) { return shortcutBindings_[action] == chord; };
+        const auto first = shortcuts::FirstPress(message.lParam);
+        if (editor) {
+            const std::pair<shortcuts::Action, UINT> commands[] = {{shortcuts::Copy, WM_COPY},
+                {shortcuts::PasteEditor, WM_PASTE}, {shortcuts::Cut, WM_CUT}, {shortcuts::Undo, WM_UNDO}, {shortcuts::Redo, EM_REDO}};
+            for (const auto& [action, command] : commands) if (matches(action)) {
+                if (first) SendMessageW(message.hwnd, command, 0, 0);
+                return true;
+            }
+            if (matches(shortcuts::SelectAll) || matches(shortcuts::Import) || matches(shortcuts::Run)) {
+                if (first) {
+                    if (matches(shortcuts::SelectAll)) notebook_.Selection(0, -1);
+                    else if (notebook_.action) notebook_.action(matches(shortcuts::Import) ? 3 : 1);
+                }
+                return true;
+            }
+        }
+        if (message.hwnd == sftpList_ || message.hwnd == sftpTransferList_) {
+            if (matches(shortcuts::SftpPath) || chord == shortcuts::Defaults[shortcuts::SftpPath]) {
+                if (first && matches(shortcuts::SftpPath)) EditSftpPath();
+                return true;
+            }
+            if (message.hwnd == sftpList_ && (matches(shortcuts::SftpDelete) || chord == shortcuts::Defaults[shortcuts::SftpDelete])) {
+                if (first && matches(shortcuts::SftpDelete)) DeleteSelectedSftpEntries();
+                return true;
+            }
+        }
+        if (message.hwnd == terminal_) {
+            if (matches(shortcuts::Find)) { if (first) OpenTerminalSearch(); return true; }
+            if (matches(shortcuts::PasteTerminal) || matches(shortcuts::PasteAlternate)) {
+                if (first && interactive) PasteToTerminal();
+                return true;
+            }
+            if (matches(shortcuts::Copy)) {
+                if (first) {
+                    if (HasTerminalSelection()) CopyTerminalSelection(false);
+                    else if (!interactive) CopyAiExecOutput();
+                    else SendTerminalCharacter(3);
+                }
+                return true;
+            }
+            if (matches(shortcuts::SendToAi)) {
+                if (first && HasTerminalSelection() && activeSession_) {
+                    auto selection = TerminalSelectionText(false);
+                    const auto id = "session-" + std::to_string(activeSession_->id);
+                    ShowAiPage(false);
+                    if (auto* pane = ActiveAiPane()) pane->AttachSelection(selection, id);
+                }
+                return true;
+            }
+        }
         if ((editor || interactive) && matches(shortcuts::Save)) {
             if (shortcuts::FirstPress(message.lParam)) {
                 if (editor && notebook_.action) notebook_.action(2);
                 else if (interactive) ExecuteTerminalAction(IdMenuSaveLog);
             }
             return true;
+        }
+        if (editor) {
+            for (const auto action : {shortcuts::Copy, shortcuts::PasteEditor, shortcuts::Cut, shortcuts::Undo,
+                                      shortcuts::Redo, shortcuts::SelectAll, shortcuts::Import, shortcuts::Run})
+                if (chord == shortcuts::Defaults[action]) return true;
         }
         if (interactive && matches(shortcuts::ClearScreen)) {
             if (shortcuts::FirstPress(message.lParam)) QueueTerminalScreenClear();
@@ -2166,6 +2221,11 @@ bool MainWindow::PreTranslate(MSG& message) {
             if (shortcuts::FirstPress(message.lParam)) OpenLastManualLog(window_);
             return true;
         }
+        if (message.hwnd == terminal_) {
+            for (const auto action : {shortcuts::Find, shortcuts::PasteTerminal, shortcuts::PasteAlternate,
+                                      shortcuts::Copy, shortcuts::SendToAi})
+                if (chord == shortcuts::Defaults[action]) return true;
+        }
     }
     if (terminalSearchBar_.Visible() &&
         (message.hwnd == terminalSearchBar_.Handle() || IsChild(terminalSearchBar_.Handle(), message.hwnd))) {
@@ -2174,8 +2234,7 @@ bool MainWindow::PreTranslate(MSG& message) {
                 CloseTerminalSearch(true);
                 return true;
             }
-            if ((message.wParam == L'F' || message.wParam == L'f') &&
-                (GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000)) {
+            if (shortcuts::Current(static_cast<unsigned>(message.wParam)) == shortcutBindings_[shortcuts::Find]) {
                 OpenTerminalSearch();
                 return true;
             }
@@ -4380,8 +4439,8 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
         return;
     }
 
-    if (item.CtlType == ODT_STATIC && ((item.CtlID >= IdShortcutRecord && item.CtlID < IdShortcutRecord + shortcuts::Count) ||
-        (item.CtlID >= IdShortcutFixedBase && item.CtlID < IdShortcutFixedBase + IdShortcutFixedCount))) {
+    if (item.CtlID >= IdShortcutRecord && item.CtlID < IdShortcutRecord + shortcuts::Count &&
+        (item.CtlType == ODT_STATIC || item.CtlType == ODT_BUTTON)) {
         HBRUSH outsideBrush = CreateSolidBrush(colors.panel);
         FillRect(dc, &rect, outsideBrush);
         DeleteObject(outsideBrush);
@@ -4394,6 +4453,7 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
         const COLORREF ink = recording ? UiAccentInk(darkMode_) : (text == L"未设置" ? colors.muted : colors.text);
         DrawTextSimple(dc, text, textRect, ink, uiFont_,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        if (item.itemState & ODS_FOCUS) DrawFocusRect(dc, &textRect);
         return;
     }
 
@@ -8324,11 +8384,9 @@ static std::wstring ShortcutLabel(unsigned chord) {
 
 LRESULT CALLBACK MainWindow::ShortcutRecordProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
     auto& state = *reinterpret_cast<SettingsDialogState*>(data);
-    const auto index = GetDlgCtrlID(h) - IdShortcutEdit;
+    const auto index = GetDlgCtrlID(h) - IdShortcutRecord;
     auto finish = [&] {
         state.recording = -1;
-        SetWindowTextW(h, L"修改");
-        InvalidateRect(h, nullptr, FALSE);
         if (HWND display = GetDlgItem(GetParent(h), IdShortcutRecord + index)) {
             RemovePropW(display, L"SerialCtl.ShortcutRecording");
             SetWindowTextW(display, ShortcutLabel(state.bindings[index]).c_str());
@@ -8345,6 +8403,11 @@ LRESULT CALLBACK MainWindow::ShortcutRecordProc(HWND h, UINT m, WPARAM w, LPARAM
         if (shortcuts::KeyDown(m)) {
             if (!shortcuts::FirstPress(l)) return 0;
             if (w == VK_ESCAPE) { finish(); return 0; }
+            if (w == VK_BACK && shortcuts::Current(VK_BACK) == VK_BACK) {
+                state.bindings[index] = 0;
+                finish();
+                return 0;
+            }
             if (w == VK_CONTROL || w == VK_SHIFT || w == VK_MENU) return 0;
             const auto chord = shortcuts::Current(static_cast<unsigned>(w));
             if (shortcuts::Recordable(chord) || shortcuts::Reserved(chord)) {
@@ -8392,10 +8455,6 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         if (state->recording < 0 || state->recording >= shortcuts::Count) return;
         const int prev = state->recording;
         state->recording = -1;
-        if (HWND editBtn = GetDlgItem(dialog, IdShortcutEdit + prev)) {
-            SetWindowTextW(editBtn, L"修改");
-            InvalidateRect(editBtn, nullptr, FALSE);
-        }
         if (HWND display = GetDlgItem(dialog, IdShortcutRecord + prev)) {
             RemovePropW(display, L"SerialCtl.ShortcutRecording");
             SetWindowTextW(display, ShortcutLabel(state->bindings[prev]).c_str());
@@ -8414,7 +8473,7 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
             InvalidateRect(tab, nullptr, FALSE);
             for (HWND control : state->pages[i]) ShowWindow(control, page == i ? SW_SHOWNA : SW_HIDE);
         }
-        if (page == 1) UiDialogViewport::Fit(dialog, Ui::Dpi, {IDCANCEL, IDOK, 2561, 2562}, Ui::Scale(52));
+        if (page == 1) UiDialogViewport::Fit(dialog, Ui::Dpi, {IDCANCEL, IDOK, 2561, 2562, IdShortcutEdit, IdShortcutReset}, Ui::Scale(52));
         else UiDialogViewport::Fit(dialog, Ui::Dpi);
     };
     auto refreshMcp = [&] {
@@ -8568,42 +8627,27 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
 
         page = 1;
         constexpr int nameX = 16, nameWidth = 212, keyX = 236, keyWidth = 260;
-        constexpr int actionX = 504, rowHeight = 28, rowPitch = 36;
+        constexpr int rowHeight = 28, rowPitch = 36;
         add(L"STATIC", L"", IdShortcutNote, nameX, 0, 796, 28, SS_CENTERIMAGE | SS_NOPREFIX);
         const auto rowY = [](int row) { return 32 + row * rowPitch; };
-        const wchar_t* labels[] = {L"保存", L"清屏", L"毫秒时间戳", L"打开上次保存位置"};
         for (int i = 0; i < shortcuts::Count; ++i) {
-            const int y = rowY(i);
-            add(L"STATIC", labels[i], -1, nameX, y, nameWidth, rowHeight, SS_CENTERIMAGE | SS_NOPREFIX);
+            const int y = rowY(i + (i >= 4 ? 1 : 0));
+            add(L"STATIC", shortcuts::Names[i], -1, nameX, y, nameWidth, rowHeight, SS_CENTERIMAGE | SS_NOPREFIX);
             const auto text = ShortcutLabel(state->bindings[i]);
-            add(L"STATIC", text.c_str(), IdShortcutRecord + i, keyX, y, keyWidth, rowHeight, SS_OWNERDRAW);
-            HWND editBtn = add(L"BUTTON", L"修改", IdShortcutEdit + i, actionX, y, 60, rowHeight, button);
-            SetWindowSubclass(editBtn, ShortcutRecordProc, 1, reinterpret_cast<DWORD_PTR>(state));
-            add(L"BUTTON", L"清除", IdShortcutClear + i, actionX + 68, y, 60, rowHeight, button);
+            HWND field = add(L"BUTTON", text.c_str(), IdShortcutRecord + i, keyX, y, keyWidth, rowHeight, button);
+            EnableWindow(field, FALSE);
+            SetWindowSubclass(field, ShortcutRecordProc, 2, reinterpret_cast<DWORD_PTR>(state));
         }
-        const int f2Y = rowY(shortcuts::Count);
+        const int f2Y = rowY(4);
         add(L"STATIC", L"串口快捷操作", -1, nameX, f2Y, nameWidth, rowHeight, SS_CENTERIMAGE | SS_NOPREFIX);
-        add(L"STATIC", L"F2", IdShortcutFixedBase + IdShortcutFixedCount - 1, keyX, f2Y, keyWidth, rowHeight, SS_OWNERDRAW);
-        HWND f2 = add(WC_COMBOBOXW, L"", IdShortcutMode, actionX, f2Y, 268, 112,
+        HWND f2 = add(WC_COMBOBOXW, L"", IdShortcutMode, keyX, f2Y, keyWidth, 112,
             CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_TABSTOP);
-        for (const wchar_t* item : {L"自定义模式（发送 232start）", L"正常模式（原生 F2）"})
+        for (const wchar_t* item : {L"F2：232start", L"F2：原生"})
             SendMessageW(f2, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item));
         SendMessageW(f2, CB_SETCURSEL, self->serialF2CustomEnabled_ ? 0 : 1, 0);
-        add(L"BUTTON", L"恢复默认", IdShortcutReset, actionX, rowY(shortcuts::Count + 1), 128, rowHeight, button);
-        const std::pair<const wchar_t*, const wchar_t*> fixedShortcuts[] = {
-            {L"导入命令笔记（编辑区）", L"Ctrl+O"}, {L"全选（编辑区）", L"Ctrl+A"},
-            {L"执行命令（编辑区）", L"Ctrl+Enter"}, {L"查找终端", L"Ctrl+F"},
-            {L"发送选区到 AI", L"Ctrl+Shift+A"}, {L"复制选区 / 中断", L"Ctrl+C"},
-            {L"粘贴（编辑区）", L"Ctrl+V"}, {L"粘贴（终端）", L"Ctrl+Shift+V / Shift+Insert"},
-            {L"切换窗格", L"Ctrl+F6 / Ctrl+Shift+F6"}, {L"SFTP 路径 / 删除", L"Ctrl+L / Delete"},
-            {L"剪切 / 撤销 / 重做", L"Ctrl+X / Z / Y"}
-        };
-        static_assert(std::size(fixedShortcuts) + 1 == IdShortcutFixedCount);
-        for (size_t i = 0; i < std::size(fixedShortcuts); ++i) {
-            const int y = rowY(shortcuts::Count + 2 + static_cast<int>(i));
-            add(L"STATIC", fixedShortcuts[i].first, -1, nameX, y, nameWidth, rowHeight, SS_CENTERIMAGE | SS_NOPREFIX);
-            add(L"STATIC", fixedShortcuts[i].second, IdShortcutFixedBase + static_cast<int>(i), keyX, y, keyWidth, rowHeight, SS_OWNERDRAW);
-        }
+        EnableWindow(f2, FALSE);
+        add(L"BUTTON", L"修改", IdShortcutEdit, nameX, 360, 96, 36, button);
+        add(L"BUTTON", L"恢复默认", IdShortcutReset, nameX + 104, 360, 112, 36, button);
 
         page = 2;
         add(L"BUTTON", L"启用 MCP 网络访问", IdSettingsMcpEnabled, 16, 12, 404, 28, check);
@@ -8694,32 +8738,30 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
             if (id == IdSettingsTabMcp) refreshMcp();
             return TRUE;
         }
-        if (id >= IdShortcutEdit && id < IdShortcutEdit + shortcuts::Count) {
-            const int index = static_cast<int>(id - IdShortcutEdit);
-            if (state->recording == index) {
-                cancelShortcutRecording();
-            } else {
-                cancelShortcutRecording();
-                state->recording = index;
-                HWND editBtn = GetDlgItem(dialog, id);
-                HWND display = GetDlgItem(dialog, IdShortcutRecord + index);
-                SetWindowTextW(editBtn, L"取消");
-                InvalidateRect(editBtn, nullptr, FALSE);
-                if (display) {
-                    SetPropW(display, L"SerialCtl.ShortcutRecording", reinterpret_cast<HANDLE>(1));
-                    SetWindowTextW(display, L"请按键…");
-                    InvalidateRect(display, nullptr, FALSE);
-                }
-                SetFocus(editBtn);
-            }
+        if (id == IdShortcutEdit) {
+            state->editingShortcuts = true;
+            EnableWindow(GetDlgItem(dialog, IdShortcutEdit), FALSE);
+            EnableWindow(GetDlgItem(dialog, IdShortcutMode), TRUE);
+            for (int i = 0; i < shortcuts::Count; ++i) EnableWindow(GetDlgItem(dialog, IdShortcutRecord + i), TRUE);
+            SetDlgItemTextW(dialog, IdShortcutNote, L"点击键位录入，按退格键清除。");
+            SetFocus(GetDlgItem(dialog, IdShortcutRecord));
             return TRUE;
         }
-        if (id == IdShortcutReset || (id >= IdShortcutClear && id < IdShortcutClear + shortcuts::Count)) {
+        if (id >= IdShortcutRecord && id < IdShortcutRecord + shortcuts::Count && HIWORD(wParam) == BN_CLICKED) {
+            if (!state->editingShortcuts) return TRUE;
             cancelShortcutRecording();
-            if (id == IdShortcutReset) {
-                state->bindings = shortcuts::Defaults;
-                SendDlgItemMessageW(dialog, IdShortcutMode, CB_SETCURSEL, 0, 0);
-            } else state->bindings[id - IdShortcutClear] = 0;
+            state->recording = static_cast<int>(id - IdShortcutRecord);
+            HWND field = GetDlgItem(dialog, id);
+            SetPropW(field, L"SerialCtl.ShortcutRecording", reinterpret_cast<HANDLE>(1));
+            SetWindowTextW(field, L"请按键…");
+            InvalidateRect(field, nullptr, FALSE);
+            SetFocus(field);
+            return TRUE;
+        }
+        if (id == IdShortcutReset) {
+            cancelShortcutRecording();
+            state->bindings = shortcuts::Defaults;
+            SendDlgItemMessageW(dialog, IdShortcutMode, CB_SETCURSEL, 0, 0);
             for (int i = 0; i < shortcuts::Count; ++i) {
                 SetDlgItemTextW(dialog, IdShortcutRecord + i, ShortcutLabel(state->bindings[i]).c_str());
                 InvalidateRect(GetDlgItem(dialog, IdShortcutRecord + i), nullptr, FALSE);
@@ -8806,13 +8848,13 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
                 if (!chord) continue;
                 const wchar_t* occupied = shortcuts::Reserved(chord, static_cast<shortcuts::Action>(i));
                 for (size_t j = 0; !occupied && j < i; ++j)
-                    if (state->bindings[j] == chord) occupied = shortcuts::Names[j];
+                    if (state->bindings[j] == chord && (shortcuts::Scopes[i] & shortcuts::Scopes[j])) occupied = shortcuts::Names[j];
                 if (!occupied) continue;
                 changePage(1);
                 const auto error = std::wstring(shortcuts::Names[i]) + L"：" + ShortcutLabel(chord) +
                     L" 已被“" + occupied + L"”占用。";
                 SetDlgItemTextW(dialog, IdShortcutNote, error.c_str());
-                SetFocus(GetDlgItem(dialog, IdShortcutEdit + static_cast<int>(i)));
+                SetFocus(GetDlgItem(dialog, IdShortcutRecord));
                 return TRUE;
             }
             self->shortcutBindings_ = state->bindings;

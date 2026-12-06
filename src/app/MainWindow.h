@@ -94,6 +94,7 @@ private:
         std::array<std::vector<HWND>, 3> pages;
         int page = 0;
         int recording = -1;
+        bool editingShortcuts = false;
         bool mcpActionUsed = false;
     };
 

@@ -249,7 +249,6 @@ void CommandNotebook::Paint(HDC dc) {
     const int fileWidth = std::max(1, std::min<int>(r.right - D(38), extent.cx + D(48)));
     RECT file{D(2), D(2), D(2) + fileWidth, D(30)};
     fileBounds_ = file;
-    UiRoundedSurface(dc, file, c.raised, c.raised, UiCapsuleRadius(file), dpi_);
     UiDrawGlyph(dc, {D(10), D(8), D(26), D(24)}, c.muted, UiGlyph::Document);
     file.left = D(32);
     file.right -= D(8);

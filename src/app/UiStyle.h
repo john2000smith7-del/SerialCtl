@@ -242,6 +242,7 @@ inline void UiDrawGlyph(HDC dc, const RECT &bounds, COLORREF color, UiGlyph icon
         break;
     }
     case UiGlyph::Close:
+        pen.SetWidth(2.7f);
         line(6, 6, 18, 18); line(6, 18, 18, 6);
         break;
     case UiGlyph::Clock:
