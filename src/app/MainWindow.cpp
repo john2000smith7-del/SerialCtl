@@ -8414,7 +8414,8 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
             InvalidateRect(tab, nullptr, FALSE);
             for (HWND control : state->pages[i]) ShowWindow(control, page == i ? SW_SHOWNA : SW_HIDE);
         }
-        UiDialogViewport::Fit(dialog, Ui::Dpi);
+        if (page == 1) UiDialogViewport::Fit(dialog, Ui::Dpi, {IDCANCEL, IDOK, 2561, 2562}, Ui::Scale(52));
+        else UiDialogViewport::Fit(dialog, Ui::Dpi);
     };
     auto refreshMcp = [&] {
         const bool running = self->mcpEmbeddedServer_ && self->mcpEmbeddedServer_->IsRunning();
@@ -8566,38 +8567,42 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
         add(L"BUTTON", L"清理记录", IdSettingsAuditClear, 224, 468, 196, 32, button);
 
         page = 1;
+        constexpr int nameX = 16, nameWidth = 212, keyX = 236, keyWidth = 260;
+        constexpr int actionX = 504, rowHeight = 28, rowPitch = 36;
+        add(L"STATIC", L"", IdShortcutNote, nameX, 0, 796, 28, SS_CENTERIMAGE | SS_NOPREFIX);
+        const auto rowY = [](int row) { return 32 + row * rowPitch; };
         const wchar_t* labels[] = {L"保存", L"清屏", L"毫秒时间戳", L"打开上次保存位置"};
         for (int i = 0; i < shortcuts::Count; ++i) {
-            const int y = 12 + 40 * i;
-            add(L"STATIC", labels[i], -1, 16, y, 130, 28, SS_CENTERIMAGE | SS_NOPREFIX);
+            const int y = rowY(i);
+            add(L"STATIC", labels[i], -1, nameX, y, nameWidth, rowHeight, SS_CENTERIMAGE | SS_NOPREFIX);
             const auto text = ShortcutLabel(state->bindings[i]);
-            add(L"STATIC", text.c_str(), IdShortcutRecord + i, 154, y, 132, 28, SS_OWNERDRAW);
-            HWND editBtn = add(L"BUTTON", L"修改", IdShortcutEdit + i, 294, y, 60, 28, button);
+            add(L"STATIC", text.c_str(), IdShortcutRecord + i, keyX, y, keyWidth, rowHeight, SS_OWNERDRAW);
+            HWND editBtn = add(L"BUTTON", L"修改", IdShortcutEdit + i, actionX, y, 60, rowHeight, button);
             SetWindowSubclass(editBtn, ShortcutRecordProc, 1, reinterpret_cast<DWORD_PTR>(state));
-            add(L"BUTTON", L"清除", IdShortcutClear + i, 362, y, 60, 28, button);
+            add(L"BUTTON", L"清除", IdShortcutClear + i, actionX + 68, y, 60, rowHeight, button);
         }
-        add(L"STATIC", L"", IdShortcutNote, 16, 172, 404, 40);
-        add(L"STATIC", L"F2 模式", -1, 16, 224, 130, 28, SS_CENTERIMAGE | SS_NOPREFIX);
-        HWND f2 = add(WC_COMBOBOXW, L"", IdShortcutMode, 154, 224, 268, 112,
+        const int f2Y = rowY(shortcuts::Count);
+        add(L"STATIC", L"串口快捷操作", -1, nameX, f2Y, nameWidth, rowHeight, SS_CENTERIMAGE | SS_NOPREFIX);
+        add(L"STATIC", L"F2", IdShortcutFixedBase + IdShortcutFixedCount - 1, keyX, f2Y, keyWidth, rowHeight, SS_OWNERDRAW);
+        HWND f2 = add(WC_COMBOBOXW, L"", IdShortcutMode, actionX, f2Y, 268, 112,
             CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_TABSTOP);
         for (const wchar_t* item : {L"自定义模式（发送 232start）", L"正常模式（原生 F2）"})
             SendMessageW(f2, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item));
         SendMessageW(f2, CB_SETCURSEL, self->serialF2CustomEnabled_ ? 0 : 1, 0);
-        add(L"BUTTON", L"恢复默认", IdShortcutReset, 154, 264, 120, 32, button);
-        add(L"STATIC", L"其他快捷键", -1, 440, 12, 400, 24);
+        add(L"BUTTON", L"恢复默认", IdShortcutReset, actionX, rowY(shortcuts::Count + 1), 128, rowHeight, button);
         const std::pair<const wchar_t*, const wchar_t*> fixedShortcuts[] = {
             {L"导入命令笔记（编辑区）", L"Ctrl+O"}, {L"全选（编辑区）", L"Ctrl+A"},
             {L"执行命令（编辑区）", L"Ctrl+Enter"}, {L"查找终端", L"Ctrl+F"},
             {L"发送选区到 AI", L"Ctrl+Shift+A"}, {L"复制选区 / 中断", L"Ctrl+C"},
             {L"粘贴（编辑区）", L"Ctrl+V"}, {L"粘贴（终端）", L"Ctrl+Shift+V / Shift+Insert"},
             {L"切换窗格", L"Ctrl+F6 / Ctrl+Shift+F6"}, {L"SFTP 路径 / 删除", L"Ctrl+L / Delete"},
-            {L"剪切 / 撤销 / 重做", L"Ctrl+X / Z / Y"}, {L"串口快捷操作", L"F2"}
+            {L"剪切 / 撤销 / 重做", L"Ctrl+X / Z / Y"}
         };
-        static_assert(std::size(fixedShortcuts) == IdShortcutFixedCount);
+        static_assert(std::size(fixedShortcuts) + 1 == IdShortcutFixedCount);
         for (size_t i = 0; i < std::size(fixedShortcuts); ++i) {
-            const int y = 44 + static_cast<int>(i) * 26;
-            add(L"STATIC", fixedShortcuts[i].first, -1, 440, y, 156, 24, SS_CENTERIMAGE | SS_NOPREFIX);
-            add(L"STATIC", fixedShortcuts[i].second, IdShortcutFixedBase + static_cast<int>(i), 604, y, 236, 24, SS_OWNERDRAW);
+            const int y = rowY(shortcuts::Count + 2 + static_cast<int>(i));
+            add(L"STATIC", fixedShortcuts[i].first, -1, nameX, y, nameWidth, rowHeight, SS_CENTERIMAGE | SS_NOPREFIX);
+            add(L"STATIC", fixedShortcuts[i].second, IdShortcutFixedBase + static_cast<int>(i), keyX, y, keyWidth, rowHeight, SS_OWNERDRAW);
         }
 
         page = 2;

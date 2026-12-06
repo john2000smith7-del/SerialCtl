@@ -341,10 +341,19 @@ struct AiDeviceTestAccess {
                         MainWindow::ControlText(GetDlgItem(h, 2600)) == L"Ctrl+O" &&
                         MainWindow::ControlText(GetDlgItem(h, 2611)) == L"F2",
                         "Fixed shortcuts use the shared shortcut field layout");
-                RECT lastFixed{}, footerTop{};
-                GetWindowRect(GetDlgItem(h, 2611), &lastFixed);
-                GetWindowRect(GetDlgItem(h, IDOK), &footerTop);
-                Require(lastFixed.bottom <= footerTop.top, "Fixed shortcut list does not overlap the footer");
+                RECT firstKey{}, lastKey{}, tabsBefore{}, tabsAfter{}, saveAfter{};
+                GetWindowRect(GetDlgItem(h, 2540), &firstKey);
+                GetWindowRect(GetDlgItem(h, 2531), &tabsBefore);
+                SendMessageW(h, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA * 16), 0);
+                GetWindowRect(GetDlgItem(h, 2610), &lastKey);
+                GetWindowRect(GetDlgItem(h, 2531), &tabsAfter);
+                GetWindowRect(GetDlgItem(h, IDOK), &saveAfter);
+                Require(lastKey.left == firstKey.left && lastKey.right == firstKey.right &&
+                        lastKey.bottom - lastKey.top == firstKey.bottom - firstKey.top &&
+                        lastKey.top >= tabsAfter.bottom && lastKey.bottom <= saveAfter.top &&
+                        EqualRect(&tabsBefore, &tabsAfter) && EqualRect(&keysOk, &saveAfter),
+                        "Scroll reveals the final shortcut in the same grid while tabs and footer stay fixed");
+                SendMessageW(h, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA * 16), 0);
                 SendMessageW(GetDlgItem(h, 2540), BM_CLICK, 0, 0);
                 Require(MainWindow::ControlText(GetDlgItem(h, 2570)) == L"修改" &&
                         MainWindow::ControlText(GetDlgItem(h, 2540)) == L"Ctrl+S",
