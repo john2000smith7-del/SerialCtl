@@ -28,9 +28,11 @@ CONNECTION_LIST_ID = 106
 CMD_ID = 300
 # This fixture starts exactly one CMD session, so the batch action on
 # newer clients disconnects only that session, without closing its card.
+# Legacy clients also have a batch button (302); prefer their dedicated
+# per-card control when it exists. New clients expose only the batch action.
 DISCONNECT_CONTROLS = (
-    (302, '断开所有连接（不含 AI 和测试）', '关闭已断开的卡片（不含 AI 和测试）'),
     (105, '断开连接', '关闭卡片'),
+    (302, '断开所有连接（不含 AI 和测试）', '关闭已断开的卡片（不含 AI 和测试）'),
 )
 
 
