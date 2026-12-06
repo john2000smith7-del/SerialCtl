@@ -29,7 +29,8 @@ CMD_ID = 300
 # This fixture starts exactly one CMD session, so the batch action on
 # newer clients disconnects only that session, without closing its card.
 # Legacy clients also have a batch button (302); prefer their dedicated
-# per-card control when it exists. New clients expose only the batch action.
+# per-card control when it exists. It can be hidden until a session opens.
+# New clients expose only the batch action.
 DISCONNECT_CONTROLS = (
     (105, '断开连接', '关闭卡片'),
     (302, '断开所有连接（不含 AI 和测试）', '关闭已断开的卡片（不含 AI 和测试）'),
@@ -47,10 +48,10 @@ def update_action(window, get_child, class_name, text, *, expects_capsule=False)
     return action
 
 
-def disconnect_action(window, get_child, visible, class_name):
+def disconnect_action(window, get_child, class_name):
     for control_id, connected, disconnected in DISCONNECT_CONTROLS:
         action = get_child(window, control_id)
-        if action and visible(action):
+        if action:
             require(class_name(action).upper() == 'BUTTON',
                     f'Unexpected control at disconnect ID {control_id}')
             return action, connected, disconnected
@@ -338,13 +339,22 @@ def main():
                                 return user.SendMessageW(listing,0x18b,0,0)  # LB_GETCOUNT
                             require(connection_count()==0,'Expected no sessions before opening the fixture CMD')
                             disconnect, connected_label, disconnected_label=disconnect_action(
-                                window,user.GetDlgItem,user.IsWindowVisible,class_name)
+                                window,user.GetDlgItem,class_name)
                             def cmd_session_state(label):
                                 return (connection_count()==1 and user.IsWindowVisible(disconnect) and
                                         user.IsWindowEnabled(disconnect) and text(disconnect)==label)
                             cmd=user.GetDlgItem(window,CMD_ID);click(cmd,strict=True)
-                            wait(lambda:cmd_session_state(connected_label),20,
-                                 message='The single CMD session did not become disconnectable during download')
+                            try:
+                                wait(lambda:cmd_session_state(connected_label),20,
+                                     message='The single CMD session did not become disconnectable during download')
+                            except RuntimeError:
+                                case['cmdState'] = {'sessionCount':connection_count(),
+                                                    'disconnectVisible':bool(user.IsWindowVisible(disconnect)),
+                                                    'disconnectEnabled':bool(user.IsWindowEnabled(disconnect)),
+                                                    'expectedLabel':connected_label}
+                                try: case['cmdState']['actualLabel'] = text(disconnect,250)
+                                except RuntimeError: pass
+                                raise
                             case['cmdUsableDuringDownload']='PASS'
                             stable(False,0.35)
                         archive_ready.set()
