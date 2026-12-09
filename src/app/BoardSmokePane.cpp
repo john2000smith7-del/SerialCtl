@@ -62,9 +62,6 @@ bool BoardSmokePane::Create(HWND parent, BoardSmokeTest &test, Start start, std:
         return false;
     title_ = Child(L"STATIC", L"测试配置", 0, SS_LEFT);
     ai_ = Child(L"STATIC", L"构建服务器", 0, SS_LEFT | SS_ENDELLIPSIS);
-    server_ = Child(L"EDIT", L"未连接", 0, ES_READONLY | ES_AUTOHSCROLL | WS_TABSTOP);
-    UiStyleField(server_, &fields_);
-    ShowWindow(server_, SW_HIDE);
     repoLabel_ = Child(L"STATIC", L"GitLab 仓库", 0, SS_LEFT);
     repo_ = Child(L"EDIT", L"", Repo, WS_TABSTOP | ES_AUTOHSCROLL);
     SendMessageW(repo_, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"https://gitlab.example.com/group/project"));
@@ -138,7 +135,7 @@ void BoardSmokePane::Theme(bool dark, int dpi, HFONT font, HFONT terminalFont) {
     editBrush_ = CreateSolidBrush(UiTheme(dark_).field);
     for (HWND item = GetWindow(window_, GW_CHILD); item; item = GetWindow(item, GW_HWNDNEXT))
         SendMessageW(item, WM_SETFONT, reinterpret_cast<WPARAM>(item == log_ ? terminalFont_ : font_), FALSE);
-    for (auto item : {repo_, ref_, server_, log_})
+    for (auto item : {repo_, ref_, log_})
         UiSetControlBackdrop(item, UiTheme(dark_).surface);
     for (auto selector : selectors_) {
         SendMessageW(selector, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), D(26));
@@ -157,13 +154,6 @@ void BoardSmokePane::Targets(const std::wstring &, const std::wstring &blocker) 
 
 void BoardSmokePane::Choices(size_t field, const std::vector<Choice>& options, std::uint64_t selected) {
     const auto combo = selectors_[field];
-    if (field == 0 && singleRun) {
-        const auto item = std::find_if(options.begin(), options.end(), [selected](const Choice& c) { return c.first == selected; });
-        SetText(server_, item == options.end() ? L"未连接" : item->second);
-        ShowWindow(combo, SW_HIDE);
-        ShowWindow(server_, SW_SHOW);
-        return;
-    }
     if (choices_[field] != options || SendMessageW(combo, CB_GETCOUNT, 0, 0) == 0) {
         if (SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0)) return;
         choices_[field] = options;
@@ -392,7 +382,6 @@ void BoardSmokePane::Layout() {
         const int x = left + (i % 2 ? half + gap : 0);
         place(labels[i], x, y, half, line);
         place(selectors_[i], x, y + line, half, D(156));
-        if (i == 0) place(server_, x, y + line, half, field);
         if (i % 2) y += line + field + D(8);
     }
     const int actionWidth = (std::min)(D(104), input / 3);
@@ -975,7 +964,7 @@ LRESULT CALLBACK BoardSmokePane::Proc(HWND hwnd, UINT message, WPARAM w, LPARAM 
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT: {
         const auto item = reinterpret_cast<HWND>(l);
-        const bool edit = item == self->repo_ || item == self->ref_ || item == self->server_ || item == self->log_;
+        const bool edit = item == self->repo_ || item == self->ref_ || item == self->log_;
         const auto colors = UiTheme(self->dark_);
         const auto dc = reinterpret_cast<HDC>(w);
         SetTextColor(dc, colors.text);

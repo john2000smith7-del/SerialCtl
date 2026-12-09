@@ -26,6 +26,8 @@ class PowerPane {
     void SetLogExportHandler(LogExportHandler handler) { logExportHandler_ = std::move(handler); }
     void SetLogExportBusy(bool busy);
     bool HasConnection();
+    bool CardConnectionBusy();
+    std::string CardConnectionIdentity();
     Json ViewState();
     Json DisconnectConnection(bool preserveOutputs);
     Json SelectedChannels() {
@@ -42,6 +44,10 @@ class PowerPane {
     static PowerKeywordConfig DecodeKeywords(const Json &config);
 
   private:
+#ifdef SERIALCTL_AI_TESTING
+    friend struct AiDeviceTestAccess;
+    std::wstring fixtureTaskPath_;
+#endif
     bool closing_ = false; // UI thread only.
     BackgroundCleanup resourceScanWorkers_[3]; // Keep VISA, RS232 and network discovery independent.
     RemotePowerClient remote_;

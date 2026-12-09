@@ -72,6 +72,7 @@ public:
 private:
 #ifdef SERIALCTL_AI_TESTING
     friend struct AiDeviceTestAccess;
+    std::wstring fixtureConfigDirectory_;
     std::function<ULONGLONG()> commandClock_; // Deterministic input timing in native UI tests only.
 #endif
     enum class SessionFocus { Terminal, Preserve, AiPreview, PowerPreview };
@@ -79,7 +80,9 @@ private:
     using SftpTransferState = SftpController::TransferState;
     using SftpMutationKind = SftpController::Mutation;
     enum class SftpInputPurpose { Name, Mode, Path, CardTitle };
-    enum class NavItemKind { Session, Power, AiCard };
+    enum class NavItemKind { Session, Power, AiCard, Board };
+    enum class CardAction : UINT { Close = 1, Reconnect, Disconnect, Rename };
+    static constexpr int IdDisconnectAll = 302;
     struct NavItem {
         NavItemKind kind = NavItemKind::Session;
         std::uint64_t id = 0;
@@ -134,6 +137,7 @@ private:
         std::uint64_t id = 0;
         int mode = -1;
         std::wstring name;
+        std::wstring cardAlias;
         std::shared_ptr<IConnection> connection;
         std::shared_ptr<SessionLogger> logger;
         std::shared_ptr<TerminalParseScheduler::Context> terminalParser;
@@ -203,6 +207,7 @@ private:
     void ApplyTheme();
     void OpenConnectionDialog(int mode);
     void ConfigureConnectionDialog(HWND dialog, bool initialize = true);
+    static void UpdateSerialPortSelector(HWND dialog, bool measureList);
     bool DeleteSshHistoryEntry(HWND dialog, size_t historyIndex);
     void RefreshConnectionHostIdentity(HWND dialog);
     void RefreshSerialPorts(HWND dialog);
@@ -213,19 +218,22 @@ private:
     void CompleteConnection(bool success, const std::wstring& error);
     void Disconnect();
     void BeginDisconnect(SessionState&, const std::wstring& failure = {});
-    void CloseSession(std::uint64_t);
+    void CloseSession(std::uint64_t, bool preservePage = false);
     void PollSessionCleanup();
     void Reconnect();
     void RefreshConnectionActions();
     std::uint64_t pendingReconnectId_ = 0;
+    bool pendingCardReconnect_ = false;
+    void ReconnectSession(std::uint64_t id, bool fromCard);
     void DisconnectAll();
     void DisconnectNonAiConnections();
-    bool ConfirmActiveTransfers(const wchar_t* actionLabel, bool activeSessionOnly) const;
+    bool ConfirmActiveTransfers(const wchar_t* actionLabel, bool activeSessionOnly,
+                                std::uint64_t targetId = 0) const;
     void TouchPowerTestActivity();
     void SwitchSession(size_t index, SessionFocus focus = SessionFocus::Terminal);
     void ShowPowerPage();
     void ShowBoardSmokePage(bool connect = true);
-    void SelectBoardSmokeTarget(const NavItem&);
+    void LeaveBoardSmokePage();
     void RefreshBoardSmokeTargets();
     void StartBoardSmokeTest(const std::wstring&, const std::wstring&, BoardSmokeTest::Phase = BoardSmokeTest::Phase::Count);
     void ShowAiPage(bool connect = true);
@@ -270,6 +278,8 @@ private:
     void PostData(std::uint64_t sessionId, const Bytes& data, UINT codePage);
     void PostStatus(std::uint64_t sessionId, const std::wstring& text, bool isError);
     void AppendData(std::uint64_t sessionId, Bytes data, UINT codePage = 0, LONGLONG arrival = 0);
+    void PostBoardSerialEcho(std::uint64_t sessionId, const Bytes& utf8);
+    void AppendLocalEcho(const ReceivedItem& item);
     void CompleteTerminalParse(std::unique_ptr<TerminalParseScheduler::Update>);
     std::shared_ptr<TerminalParseScheduler::Context> CreateTerminalParser(SessionState&);
     void QueueReceived(ReceivedItem);
@@ -367,7 +377,17 @@ private:
     static SftpController::Endpoint SftpEndpoint(const SessionState&);
     void EditSftpPath();
     void FinishSftpPathEdit(bool apply);
-    void ShowSessionCardContextMenu(std::uint64_t sessionId, POINT screenPoint);
+    void ShowCardContextMenu(NavItem item, POINT screenPoint);
+    bool CanUseCardAction(NavItem item, CardAction action);
+    void RunCardAction(NavItem item, CardAction action);
+    std::optional<NavItem> HeaderCard();
+    CardAction HeaderDisconnectAction(NavItem item);
+    void ClosePowerCard();
+    bool closePowerCardAfterDisconnect_ = false;
+    std::wstring CardAliasKey(NavItem item);
+    static std::wstring SessionAliasKey(const SessionState& session);
+    std::wstring ReadCardAlias(const std::wstring& key) const;
+    std::map<std::wstring, std::wstring> cardAliases_;
     void QueryTerminalDirectory(bool installHook);
     void SftpColumnWidths(int width, int& name, int& size, int& modified) const;
     static LRESULT CALLBACK SftpHeaderSubclassProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
@@ -519,6 +539,7 @@ private:
         bool unreadError = false;
         bool wasTaskRunning = false;
     };
+    std::wstring AiAliasKey(const AiCardState& card) const;
     std::vector<std::unique_ptr<AiCardState>> aiCards_;
     std::uint64_t activeAiCardId_ = 0;
     std::uint64_t nextAiCardId_ = 1;
@@ -546,7 +567,6 @@ private:
     void OpenNewAiCard();
     void SelectAiCard(std::uint64_t cardId, bool connectIfDisconnected = false);
     void CloseAiCard(std::uint64_t cardId);
-    void ShowAiCardContextMenu(std::uint64_t cardId, POINT screenPoint);
     void ShutdownAllAiCards();
     bool powerVisible_ = false;
     bool boardSmokeVisible_ = false;
@@ -573,8 +593,6 @@ private:
     HWND reconnectButton_ = nullptr;
     HWND connectionHeader_ = nullptr;
     HWND connectionList_ = nullptr;
-    HWND disconnectAllButton_ = nullptr;
-    HWND reconnectAllButton_ = nullptr;
     std::vector<std::uint64_t> reconnectAllSessions_;
     bool reconnectAllPower_ = false, reconnectAllActive_ = false;
     void ContinueReconnectAll();

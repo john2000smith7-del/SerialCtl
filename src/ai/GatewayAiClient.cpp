@@ -3,6 +3,7 @@
 #include "Win32Helpers.h"
 
 #include <windows.h>
+#include <objbase.h>
 #include <winhttp.h>
 
 #include <algorithm>
@@ -564,9 +565,17 @@ void GatewayAiClient::Emit(Json event) {
         cb(std::move(event));
 }
 
+static std::string NewGatewayConversationId() {
+    GUID guid{};
+    wchar_t text[40]{};
+    if (FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid, text, 40)) return {};
+    return "gw-conv-" + WideToMultiByte(text, CP_UTF8);
+}
+
 std::string GatewayAiClient::NewConversation(const std::string & /*cwd*/, const std::string &model) {
     std::lock_guard<std::mutex> lock(mutex_);
-    const std::string id = "gw-conv-" + std::to_string(nextConvSeq_++);
+    const auto id = NewGatewayConversationId();
+    if (id.empty()) return {};
     activeConversationId_ = id;
     histories_[id].clear();
     if (!model.empty())
@@ -576,7 +585,8 @@ std::string GatewayAiClient::NewConversation(const std::string & /*cwd*/, const 
 
 std::string GatewayAiClient::RestoreConversation(const std::string &conversationId, const std::string &model) {
     std::lock_guard<std::mutex> lock(mutex_);
-    std::string id = conversationId.empty() ? ("gw-conv-" + std::to_string(nextConvSeq_++)) : conversationId;
+    auto id = conversationId.empty() ? NewGatewayConversationId() : conversationId;
+    if (id.empty()) return {};
     activeConversationId_ = id;
     histories_[id]; // Ensure entry exists (retain if cached in-process)
     if (!model.empty())
@@ -596,7 +606,8 @@ std::string GatewayAiClient::StartTask(const std::string &conversationId, const 
     PendingTurn turn;
     turn.conversationId = conversationId.empty() ? activeConversationId_ : conversationId;
     if (turn.conversationId.empty()) {
-        turn.conversationId = "gw-conv-" + std::to_string(nextConvSeq_++);
+        turn.conversationId = NewGatewayConversationId();
+        if (turn.conversationId.empty()) return {};
         activeConversationId_ = turn.conversationId;
     }
     turn.taskId = "gw-turn-" + std::to_string(nextTurnSeq_++);
@@ -943,6 +954,7 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
 
     const HANDLE hCancel = static_cast<HANDLE>(cancelEvent_);
     using Clock = std::chrono::steady_clock;
+    bool promptAccepted = false;
     auto executeRound = [&](bool useChatCompletions, int roundIndex, Clock::time_point retryDeadline) -> RoundOutcome {
         RoundOutcome outcome;
         const std::wstring path = endpoint.basePath + (useChatCompletions ? L"/chat/completions" : L"/responses");
@@ -1009,6 +1021,10 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
             return outcome;
         }
 
+        if (!promptAccepted && status >= 200 && status < 300) {
+            promptAccepted = true;
+            Emit({{"event", "gatewayPromptAccepted"}, {"conversationId", turn.conversationId}, {"taskId", turn.taskId}});
+        }
         const std::string msgId = turn.taskId + "-msg-" + std::to_string(roundIndex);
         const std::string thinkId = "thinking:" + turn.taskId + "-" + std::to_string(roundIndex);
         bool textStarted = false;

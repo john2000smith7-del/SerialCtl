@@ -63,6 +63,10 @@ class SessionLogger
     }
 
   private:
+#ifdef SERIALCTL_AI_TESTING
+    friend struct AiDeviceTestAccess;
+    inline static std::wstring fixtureLogDirectory_;
+#endif
     struct Part {
         std::wstring path;
         std::uint64_t length = 0;

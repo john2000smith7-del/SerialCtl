@@ -215,6 +215,10 @@ TftpServer::~TftpServer() {
 }
 
 std::vector<std::string> TftpServer::EnumerateLocalIps() {
+#ifdef SERIALCTL_AI_TESTING
+    // The workstation and its worker share the same synthetic adapter list.
+    if (fixtureOffline_) return {"192.0.2.2"};
+#endif
     struct IpCandidate {
         std::string ip;
         int score = 0;
@@ -470,6 +474,12 @@ bool TftpServer::Start(const std::string& bindIp, uint16_t port, std::wstring& e
 }
 
 bool TftpServer::StartLocked(const std::string& bindIp, uint16_t port, std::wstring& error) {
+#ifdef SERIALCTL_AI_TESTING
+    if (fixtureOffline_) {
+        error = L"TFTP is disabled in this window fixture";
+        return false;
+    }
+#endif
     namespace fs = std::filesystem;
     if (IsProcessAliveLocked()) {
         error = L"TFTP 服务已经在运行";

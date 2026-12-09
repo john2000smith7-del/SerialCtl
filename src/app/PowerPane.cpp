@@ -259,6 +259,18 @@ std::string PowerPane::Submit(Json command) {
 bool PowerPane::HasConnection() {
     return remote_.Active() || (service_ && service_->State().value("connected", false));
 }
+bool PowerPane::CardConnectionBusy() {
+    if (!service_) return false;
+    const auto state = ViewState();
+    return !pendingActions_.empty() || (remote_.Active() && !state.value("connected", false)) ||
+        state.value("task", Json::object()).value("running", false);
+}
+std::string PowerPane::CardConnectionIdentity() {
+    if (!service_) return {};
+    const auto state = ViewState();
+    return Json::array({state.value("connectionId", std::string{}), state.value("remoteHost", std::string{}),
+                        state.value("connected", false)}).dump();
+}
 Json PowerPane::ViewState() {
     auto remote = remote_.State();
     if (remote.is_null()) return service_->State();
@@ -307,6 +319,9 @@ Json PowerPane::RecoveryBinding() {
     return result;
 }
 std::wstring PowerPane::TaskPath() {
+#ifdef SERIALCTL_AI_TESTING
+    if (!fixtureTaskPath_.empty()) return fixtureTaskPath_;
+#endif
     wchar_t root[MAX_PATH]{};
     SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, root);
     std::wstring dir = std::wstring(root) + L"\\SerialCtl";

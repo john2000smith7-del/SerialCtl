@@ -68,6 +68,7 @@ public:
     // only render them; Reset, Clear and remote RIS must not change ownership.
     void SetResponseRole(ResponseRole role) { responseRole_ = role; }
     TerminalFeedResult Feed(const std::wstring& text, const std::wstring& timestamp);
+    TerminalFeedResult FeedLocalEcho(const std::wstring& text, const std::wstring& timestamp);
     void Resize(int columns, int rows);
     // Display-only projection: never changes PTY dimensions or VT parsing.
     void SetLineWrapView(bool enabled);
@@ -156,10 +157,12 @@ private:
     Screen& ActiveScreen();
     const Screen& ActiveScreen() const;
     void ResizeScreen(Screen& screen, bool preserveHistory, int columns, int rows);
-    void PutCharacter(wchar_t character, const std::wstring& timestamp, TerminalFeedResult& result);
+    void PutCharacter(wchar_t character, const std::wstring& timestamp, TerminalFeedResult& result,
+                      bool mapGraphics = true);
     void ControlCharacter(
         wchar_t character, const std::wstring& timestamp, TerminalFeedResult& result);
     void LineFeed(TerminalFeedResult& result);
+    TerminalFeedResult Feed(const std::wstring& text, const std::wstring& timestamp, bool localEcho);
     void ReverseIndex();
     void ScrollUp(int count, TerminalFeedResult* result = nullptr);
     void ScrollDown(int count);

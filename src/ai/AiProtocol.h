@@ -45,35 +45,36 @@ class JsonLines {
     std::string pending_;
 };
 
-// Pixel scrolling independent of the painter. New content follows only if the
-// reader was already at the bottom; resize preserves the reading position.
+// Follow is user intent, not a side effect of a layout clamping the offset.
 struct ChatScroll {
     int offset = 0, content = 0, viewport = 0;
-    bool unread = false;
+    bool unread = false, following = true;
     int Maximum() const {
         return std::max(0, content - viewport);
     }
     void Layout(int height, int visible, bool appended) {
-        const bool bottom = offset >= Maximum();
         content = std::max(0, height);
         viewport = std::max(0, visible);
-        if (appended && bottom)
+        if (following)
             offset = Maximum();
         else
             offset = std::clamp(offset, 0, Maximum());
-        if (appended && !bottom)
+        if (appended && !following)
             unread = true;
         if (offset == Maximum())
             unread = false;
     }
     void Move(int pixels) {
-        offset = std::clamp(offset + pixels, 0, Maximum());
+        Seek(offset + pixels);
+    }
+    void Seek(int position) {
+        offset = std::clamp(position, 0, Maximum());
+        following = offset == Maximum();
         if (offset == Maximum())
             unread = false;
     }
     void Bottom() {
-        offset = Maximum();
-        unread = false;
+        Seek(Maximum());
     }
 };
 

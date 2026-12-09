@@ -52,6 +52,12 @@ int main() {
         Require(scroll.offset == 0, "negative scroll offset");
         scroll.Layout(10, 400, false);
         Require(scroll.offset == 0 && !scroll.unread, "short chat scroll state invalid");
+        Require(!scroll.following, "A short reflow must not opt the reader back into follow");
+        scroll.Layout(1600, 400, true);
+        Require(scroll.offset == 0, "New output after transient clamping stole the reader's position");
+        scroll.Bottom();
+        scroll.Layout(1800, 400, true);
+        Require(scroll.offset == 1400 && scroll.following, "Accepted send must rearm follow at the next layout");
 
         Require(ValidCommand("dmesg | tail -n 80"), "single-line diagnostic command rejected");
         Require(!ValidCommand("reboot\nrm -rf /"), "multiline serial write accepted");
@@ -239,6 +245,25 @@ int main() {
         // Exercise persisted history across successive conversations. The old
         // initializer-list insert wrote pair arrays, then value() threw on them.
         auto history = RememberHistory(Json::array(), "first", "hello", "server-a/user");
+        {
+            Json stored = Json::array({{{"id", "same"}, {"title", "original"}, {"profile", "scope-a"},
+                                       {"cwd", "D:/fixture"}, {"opaque", Json::array({7})}},
+                                      {{"id", "same"}, {"title", "original"}, {"profile", "scope-b"}},
+                                      {{"id", "other"}, {"title", "original"}, {"profile", "scope-a"}}});
+            auto expected = stored;
+            expected[0]["title"] = u8"中文 □ 🚀";
+            Require(RenameHistory(stored, "same", "scope-a", u8"中文 □ 🚀") && stored == expected,
+                    "Rename must change only the exact scoped title, even with duplicate titles or IDs");
+            Require(!RenameHistory(stored, "same", "scope-c", "wrong") && stored == expected,
+                    "Missing scope must leave all records untouched");
+            stored.push_back(stored[0]);
+            Require(!RenameHistory(stored, "same", "scope-a", "ambiguous"), "Ambiguous identity must not rename");
+            Require(NormalizeHistory(Json::parse("[broken", nullptr, false), true).is_null() &&
+                    NormalizeHistory(Json::array({expected[0], nullptr}), true).is_null(),
+                    "Corrupt or partial history must not be rewritten");
+            Require(!HistoryTitleHasText(L" \t\u00a0\u3000") && HistoryTitleHasText(L" \u4e2d "),
+                    "Unicode whitespace must not produce a blank title");
+        }
         history = Json::parse(history.dump());
         Require(history.size() == 1 && history[0].is_object(), "History record must persist as one object");
         history = RememberHistory(history, "second", "again", "server-a/user");

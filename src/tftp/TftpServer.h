@@ -86,6 +86,10 @@ public:
     static std::string DefaultLocalIp();
 
 private:
+#ifdef SERIALCTL_AI_TESTING
+    friend struct AiDeviceTestAccess;
+    inline static bool fixtureOffline_ = false;
+#endif
     bool IsProcessAliveLocked() const;
     bool StartLocked(const std::string& bindIp, uint16_t port, std::wstring& error);
     void StopLocked();

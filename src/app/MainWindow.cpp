@@ -108,6 +108,7 @@ constexpr UINT_PTR TerminalSearchRefreshTimerId = 4017;
 constexpr UINT_PTR SftpProgressTimerId = 4018;
 constexpr UINT_PTR SharedTransferTimerId = 4019;
 constexpr UINT_PTR ReconnectAllTimerId = 4020;
+constexpr UINT_PTR BoardCardActionsTimerId = 4021;
 constexpr ULONGLONG PowerTestIdleTimeoutMs = 30ULL * 60ULL * 1000ULL;
 constexpr int IdCommandDragGhost = 9020;
 constexpr std::uint32_t DefaultCommandIntervalMs = 500;
@@ -149,8 +150,7 @@ enum ControlId {
     IdSaveCommands,
     IdCmd = 300,
     IdPower,
-    IdDisconnectAll,
-    IdSettings,
+    IdSettings = 303,
     IdAi,
     IdSendSelectionToAi,
     IdAiWrap,
@@ -238,13 +238,6 @@ enum SftpTransferMenuId {
     IdMenuTransferCancel = 2401,
     IdMenuTransferRetry,
     IdMenuTransferClearFinished
-};
-
-enum AiCardMenuId {
-    IdMenuAiNew = 2451,
-    IdMenuAiRename,
-    IdMenuAiToggleConnect,
-    IdMenuAiClose
 };
 
 
@@ -1124,6 +1117,9 @@ void MainWindow::DrainShutdownMessages() {
 }
 
 void MainWindow::StartStartupUpdate() {
+#ifdef SERIALCTL_AI_TESTING
+    if (!fixtureConfigDirectory_.empty()) return;
+#endif
     if (updateThread_.joinable() || readyUpdate_ || closing_.load()) return;
     std::vector<wchar_t> path(32768);
     const DWORD size = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
@@ -1976,8 +1972,7 @@ LRESULT CALLBACK MainWindow::OverlayListSubclassProc(HWND window, UINT message, 
             if (SendMessageW(window, LB_GETITEMRECT, itemIndex, reinterpret_cast<LPARAM>(&row)) != LB_ERR &&
                 PtInRect(&row, hit)) {
                 const auto item = self->connectionListItems_[itemIndex];
-                if (item.kind == NavItemKind::AiCard) self->ShowAiCardContextMenu(item.id, screenPoint);
-                else if (item.kind == NavItemKind::Session) self->ShowSessionCardContextMenu(item.id, screenPoint);
+                self->ShowCardContextMenu(item, screenPoint);
             }
         }
         return 0;
@@ -2403,6 +2398,8 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             if (state == "completed" || state == "failed" || state == "canceled") {
                 if (state != "completed") AppendStatus(L"电源断开操作失败或已取消，请查看电源操作记录。", true);
                 powerDisconnectActionId_.clear();
+                if (std::exchange(closePowerCardAfterDisconnect_, false) && state == "completed" &&
+                    !powerPane_.HasConnection()) ClosePowerCard();
             }
         }
         if (disconnectAllPending_ && !powerState.value("connected", false) && powerDisconnectActionId_.empty()) {
@@ -2445,6 +2442,9 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         sessionService_.ObserveTransfer([this](const std::string& id,const std::string& owner,const Bytes& bytes) {
             apiServer_.EnqueuePublish(id,bytes,owner.c_str(),"xfer_output");
         });
+#ifdef SERIALCTL_AI_TESTING
+        if (!fixtureConfigDirectory_.empty()) return 0;
+#endif
         {
             wchar_t bind[64]{}, allowed[4096]{}, shareToken[512]{};
             const auto bindLength = GetPrivateProfileStringW(L"SerialShare", L"BindIp", L"0.0.0.0",
@@ -2707,6 +2707,13 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         if (wParam == LogExportTimerId) { PollLogExport(); return 0; }
+        if (wParam == BoardCardActionsTimerId) {
+            if (!boardSmokeTest_.Running()) {
+                KillTimer(window_, BoardCardActionsTimerId);
+                RefreshConnectionActions();
+            }
+            return 0;
+        }
         if (wParam == PowerTestIdleTimerId) {
             if (!PowerService::ConnectionAvailable()) {
                 KillTimer(window_, PowerTestIdleTimerId);
@@ -2909,47 +2916,24 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             else if (id == IdSettings) ShowSettings();
             else if (id == IdUpdateRestart && reinterpret_cast<HWND>(lParam) == updateRestartButton_)
                 InstallStartupUpdate();
-            else if (id == IdDisconnect) {
-                if (!UiTryAcquireActionCooldown(disconnectButton_, IdDisconnect, 250)) return 0;
-                if (aiVisible_) {
-                    if (auto* card = ActiveAiCard()) {
-                        if (card->pane && card->pane->Connected()) {
-                            card->pane->Disconnect();
-                        } else {
-                            if (card->pane && card->pane->TaskRunning() &&
-                                MessageBoxW(window_, L"当前 AI 卡片正在执行任务，确定要关闭卡片吗？", L"关闭 AI 卡片",
-                                            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
-                                return 0;
-                            }
-                            CloseAiCard(card->id);
-                            return 0;
-                        }
-                    } else {
-                        aiVisible_ = false;
-                    }
-                } else if (powerVisible_) {
-                    if (powerPane_.HasConnection()) powerPane_.DisconnectConnection(true);
-                    else { powerVisible_ = false; powerPageOpened_ = false; }
-                } else {
-                    const bool disconnectingLive = activeSession_ && !activeSession_->disconnected &&
-                                                   !activeSession_->disconnecting &&
-                                                   pendingReconnectId_ != activeSession_->id;
-                    if (disconnectingLive && !ConfirmActiveTransfers(L"断开当前连接", true)) return 0;
-                    Disconnect();
-                    return 0;
-                }
-                RefreshConnectionList();RECT r{};GetClientRect(window_,&r);LayoutControls(r.right,r.bottom);RedrawWindow(window_,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_UPDATENOW);
-            }
-            else if (id == IdReconnect) {
-                if (!UiTryAcquireActionCooldown(reconnectButton_, IdReconnect, 250)) return 0;
-                Reconnect();
+            else if (id == IdDisconnect || id == IdReconnect) {
+                const HWND button = id == IdDisconnect ? disconnectButton_ : reconnectButton_;
+                if (reinterpret_cast<HWND>(lParam) != button || !IsWindowVisible(button) || !IsWindowEnabled(button)) return 0;
+                const auto card = HeaderCard();
+                if (!card) return 0;
+                const auto action = id == IdReconnect ? CardAction::Reconnect : HeaderDisconnectAction(*card);
+                if (!CanUseCardAction(*card, action)) return 0;
+                // Disconnect must respond immediately, but a second click must not close the stopped card.
+                if (action == CardAction::Disconnect) UiResetActionCooldown(button, id);
+                if (!UiTryAcquireActionCooldown(button, id, 250)) return 0;
+                RunCardAction(*card, action);
             }
             else if (id == IdDisconnectAll) {
                 reconnectAllActive_ = false;
                 KillTimer(window_, ReconnectAllTimerId);
                 const bool live = (pendingSession_ && !aiRemoteConnect_) || powerPane_.HasConnection() ||
                     std::any_of(sessions_.begin(), sessions_.end(), [](const auto& s) { return !s->disconnected; });
-                if (!live && !UiTryAcquireActionCooldown(disconnectButton_, IdDisconnectAll, 250)) return 0;
+                if (!live && !UiTryAcquireActionCooldown(window_, IdDisconnectAll, 250)) return 0;
                 if (live && !ConfirmActiveTransfers(L"断开全部连接", false)) return 0;
                 DisconnectNonAiConnections();
             }
@@ -3041,13 +3025,7 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             const LRESULT selected = SendMessageW(connectionList_, LB_GETCURSEL, 0, 0);
             if (selected != LB_ERR && static_cast<size_t>(selected) < connectionListItems_.size()) {
                 const auto& item = connectionListItems_[static_cast<size_t>(selected)];
-                const auto* aiCard = item.kind == NavItemKind::AiCard ? FindAiCard(item.id) : nullptr;
-                if (aiCard && aiCard->boardSmoke) {
-                    if (!boardSmokeTest_.Running()) boardSmokeAiId_ = item.id;
-                    ShowBoardSmokePage();
-                } else if (boardSmokeVisible_) {
-                    SelectBoardSmokeTarget(item);
-                } else if (item.kind == NavItemKind::AiCard) {
+                if (item.kind == NavItemKind::AiCard || item.kind == NavItemKind::Board) {
                     SelectAiCard(item.id, false);
                 } else if (item.kind == NavItemKind::Power) {
                     ShowPowerPage();
@@ -3085,7 +3063,9 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         for (; handledItems < items.size(); ++handledItems) {
             auto& item = items[handledItems];
             const auto itemBytes = item.data.size();
-            if (pendingSession_ && item.sessionId == pendingSession_->id) {
+            if (item.localEcho) {
+                AppendLocalEcho(item);
+            } else if (pendingSession_ && item.sessionId == pendingSession_->id) {
                 if (cancelledConnectionPending_) {
                     // A canceled startup replay belongs to the old connection.
                 } else if (pendingConnectionBytes_ + item.data.size() <= 4 * 1024 * 1024) {
@@ -3104,7 +3084,7 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                     session->terminalMinimumSequence = (std::max)(session->terminalMinimumSequence, seq);
                     if (session->pendingScreenClears) --session->pendingScreenClears;
                 }
-            } else if (item.source.empty()) {
+            } else if (item.IsDeviceOutput()) {
                 AppendData(item.sessionId, std::move(item.data), item.codePage, item.arrival);
             } else {
                 AppendInput(item);
@@ -3244,6 +3224,7 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         discoveredRemoteSerialCount_ = result->success ? result->names.size() : 0;
         if (!result->success) SendMessageW(ports, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"未发现可连接的串口"));
         SendMessageW(ports, CB_SETCURSEL, 0, 0);
+        UpdateSerialPortSelector(result->dialog, true);
         pendingRemoteInstance_ = result->success ? result->instance : std::string();
         discoveredSerialPort_ = result->success ? result->port : 0;
         SetDlgItemTextW(result->dialog, IDC_DIALOG_ERROR,
@@ -3421,17 +3402,15 @@ void MainWindow::CreateControls() {
     for (auto button : toolbarButtons_) addTip(button);
     addTip(settingsButton_);
     addTip(themeButton_);
-    disconnectButton_ = CreateChild(L"BUTTON", L"断开所有连接（不含 AI 和测试）", BS_OWNERDRAW, IdDisconnectAll);
-    reconnectButton_ = CreateChild(L"BUTTON", L"重连所有连接（不含 AI 和测试）", BS_OWNERDRAW, IdReconnectAll);
-    UiSetButtonGlyph(disconnectButton_, UiGlyph::Disconnect, L"断开所有连接（不含 AI 和测试）");
-    UiSetButtonGlyph(reconnectButton_, UiGlyph::Reconnect, L"重连所有连接（不含 AI 和测试）");
+    disconnectButton_ = CreateChild(L"BUTTON", L"断开", BS_OWNERDRAW, IdDisconnect);
+    reconnectButton_ = CreateChild(L"BUTTON", L"重连", BS_OWNERDRAW, IdReconnect);
+    UiSetButtonGlyph(disconnectButton_, UiGlyph::Disconnect, L"断开连接");
+    UiSetButtonGlyph(reconnectButton_, UiGlyph::Reconnect, L"重新连接");
     addTip(disconnectButton_); addTip(reconnectButton_);
 
     connectionHeader_ = CreateChild(L"BUTTON", leftPanelCollapsed_ ? L"展开连接栏" : L"收起连接栏", BS_OWNERDRAW, IdConnectionHeader);
     addTip(connectionHeader_);
     SendMessageW(connectionHeader_, WM_SETFONT, reinterpret_cast<WPARAM>(titleFont_), TRUE);
-    disconnectAllButton_ = disconnectButton_;
-    reconnectAllButton_ = reconnectButton_;
     connectionList_ = CreateChild(L"LISTBOX", L"", LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT | LBS_NOTIFY, IdConnectionList);
 
     SetWindowSubclass(connectionList_, OverlayListSubclassProc, 2, reinterpret_cast<DWORD_PTR>(this));
@@ -3682,6 +3661,9 @@ void MainWindow::CreateControls() {
     sftp_.SetCallbacks([target = window_] { PostMessageW(target, MessageSftp, 0, 0); },
                        [target = window_] { PostMessageW(target, MessageSftpProgress, 0, 0); });
 
+#ifdef SERIALCTL_AI_TESTING
+    if (!fixtureConfigDirectory_.empty()) return;
+#endif
     StartMcpIpc();
     if (mcpEnabled_) {
         StartEmbeddedMcpServer();
@@ -4557,9 +4539,10 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
                                       rightPanelAutoCollapsed_);
             return;
         }
-        if (id == IdDisconnectAll || id == IdReconnectAll) {
-            const bool close = id == IdDisconnectAll && GetPropW(item.hwndItem, L"SerialCtl.BatchClose") != nullptr;
-            const COLORREF ink=!enabled?colors.muted:id==IdReconnectAll?(darkMode_?RGB(48,209,88):RGB(28,137,61)):close?colors.muted:colors.danger;
+        if (id == IdDisconnect || id == IdReconnect) {
+            const bool close = id == IdDisconnect && reinterpret_cast<UINT_PTR>(GetPropW(item.hwndItem, UiButtonGlyphProperty)) ==
+                static_cast<UINT_PTR>(UiGlyph::Close) + 1;
+            const COLORREF ink=!enabled?colors.muted:id==IdReconnect?(darkMode_?RGB(48,209,88):RGB(28,137,61)):close?colors.muted:colors.danger;
             const auto v=UiFlatIconVisual(UiTheme(darkMode_),colors.panel,enabled,pressed,hovered);
             if(v.fill!=colors.panel) UiRoundedSurface(dc,rect,v.fill,v.fill,UiCapsuleRadius(rect),Ui::Dpi);
             UiDrawButtonGlyph(dc,item,ink,Ui::Dpi);
@@ -4731,15 +4714,15 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
         const NavItem nav = hasNav ? connectionListItems_[item.itemID] : NavItem{};
         SessionState* session = (hasNav && nav.kind == NavItemKind::Session) ? FindSession(nav.id) : nullptr;
         const bool power = hasNav && nav.kind == NavItemKind::Power;
-        const AiCardState* aiCard = (hasNav && nav.kind == NavItemKind::AiCard) ? FindAiCard(nav.id) : nullptr;
+        const AiCardState* aiCard = (hasNav && (nav.kind == NavItemKind::AiCard || nav.kind == NavItemKind::Board))
+            ? FindAiCard(nav.id) : nullptr;
         const bool ai = aiCard != nullptr;
-        const bool connected = ai ? (aiCard->pane && aiCard->pane->Connected())
+        const bool connected = ai ? (!aiCard->boardSmoke && aiCard->pane && aiCard->pane->Connected())
                              : power ? powerPane_.HasConnection()
                              : session && !session->disconnecting && !session->disconnected &&
                                    session->connection && session->connection->IsConnected();
         const bool active = boardSmokeVisible_
-                          ? (ai ? aiCard->id == boardSmokeAiId_ : power ? !boardSmokePowerId_.empty()
-                             : session && session->id == boardSmokeSerialId_)
+                          ? (ai && aiCard->boardSmoke)
                           : ai ? (aiVisible_ && aiCard->id == activeAiCardId_)
                           : power ? powerVisible_
                           : !powerVisible_ && !aiVisible_ && session == activeSession_;
@@ -4766,7 +4749,7 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
         RECT subtitle{textLeft, card.top + Ui::Scale(25), card.right - Ui::Scale(8), card.bottom - Ui::Scale(3)};
         DrawTextSimple(dc,
                        ai        ? AiCardTitle(*aiCard)
-                       : power   ? L"IT6332A"
+                       : power   ? (ReadCardAlias(L"power").empty() ? L"IT6332A" : ReadCardAlias(L"power"))
                        : session ? ConnectionCardTitle(*session)
                                  : L"暂无连接",
                        title, active ? RGB(255, 255, 255) : colors.text, smallFont_,
@@ -4788,7 +4771,7 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
                 aiUnreadNotice = true;
                 state = L"已完成";
             } else {
-                state = connected ? L"已连接" : L"已断开";
+                state = aiCard->boardSmoke ? L"测试工位" : connected ? L"已连接" : L"已断开";
             }
         } else if (power) {
             const auto powerState = powerPane_.ViewState();
@@ -5092,6 +5075,41 @@ static bool IsConnectionControlUsed(int mode, int id) {
     }
 }
 
+void MainWindow::UpdateSerialPortSelector(HWND dialog, bool measureList) {
+    const HWND combo = GetDlgItem(dialog, IDC_SERIAL);
+    if (measureList) {
+        RECT field{};
+        GetWindowRect(combo, &field);
+        const int fieldWidth = field.right - field.left;
+        int width = fieldWidth;
+        if (HDC dc = GetDC(combo)) {
+            const auto font = reinterpret_cast<HFONT>(SendMessageW(combo, WM_GETFONT, 0, 0));
+            const auto oldFont = font ? SelectObject(dc, font) : nullptr;
+            const auto count = SendMessageW(combo, CB_GETCOUNT, 0, 0);
+            for (LRESULT i = 0; i < count; ++i) {
+                const auto len = SendMessageW(combo, CB_GETLBTEXTLEN, i, 0);
+                if (len <= 0 || len >= 65536) continue;
+                std::wstring label(static_cast<size_t>(len) + 1, L'\0');
+                SendMessageW(combo, CB_GETLBTEXT, i, reinterpret_cast<LPARAM>(label.data()));
+                SIZE extent{};
+                // Shared painter insets, popup border and potential 16 px scroll lane.
+                if (GetTextExtentPoint32W(dc, label.data(), static_cast<int>(len), &extent))
+                    width = std::max(width, static_cast<int>(extent.cx) + Ui::Scale(40));
+            }
+            if (oldFont) SelectObject(dc, oldFont);
+            ReleaseDC(combo, dc);
+        }
+        MONITORINFO monitor{sizeof(monitor)};
+        if (GetMonitorInfoW(MonitorFromWindow(dialog, MONITOR_DEFAULTTONEAREST), &monitor))
+            width = std::min(width, std::max(fieldWidth,
+                static_cast<int>(monitor.rcWork.right - monitor.rcWork.left) - Ui::Scale(24)));
+        SendMessageW(combo, CB_SETDROPPEDWIDTH, width, 0);
+    }
+    UiSetControlTooltip(combo, ControlText(combo).c_str());
+    const auto tip = reinterpret_cast<HWND>(GetPropW(dialog, UiControlTipsProperty));
+    if (tip) SendMessageW(tip, TTM_SETMAXTIPWIDTH, 0, Ui::Scale(400));
+}
+
 INT_PTR CALLBACK MainWindow::ConnectionDialogProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam) {
     MainWindow* self = reinterpret_cast<MainWindow*>(GetWindowLongPtrW(dialog, DWLP_USER));
     if (message == WM_INITDIALOG) {
@@ -5249,6 +5267,9 @@ INT_PTR CALLBACK MainWindow::ConnectionDialogProc(HWND dialog, UINT message, WPA
         return TRUE;
     }
     if (message == WM_COMMAND) {
+        if (LOWORD(wParam) == IDC_SERIAL &&
+            (HIWORD(wParam) == CBN_SELCHANGE || HIWORD(wParam) == CBN_CLOSEUP))
+            UpdateSerialPortSelector(dialog, false);
         if (LOWORD(wParam) == IDC_SERIAL_LOCATION && !self->aiRemoteConnect_ &&
             (HIWORD(wParam) == CBN_CLOSEUP ||
              (HIWORD(wParam) == CBN_SELCHANGE && !SendDlgItemMessageW(dialog, IDC_SERIAL_LOCATION, CB_GETDROPPEDSTATE, 0, 0)))) {
@@ -5313,6 +5334,7 @@ INT_PTR CALLBACK MainWindow::ConnectionDialogProc(HWND dialog, UINT message, WPA
             HWND ports = GetDlgItem(dialog, IDC_SERIAL);
             SendMessageW(ports, CB_RESETCONTENT, 0, 0);
             AddComboItems(ports, {L"输入 IP 后自动查找"}, 0);
+            UpdateSerialPortSelector(dialog, true);
             SetDlgItemTextW(dialog, IDC_DIALOG_ERROR, L"");
             EnableWindow(GetDlgItem(dialog, IDOK), FALSE);
             EnableWindow(GetDlgItem(dialog, IDC_REMOTE_SERIAL_CONNECT_ALL), FALSE);
@@ -5417,9 +5439,11 @@ void MainWindow::ConfigureConnectionDialog(HWND dialog, bool initialize) {
     constexpr int columnWidth = 101;
     constexpr int rightColumn = 125;
     constexpr int fullWidth = dialogWidth - margin * 2;
+    constexpr int localLocationWidth = 52;
+    const int locationWidth = serial ? localLocationWidth : columnWidth;
     if (serialLocation) {
-        MoveDialogItemDlu(dialog, IDC_SERIAL_LOCATION_LABEL, margin, 10, columnWidth, 10);
-        MoveDialogItemDlu(dialog, IDC_SERIAL_LOCATION, margin, 22, columnWidth, 70);
+        MoveDialogItemDlu(dialog, IDC_SERIAL_LOCATION_LABEL, margin, 10, locationWidth, 10);
+        MoveDialogItemDlu(dialog, IDC_SERIAL_LOCATION, margin, 22, locationWidth, 70);
         if (initialize) AddComboItems(GetDlgItem(dialog, IDC_SERIAL_LOCATION), {L"本地", L"远程"}, share ? 1 : 0);
     }
     const auto moveSerial = [&](int id, int x, int y, int width, int height) {
@@ -5427,8 +5451,10 @@ void MainWindow::ConfigureConnectionDialog(HWND dialog, bool initialize) {
     };
     if (serial) {
         SetDlgItemTextW(dialog, IDC_SERIAL_LABEL, L"串口");
-        moveSerial(IDC_SERIAL_LABEL, rightColumn, 10, columnWidth, 10);
-        moveSerial(IDC_SERIAL, rightColumn, 22, columnWidth, 154);
+        const int portLeft = serialLocation ? rightColumn - columnWidth + localLocationWidth : margin;
+        const int portWidth = dialogWidth - margin - portLeft;
+        moveSerial(IDC_SERIAL_LABEL, portLeft, 10, portWidth, 10);
+        moveSerial(IDC_SERIAL, portLeft, 22, portWidth, 154);
         moveSerial(IDC_BAUD_LABEL, margin, 44, 64, 10);
         moveSerial(IDC_BAUD, margin, 56, columnWidth, 140);
         moveSerial(IDC_DATABITS_LABEL, rightColumn, 44, 64, 10);
@@ -5456,8 +5482,8 @@ void MainWindow::ConfigureConnectionDialog(HWND dialog, bool initialize) {
             moveSerial(IDC_HOST, hostLeft, 22, columnWidth, 14);
             if (serialLocation) moveSerial(IDC_REMOTE_SERIAL_IP, hostLeft, 22, columnWidth, 120);
             SetDlgItemTextW(dialog, IDC_SERIAL_LABEL, L"远端串口");
-            moveSerial(IDC_SERIAL_LABEL, margin, 44, columnWidth, 10);
-            moveSerial(IDC_SERIAL, margin, 56, columnWidth, 154);
+            moveSerial(IDC_SERIAL_LABEL, margin, 44, fullWidth, 10);
+            moveSerial(IDC_SERIAL, margin, 56, fullWidth, 154);
         }
     }
 
@@ -5556,6 +5582,7 @@ void MainWindow::ConfigureConnectionDialog(HWND dialog, bool initialize) {
                 fields.ComboVisibleHeight(GetDlgItem(dialog, id), Ui::Scale(28));
         }
         fields.Commit();
+        UpdateSerialPortSelector(dialog, true);
     }
     if (ssh) {
         MatchDialogControlHeight(dialog, IDC_SSH_HISTORY, IDC_SSH_HISTORY_DELETE);
@@ -5595,6 +5622,7 @@ void MainWindow::RefreshSerialPorts(HWND dialog) {
         SendMessageW(ports, CB_RESETCONTENT, 0, 0);
         SendMessageW(ports, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(kScanningLabel));
         SendMessageW(ports, CB_SETCURSEL, 0, 0);
+        UpdateSerialPortSelector(dialog, true);
     }
     for (int id : {IDOK}) {
         HWND button = GetDlgItem(dialog, id);
@@ -5610,7 +5638,7 @@ void MainWindow::CompleteSerialPortScan(HWND dialog) {
     serialPorts_ = serialPortScan_->ports;
     int count = 0;
     for (const auto &port : serialPorts_) {
-        const auto label = SerialPortDisplayName(port);
+        const auto label = SerialPortIdentityFirst(port.port, port.friendlyName);
         SendMessageW(ports, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
         ++count;
     }
@@ -5619,6 +5647,7 @@ void MainWindow::CompleteSerialPortScan(HWND dialog) {
     }
     SetDlgItemTextW(dialog, IDC_DIALOG_ERROR, serialPortScan_->error.c_str());
     SendMessageW(ports, CB_SETCURSEL, 0, 0);
+    UpdateSerialPortSelector(dialog, true);
     EnableWindow(GetDlgItem(dialog, IDOK), !((pendingMode_ == 1 || pendingMode_ == 3) && count == 0));
     InvalidateRect(ports, nullptr, TRUE);
     InvalidateRect(GetDlgItem(dialog, IDC_DIALOG_ERROR), nullptr, TRUE);
@@ -5802,6 +5831,10 @@ void MainWindow::ConnectFromDialog() {
     session->username = pendingUsername_;
     session->password = pendingPassword_;
     session->port = pendingPort_;
+    const auto aliasKey = SessionAliasKey(*session);
+    if (!aliasKey.empty() && std::none_of(sessions_.begin(), sessions_.end(), [&](const auto& existing) {
+            return SessionAliasKey(*existing) == aliasKey;
+        })) session->cardAlias = ReadCardAlias(aliasKey);
     session->logger = std::make_shared<SessionLogger>();
     const bool resumeLog = pendingReconnectId_ && FindSession(pendingReconnectId_) &&
         FindSession(pendingReconnectId_)->logger &&
@@ -5811,6 +5844,7 @@ void MainWindow::ConnectFromDialog() {
         // already preserves its display model; don't discard its earlier disk log.
         if (resumeLog) session->logger = previous->logger;
         session->name=previous->name; session->codePage=previous->codePage;
+        session->cardAlias = previous->cardAlias;
         session->lineEndingIndex=previous->lineEndingIndex; session->rawTrace=previous->rawTrace;
         session->terminal=previous->terminal; session->terminal.BeginConnection();
     }
@@ -5893,6 +5927,7 @@ void MainWindow::ConnectFromDialog() {
 void MainWindow::CompleteConnection(bool success, const std::wstring& error) {
     if (!pendingSession_) return;
     const auto reconnectId = pendingReconnectId_; pendingReconnectId_ = 0;
+    const bool fromCard = std::exchange(pendingCardReconnect_, false);
     const bool lostDuringStart = success && !pendingSession_->connection->IsConnected();
     if (lostDuringStart) success = false;
     if (!success || closing_ || connectionCancel_.load()) {
@@ -5945,11 +5980,13 @@ void MainWindow::CompleteConnection(bool success, const std::wstring& error) {
         SaveUiState();
     }
     size_t connectedIndex=sessions_.size();
+    bool replacedActive = false;
     if (reconnectId) {
         const auto previous=std::find_if(sessions_.begin(),sessions_.end(),[reconnectId](const auto& item){return item->id==reconnectId;});
         if(previous!=sessions_.end()) {
             connectedIndex=static_cast<size_t>(previous-sessions_.begin());
             if(previous->get()==activeSession_) {
+                replacedActive = true;
                 terminalViewport_.InvalidateRenderFrames();
                 activeSession_=nullptr;connection_=nullptr;logger_=nullptr;
             }
@@ -5959,13 +5996,20 @@ void MainWindow::CompleteConnection(bool success, const std::wstring& error) {
         }
     }
     if(pendingSession_) sessions_.push_back(std::move(pendingSession_));
+    auto& connected = *sessions_[connectedIndex];
+    const bool background = fromCard && (!replacedActive || boardSmokeVisible_ || aiVisible_ || powerVisible_);
+    if (background && replacedActive) {
+        activeSession_ = &connected;
+        connection_ = connected.connection.get();
+        logger_ = connected.logger.get();
+    }
     RefreshConnectionList();
     const bool interruptedMacro = macro_.RunningIndex() >= 0;
-    SwitchSession(connectedIndex);
+    if (!background) SwitchSession(connectedIndex, fromCard ? SessionFocus::Preserve : SessionFocus::Terminal);
     RefreshConnectionActions();
-    OperationAuditLogger::Instance().Record("MANUAL", activeSession_->connection->IsAuthenticated() ? "session.connect" : "session.login_pending",
+    OperationAuditLogger::Instance().Record("MANUAL", connected.connection->IsAuthenticated() ? "session.connect" : "session.login_pending",
         "session-" + std::to_string(id),
-        WideToMultiByte(activeSession_->name, CP_UTF8));
+        WideToMultiByte(connected.name, CP_UTF8));
     const std::wstring macroStatus = interruptedMacro ? statusText_ : L"";
     {
         // A remote subscription may replay a full history during startup.
@@ -5978,6 +6022,7 @@ void MainWindow::CompleteConnection(bool success, const std::wstring& error) {
     }
     pendingConnectionData_.clear();
     pendingConnectionBytes_ = 0;
+    if (background) return;
     // A new connection switches the active session. Do not replace a macro's
     // unknown execution outcome with the ordinary connection success message.
     if (interruptedMacro) {
@@ -6002,12 +6047,12 @@ void MainWindow::CompleteConnection(bool success, const std::wstring& error) {
             ShowAiPage(false);
             if (auto* pane = ActiveAiPane()) pane->SelectTarget("session-" + std::to_string(id));
         }
-    } else SetFocus(terminal_);
+    } else if (!fromCard) SetFocus(terminal_);
 }
 
 void MainWindow::BeginDisconnect(SessionState& session, const std::wstring& failure) {
     if (session.disconnecting || session.disconnected) return;
-    if (boardSmokeTest_.Running() && session.id == boardSmokeSerialId_) boardSmokeTest_.Cancel();
+    if (boardSmokeTest_.UsesSerial(session.id)) boardSmokeTest_.Cancel();
     session.disconnecting = true;
     session.disconnectFailure = failure;
     if (session.mode == 1 && session.connection) session.connection->RequestStop();
@@ -6047,10 +6092,12 @@ void MainWindow::BeginDisconnect(SessionState& session, const std::wstring& fail
     }
 }
 
-bool MainWindow::ConfirmActiveTransfers(const wchar_t* actionLabel, bool activeSessionOnly) const {
+bool MainWindow::ConfirmActiveTransfers(const wchar_t* actionLabel, bool activeSessionOnly, std::uint64_t targetId) const {
     const auto xferState = xfer_.State();
-    const bool xferActive = xferState.busy && (!activeSessionOnly || (activeSession_ && xferState.session == activeSession_->id));
-    const bool sftpActive = sftp_.Busy() && (!activeSessionOnly || (activeSession_ && activeSession_->mode == 0));
+    const bool xferActive = xferState.busy && (targetId ? xferState.session == targetId :
+        !activeSessionOnly || (activeSession_ && xferState.session == activeSession_->id));
+    const bool sftpActive = sftp_.Busy() && (targetId ? sftp_.OperationSession() == targetId :
+        !activeSessionOnly || (activeSession_ && activeSession_->mode == 0));
     const bool tftpActive = !activeSessionOnly && tftpServer_ && tftpServer_->ActiveTransferCount() > 0;
     if (!xferActive && !sftpActive && !tftpActive) return true;
     std::wstring items;
@@ -6092,7 +6139,7 @@ void MainWindow::Disconnect() {
                  outcome + L"\n正在断开，释放资源后保留卡片", !outcome.empty());
 }
 
-void MainWindow::CloseSession(std::uint64_t id) {
+void MainWindow::CloseSession(std::uint64_t id, bool preservePage) {
     receiveDispatcher_.RemoveSession(id);
     auto* session = FindSession(id);
     if (!session) return;
@@ -6112,7 +6159,8 @@ void MainWindow::CloseSession(std::uint64_t id) {
     if (wasActive) {
         activeSession_=nullptr; connection_=nullptr; logger_=nullptr; activeConnectionName_.clear(); selectedMode_=-1;
         terminalViewport_.Clear(); ClearTerminalSelection();
-        if (!sessions_.empty()) SwitchSession(std::min(index, sessions_.size()-1));
+        if (preservePage && (boardSmokeVisible_ || aiVisible_ || powerVisible_)) { /* retain visible page */ }
+        else if (!sessions_.empty()) SwitchSession(std::min(index, sessions_.size()-1));
         else { ShowSftpPanel(false); sftp_.ClearView(); SetConnectedUi(false); InvalidateRect(terminal_,nullptr,TRUE); }
     }
     RefreshConnectionList(); RefreshConnectionActions();
@@ -6137,7 +6185,7 @@ void MainWindow::PollSessionCleanup() {
                          outcome + L"\n已断开，连接资源已释放；可重连或关闭卡片", !outcome.empty());
         }
     }
-    for (const auto id : close) CloseSession(id);
+    for (const auto id : close) CloseSession(id, true);
     pending = pending || connectionCleanup_.Busy();
     if (pending) SetTimer(window_,SessionCleanupTimerId,40,nullptr);
     else KillTimer(window_,SessionCleanupTimerId);
@@ -6151,39 +6199,69 @@ void MainWindow::Reconnect() {
         return;
     }
     if (powerVisible_) { if(!powerPane_.HasConnection()&&!disconnectAllPending_) powerPane_.ShowConnection(); return; }
-    if (!activeSession_ || pendingSession_ || pendingReconnectId_ || activeSession_->disconnecting || !activeSession_->disconnected) return;
+    if (activeSession_) ReconnectSession(activeSession_->id, false);
+}
+
+void MainWindow::ReconnectSession(std::uint64_t id, bool fromCard) {
+    auto* target = FindSession(id);
+    if (!target || pendingSession_ || pendingReconnectId_ || target->disconnecting || !target->disconnected) return;
     if (connectionThread_.joinable()) connectionThread_.join();
-    auto& old=*activeSession_;
+    const auto& old = *target;
     pendingMode_=old.mode; pendingHost_=old.host; pendingPort_=old.port;
     pendingUsername_=old.username; pendingPassword_=old.password;
     pendingSerial_=old.serialSettings; pendingRemoteSerial_=old.remoteCom;
-    pendingRemoteLabel_=old.remoteCom; pendingRemoteInstance_.clear();
+    pendingRemoteLabel_=old.remoteCom; pendingRemoteInstance_=old.remoteInstance;
     pendingSaveSshHistory_=old.saveSshHistory;
     pendingEmployeeNumber_=old.employeeNumber; pendingHostKeyReverify_=false;
     pendingReconnectId_=old.id;
+    pendingCardReconnect_ = fromCard;
     ConnectFromDialog();
-    if (!pendingSession_) pendingReconnectId_=0;
+    if (!pendingSession_) { pendingReconnectId_=0; pendingCardReconnect_=false; }
     RefreshConnectionActions(); RefreshConnectionList();
 }
 
+std::optional<MainWindow::NavItem> MainWindow::HeaderCard() {
+    if (!connectionList_) return std::nullopt;
+    const auto selected = SendMessageW(connectionList_, LB_GETCURSEL, 0, 0);
+    if (selected < 0 || static_cast<size_t>(selected) >= connectionListItems_.size()) return std::nullopt;
+    const auto item = connectionListItems_[static_cast<size_t>(selected)];
+    // The list can show a fallback highlight, while activeSession_ can point at a preview.
+    if (boardSmokeVisible_) {
+        if (item.kind == NavItemKind::Board) return item;
+    } else if (aiVisible_) {
+        if (item.kind == NavItemKind::AiCard && item.id == activeAiCardId_) return item;
+    } else if (powerVisible_) {
+        if (item.kind == NavItemKind::Power && powerPageOpened_) return item;
+    } else if (item.kind == NavItemKind::Session && activeSession_ && item.id == activeSession_->id) {
+        return item;
+    }
+    return std::nullopt;
+}
+
+MainWindow::CardAction MainWindow::HeaderDisconnectAction(NavItem item) {
+    if (item.kind == NavItemKind::Session) {
+        if (const auto* session = FindSession(item.id); session && session->disconnected) return CardAction::Close;
+    } else if (item.kind == NavItemKind::Power) {
+        if (!powerPane_.HasConnection()) return CardAction::Close;
+    } else if (const auto* card = FindAiCard(item.id); card && (!card->pane || !card->pane->Connected())) {
+        return CardAction::Close;
+    }
+    return CardAction::Disconnect;
+}
+
 void MainWindow::RefreshConnectionActions() {
-    bool live=powerPane_.HasConnection()||(pendingSession_&&!aiRemoteConnect_);
-    bool busy=disconnectAllPending_||connectionCleanup_.Busy()||cancelledConnectionPending_;
-    for(const auto& session:sessions_) {live|=!session->disconnected; busy|=session->disconnecting;}
-    const bool closable = std::any_of(sessions_.begin(), sessions_.end(), [](const auto& s) { return s && s->disconnected; }) ||
-                          (powerPageOpened_ && !powerPane_.HasConnection());
-    const auto label = live ? L"断开所有连接（不含 AI 和测试）" : L"关闭已断开的卡片（不含 AI 和测试）";
-    SetWindowTextW(disconnectAllButton_, label);
-    UiSetButtonGlyph(disconnectAllButton_, live ? UiGlyph::Disconnect : UiGlyph::Close, label);
-    if (live) RemovePropW(disconnectAllButton_, L"SerialCtl.BatchClose");
-    else SetPropW(disconnectAllButton_, L"SerialCtl.BatchClose", reinterpret_cast<HANDLE>(1));
-    EnableWindow(disconnectAllButton_,!busy&&(live||closable)&&!boardSmokeTest_.Running());
-    const bool disconnected = std::any_of(sessions_.begin(), sessions_.end(), [](const auto& s) { return s && s->disconnected && !s->disconnecting; }) ||
-        (powerPageOpened_ && !powerPane_.HasConnection());
-    EnableWindow(reconnectAllButton_, !busy && !pendingSession_ && !reconnectAllActive_ && disconnected && !boardSmokeTest_.Running());
-    InvalidateRect(disconnectButton_,nullptr,FALSE); InvalidateRect(reconnectButton_,nullptr,FALSE);
-    InvalidateRect(disconnectAllButton_,nullptr,FALSE);
-    InvalidateRect(reconnectAllButton_,nullptr,FALSE);
+    if (!disconnectButton_ || !reconnectButton_) return;
+    const auto card = HeaderCard();
+    const auto action = card ? HeaderDisconnectAction(*card) : CardAction::Disconnect;
+    const bool close = action == CardAction::Close;
+    const auto caption = close ? L"关闭卡片" : L"断开连接";
+    if (ControlText(disconnectButton_) != caption) {
+        SetWindowTextW(disconnectButton_, caption);
+        UiSetButtonGlyph(disconnectButton_, close ? UiGlyph::Close : UiGlyph::Disconnect, caption);
+        InvalidateRect(disconnectButton_, nullptr, FALSE);
+    }
+    EnableWindow(disconnectButton_, card && CanUseCardAction(*card, action));
+    EnableWindow(reconnectButton_, card && CanUseCardAction(*card, CardAction::Reconnect));
 }
 
 void MainWindow::ContinueReconnectAll() {
@@ -6348,7 +6426,7 @@ void MainWindow::FinishPendingConnection() {
         // counter too, so cancel cannot leave the reconnect button disabled.
         SetTimer(window_,SessionCleanupTimerId,40,nullptr);
     }
-    pendingSession_.reset(); pendingReconnectId_=0;
+    pendingSession_.reset(); pendingReconnectId_=0; pendingCardReconnect_=false;
     pendingConnectionData_.clear(); pendingConnectionBytes_=0;
     cancelledConnectionPending_ = false;
     AppendStatus(L"连接已取消。", false);
@@ -6400,6 +6478,7 @@ std::shared_ptr<ai::LocalWorkspaceService> MainWindow::ActiveLocalWorkspace() co
 }
 
 std::wstring MainWindow::AiCardTitle(const AiCardState& card) const {
+    if (const auto alias = ReadCardAlias(AiAliasKey(card)); !alias.empty()) return alias;
     if (!card.customTitle.empty()) return card.customTitle;
     if (card.boardSmoke) return L"板卡测试";
     if (card.pane) {
@@ -6489,7 +6568,6 @@ MainWindow::AiCardState* MainWindow::CreateAiCard() {
 void MainWindow::SelectAiCard(std::uint64_t cardId, bool connectIfDisconnected) {
     auto* card = FindAiCard(cardId);
     if (card && card->boardSmoke) {
-        if (!boardSmokeTest_.Running()) boardSmokeAiId_ = cardId;
         ShowBoardSmokePage(connectIfDisconnected);
         return;
     }
@@ -6628,6 +6706,7 @@ void MainWindow::CloseAiCard(std::uint64_t cardId) {
     }
     auto removed = std::move(*it);
     aiCards_.erase(it);
+    const bool wasBoardVisible = boardSmokeVisible_ && removed->boardSmoke;
     const bool wasActive = (activeAiCardId_ == cardId);
     const bool wasVisible = aiVisible_ && wasActive;
     if (wasActive) activeAiCardId_ = 0;
@@ -6693,6 +6772,11 @@ void MainWindow::CloseAiCard(std::uint64_t cardId) {
         }
         activeAiCardId_ = nextId;
     }
+    if (wasBoardVisible) {
+        LeaveBoardSmokePage();
+        UpdateAiPetActivity();
+        return;
+    }
     RefreshConnectionList();
     RECT r{};
     GetClientRect(window_, &r);
@@ -6701,94 +6785,134 @@ void MainWindow::CloseAiCard(std::uint64_t cardId) {
     RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
 }
 
-void MainWindow::ShowAiCardContextMenu(std::uint64_t cardId, POINT screenPoint) {
-    auto* card = FindAiCard(cardId);
-    if (!card) return;
-    HMENU menu = CreatePopupMenu();
-    const bool connected = card->pane && card->pane->Connected();
-    AppendMenuW(menu, MF_STRING, IdMenuAiNew, L"新建 AI 卡片");
-    AppendMenuW(menu, MF_STRING, IdMenuAiRename, L"重命名卡片…");
-    AppendMenuW(menu, MF_STRING, IdMenuAiToggleConnect, connected ? L"断开连接" : L"重新连接");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, IdMenuAiClose, L"关闭卡片");
-
-    HBRUSH menuBrush = CreateSolidBrush(Colors(darkMode_).panelAlt);
-    MENUINFO info{sizeof(info)};
-    info.fMask = MIM_BACKGROUND;
-    info.hbrBack = menuBrush;
-    SetMenuInfo(menu, &info);
-    const UINT cmd = UiPopupMenu::Track(
-        menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN,
-        screenPoint.x, screenPoint.y, window_, UiFieldStyle{&darkMode_, uiFont_, Ui::Dpi});
-    DestroyMenu(menu);
-    DeleteObject(menuBrush);
-    PostMessageW(window_, WM_NULL, 0, 0);
-
-    card = FindAiCard(cardId);
-    if (!card || !cmd) return;
-    if (cmd == IdMenuAiNew) {
-        OpenNewAiCard();
-    } else if (cmd == IdMenuAiRename) {
-        std::wstring nextTitle = card->customTitle.empty() ? AiCardTitle(*card) : card->customTitle;
-        if (PromptSftpValue(L"重命名 AI 卡片", L"卡片名称（留空恢复默认）", nextTitle,
-                            SftpInputPurpose::CardTitle, nextTitle)) {
-            while (!nextTitle.empty() && iswspace(nextTitle.front())) nextTitle.erase(nextTitle.begin());
-            while (!nextTitle.empty() && iswspace(nextTitle.back())) nextTitle.pop_back();
-            if (auto* target = FindAiCard(cardId)) {
-                target->customTitle = nextTitle;
-                RefreshConnectionList();
-            }
-        }
-    } else if (cmd == IdMenuAiToggleConnect) {
-        if (card->pane) {
-            if (card->pane->Connected()) card->pane->Disconnect();
-            else SelectAiCard(cardId, true);
-        }
-    } else if (cmd == IdMenuAiClose) {
-        if (card->pane && card->pane->TaskRunning() &&
-            MessageBoxW(window_, L"当前 AI 卡片正在执行任务，确定要关闭卡片吗？", L"关闭 AI 卡片",
-                        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
-            return;
-        }
-        CloseAiCard(cardId);
-    }
-}
-
-void MainWindow::ShowSessionCardContextMenu(std::uint64_t sessionId, POINT screenPoint) {
-    auto* session = FindSession(sessionId);
-    if (!session) return;
+void MainWindow::ShowCardContextMenu(NavItem item, POINT screenPoint) {
+    const auto powerTarget = item.kind == NavItemKind::Power ? powerPane_.CardConnectionIdentity() : std::string{};
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
-    constexpr UINT rename = 1, disconnect = 2, reconnect = 3;
-    AppendMenuW(menu, MF_STRING, rename, L"重命名卡片…");
-    AppendMenuW(menu, MF_STRING | (!session->disconnected && !session->disconnecting ? 0 : MF_GRAYED),
-                disconnect, L"断开连接");
-    AppendMenuW(menu, MF_STRING | (session->disconnected && !session->disconnecting && !pendingSession_ &&
-                !pendingReconnectId_ && !connectionCleanup_.Busy() ? 0 : MF_GRAYED), reconnect, L"重新连接");
+    const std::pair<CardAction, const wchar_t*> entries[] = {
+        {CardAction::Close, L"关闭"}, {CardAction::Reconnect, L"重连"},
+        {CardAction::Disconnect, L"断开"}, {CardAction::Rename, L"重命名"}};
+    for (const auto& [action, label] : entries)
+        AppendMenuW(menu, MF_STRING | (CanUseCardAction(item, action) ? 0 : MF_GRAYED),
+                    static_cast<UINT>(action), label);
     const UINT command = UiPopupMenu::Track(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screenPoint.x, screenPoint.y,
         window_, UiFieldStyle{&darkMode_, uiFont_, Ui::Dpi});
     DestroyMenu(menu);
-    session = FindSession(sessionId);
-    if (!session || !command) return;
-    if (command == rename) {
-        std::wstring name;
-        if (PromptSftpValue(L"重命名连接卡片", L"卡片名称", session->name, SftpInputPurpose::CardTitle, name)) {
-            name = Trim(std::move(name));
-            if (auto* target = FindSession(sessionId); target && !name.empty()) {
-                target->name = std::move(name);
-                if (activeSession_ == target) activeConnectionName_ = target->name;
-                RefreshConnectionList();
-            }
+    if (command && (item.kind != NavItemKind::Power || powerTarget == powerPane_.CardConnectionIdentity()))
+        RunCardAction(item, static_cast<CardAction>(command));
+}
+
+bool MainWindow::CanUseCardAction(NavItem item, CardAction action) {
+    if (closing_ || disconnectAllPending_) return false;
+    const bool running = boardSmokeTest_.Running();
+    switch (item.kind) {
+    case NavItemKind::Session: {
+        const auto* session = FindSession(item.id);
+        if (!session || session->disconnecting || pendingReconnectId_ == item.id ||
+            (running && boardSmokeTest_.UsesSerial(item.id))) return false;
+        const bool live = !session->disconnected && session->connection && session->connection->IsConnected();
+        switch (action) {
+        case CardAction::Close: return session->disconnected || live;
+        case CardAction::Reconnect:
+            return session->disconnected && !session->udpRaw && !pendingSession_ && !pendingReconnectId_ &&
+                !cancelledConnectionPending_ && !reconnectAllActive_ && !connectionCleanup_.Busy() &&
+                (session->mode == 3 ? !session->remoteCom.empty() && !session->remoteInstance.empty()
+                                    : session->mode >= 0 && session->mode <= 4);
+        case CardAction::Disconnect: return live;
+        case CardAction::Rename: return !CardAliasKey(item).empty();
+        }
+        return false;
+    }
+    case NavItemKind::AiCard:
+    case NavItemKind::Board: {
+        const auto* card = FindAiCard(item.id);
+        if (!card || card->boardSmoke != (item.kind == NavItemKind::Board) ||
+            (running && (card->boardSmoke || item.id == boardSmokeAiId_)) ||
+            (aiRemoteConnect_ && aiRemoteConnectCardId_ == item.id)) return false;
+        const auto* pane = card->pane.get();
+        const bool connected = pane && pane->Connected();
+        if (pane && (pane->TaskRunning() || pane->VoiceBusy() || (!connected && pane->Busy()))) return false;
+        if (action == CardAction::Rename) return !CardAliasKey(item).empty();
+        if (card->boardSmoke) return action == (connected ? CardAction::Disconnect : CardAction::Close);
+        return action == CardAction::Close || (action == CardAction::Disconnect && connected);
+    }
+    case NavItemKind::Power: {
+        if (!powerPageOpened_ || !powerDisconnectActionId_.empty() || powerPane_.CardConnectionBusy() ||
+            (running && boardSmokeTest_.UsesBoardHardware() && !boardSmokePowerId_.empty() &&
+             powerService_.State().value("connectionId", std::string{}) == boardSmokePowerId_)) return false;
+        return action == CardAction::Close || action == CardAction::Rename ||
+               (action == CardAction::Disconnect && powerPane_.HasConnection());
+    }
+    }
+    return false;
+}
+
+void MainWindow::RunCardAction(NavItem item, CardAction action) {
+    if (!CanUseCardAction(item, action)) return;
+    if (action == CardAction::Rename) {
+        const auto key = CardAliasKey(item);
+        std::wstring alias;
+        if (!PromptSftpValue(L"重命名连接卡片", L"卡片名称（留空恢复默认）", ReadCardAlias(key),
+                             SftpInputPurpose::CardTitle, alias) ||
+            !CanUseCardAction(item, action) || CardAliasKey(item) != key) return;
+        alias = Trim(std::move(alias));
+        if (alias.empty()) cardAliases_.erase(key);
+        else cardAliases_[key] = alias;
+        if (item.kind == NavItemKind::Session) FindSession(item.id)->cardAlias = std::move(alias);
+        SaveUiState();
+        RefreshConnectionList();
+        return;
+    }
+    if (item.kind == NavItemKind::Session) {
+        if (action == CardAction::Reconnect) { ReconnectSession(item.id, true); return; }
+        // Re-evaluate the exact target and its transfer after the confirmation's modal pump.
+        const auto xfer = xfer_.State();
+        const auto sftp = sftp_.OperationSession() == item.id ? sftp_.ActiveTransfer() : 0;
+        if (!ConfirmActiveTransfers(action == CardAction::Close ? L"关闭该卡片" : L"断开该连接", true, item.id) ||
+            !CanUseCardAction(item, action)) return;
+        const auto current = xfer_.State();
+        if ((current.busy && current.session == item.id && (!xfer.busy || xfer.session != item.id ||
+            current.path != xfer.path || current.direction != xfer.direction || current.protocol != xfer.protocol)) ||
+            (sftp_.OperationSession() == item.id && sftp_.ActiveTransfer() != sftp)) return;
+        auto* session = FindSession(item.id);
+        if (action == CardAction::Close) CloseSession(item.id, true);
+        else {
+            BeginDisconnect(*session);
+            OperationAuditLogger::Instance().Record("MANUAL", "session.disconnect",
+                "session-" + std::to_string(item.id), WideToMultiByte(session->name, CP_UTF8));
         }
         return;
     }
-    if (session->disconnecting || (command == disconnect && session->disconnected) ||
-        (command == reconnect && !session->disconnected)) return;
-    const auto target = std::find_if(sessions_.begin(), sessions_.end(),
-        [sessionId](const auto& entry) { return entry->id == sessionId; });
-    if (target == sessions_.end()) return;
-    SwitchSession(static_cast<size_t>(target - sessions_.begin()));
-    SendMessageW(window_, WM_COMMAND, MAKEWPARAM(command == disconnect ? IdDisconnect : IdReconnect, BN_CLICKED), 0);
+    if (item.kind == NavItemKind::Power) {
+        if (!powerPane_.HasConnection()) { ClosePowerCard(); return; }
+        const auto result = powerPane_.DisconnectConnection(true);
+        powerDisconnectActionId_ = result.value("id", std::string{});
+        if (action == CardAction::Close) {
+            closePowerCardAfterDisconnect_ = !powerDisconnectActionId_.empty();
+            if (!closePowerCardAfterDisconnect_ && result.value("state", std::string{}) == "completed" &&
+                !powerPane_.HasConnection()) ClosePowerCard();
+        }
+        RefreshConnectionList();
+        return;
+    }
+    if (action == CardAction::Close) CloseAiCard(item.id);
+    else if (auto* card = FindAiCard(item.id); card && card->pane) {
+        card->pane->Disconnect();
+        if (item.kind == NavItemKind::Board) LeaveBoardSmokePage();
+    }
+}
+
+void MainWindow::ClosePowerCard() {
+    powerPageOpened_ = false;
+    if (powerVisible_) {
+        powerVisible_ = false;
+        ShowWindow(powerPane_.Handle(), SW_HIDE);
+        SyncTerminalVisibility();
+        RECT bounds{};
+        GetClientRect(window_, &bounds);
+        LayoutControls(bounds.right, bounds.bottom);
+    }
+    RefreshConnectionList();
 }
 
 void MainWindow::ShutdownAllAiCards() {
@@ -7358,7 +7482,8 @@ void MainWindow::SwitchSession(size_t index, SessionFocus focus) {
         FinishSftpPathEdit(false);
         terminalViewport_.InvalidateRenderFrames();
     }
-    const bool sameVisibleSession = activeSession_ == sessions_[index].get() && !aiVisible_ && !powerVisible_;
+    const bool sameVisibleSession = activeSession_ == sessions_[index].get() &&
+        !boardSmokeVisible_ && !aiVisible_ && !powerVisible_;
     if (focus != SessionFocus::AiPreview && focus != SessionFocus::PowerPreview) {
         boardSmokeVisible_ = false;
         KillTimer(window_, SideAnimationTimerId);
@@ -7370,7 +7495,6 @@ void MainWindow::SwitchSession(size_t index, SessionFocus focus) {
         }
     }
     if (focus != SessionFocus::PowerPreview) { powerVisible_ = false; ShowWindow(powerPane_.Handle(), SW_HIDE); }
-    if (!aiVisible_) ShowWindow(terminal_, SW_SHOW);
     const bool interruptedMacro = macro_.RunningIndex() >= 0 &&
         activeSession_ && activeSession_ != sessions_[index].get();
     if (interruptedMacro)
@@ -7806,9 +7930,29 @@ void MainWindow::QueueReceived(ReceivedItem item) {
     if (closing_)
         return;
     bool needsPost = false;
-    receiveDispatcher_.Enqueue(std::move(item), needsPost);
+    const auto id = item.sessionId;
+    const bool localEcho = item.localEcho;
+    if (!receiveDispatcher_.Enqueue(std::move(item), needsPost) && localEcho)
+        PostStatus(id, L"接收队列已满，板卡本地回显未显示。", true);
     if (needsPost)
         PostReceiveNotification();
+}
+
+void MainWindow::PostBoardSerialEcho(std::uint64_t sessionId, const Bytes& utf8) {
+    if (!utf8.empty())
+        QueueReceived({sessionId, utf8, 0, {}, 0, false, true});
+}
+
+void MainWindow::AppendLocalEcho(const ReceivedItem& item) {
+    auto* session = FindSession(item.sessionId);
+    if (!session || session->disconnecting || session->disconnected) return;
+    if (!session->terminalParser)
+        session->terminalParser = CreateTerminalParser(*session);
+    if (!terminalParser_.EnqueueText(session->terminalParser,
+            MultiByteToWide(item.data.data(), item.data.size(), CP_UTF8),
+            timestampEnabled_ ? CurrentTerminalTimestamp() : L"", false, {},
+            TerminalParseScheduler::TextRole::LocalEcho))
+        PostStatus(item.sessionId, L"解析队列已满，板卡本地回显未显示。", true);
 }
 
 bool MainWindow::PostReceiveNotification() {
@@ -9609,20 +9753,70 @@ void MainWindow::SetConnectedUi(bool connected) {
 }
 
 std::wstring MainWindow::ConnectionCardTitle(const SessionState& session) {
+    if (!session.cardAlias.empty()) return session.cardAlias;
     const auto& port = session.serialSettings.portName;
     if (session.mode != 1 || port.empty()) return session.name;
-    auto description = session.serialSettings.friendlyName;
-    if (_wcsicmp(description.c_str(), port.c_str()) == 0) return port;
-    const auto suffix = L" (" + port + L")";
-    if (description.size() >= suffix.size()) {
-        const auto start = description.size() - suffix.size();
-        if (_wcsicmp(description.c_str() + start, suffix.c_str()) == 0) description.resize(start);
+    return SerialPortIdentityFirst(port, session.serialSettings.friendlyName);
+}
+
+std::wstring MainWindow::SessionAliasKey(const SessionState& session) {
+    Json key = Json::array({"session", session.mode});
+    auto append = [&](const std::wstring& value) { key.push_back(WideToMultiByte(value, CP_UTF8)); };
+    switch (session.mode) {
+    case 1:
+        if (session.serialSettings.portName.empty()) return {};
+        append(session.serialSettings.portName); // Local listener port is ephemeral, not the COM identity.
+        break;
+    case 0:
+    case 2:
+    case 3:
+        if (session.host.empty() || !session.port || session.udpRaw) return {};
+        append(session.host);
+        key.push_back(session.port);
+        if (session.mode == 0) append(session.username);
+        if (session.mode == 3) {
+            if (session.remoteInstance.empty() || session.remoteCom.empty()) return {};
+            append(session.remoteCom);
+            key.push_back(session.remoteInstance);
+        }
+        break;
+    default: return {}; // A new CMD process has no saved identity.
     }
-    return description.empty() ? port : port + L" · " + description;
+    const auto utf8 = key.dump();
+    return MultiByteToWide(reinterpret_cast<const std::uint8_t*>(utf8.data()), utf8.size(), CP_UTF8);
+}
+
+std::wstring MainWindow::AiAliasKey(const AiCardState& card) const {
+    if (card.boardSmoke) return L"board";
+    const auto key = card.pane ? card.pane->CardAliasIdentity() : std::wstring{};
+    if (key.empty()) return {};
+    for (const auto& other : aiCards_)
+        if (other.get() != &card && !other->boardSmoke && other->pane && other->pane->CardAliasIdentity() == key)
+            return {};
+    return key;
+}
+
+std::wstring MainWindow::CardAliasKey(NavItem item) {
+    if (item.kind == NavItemKind::Power) return L"power"; // The single power page, not its current instrument.
+    if (item.kind != NavItemKind::Session) {
+        const auto* card = FindAiCard(item.id);
+        return card ? AiAliasKey(*card) : std::wstring{};
+    }
+    const auto* session = FindSession(item.id);
+    if (!session) return {};
+    const auto key = SessionAliasKey(*session);
+    if (key.empty()) return {};
+    for (const auto& other : sessions_)
+        if (other.get() != session && SessionAliasKey(*other) == key) return {};
+    return key;
+}
+
+std::wstring MainWindow::ReadCardAlias(const std::wstring& key) const {
+    const auto it = cardAliases_.find(key);
+    return it == cardAliases_.end() ? std::wstring{} : it->second;
 }
 
 void MainWindow::RefreshConnectionList() {
-    RefreshConnectionActions();
     const LRESULT top = SendMessageW(connectionList_, LB_GETTOPINDEX, 0, 0);
     const NavItem topNav = (top >= 0 && static_cast<size_t>(top) < connectionListItems_.size())
                                ? connectionListItems_[static_cast<size_t>(top)]
@@ -9637,11 +9831,12 @@ void MainWindow::RefreshConnectionList() {
     }
     if (powerPageOpened_) {
         items.push_back({NavItemKind::Power, 0});
-        titles.push_back(L"IT6332A");
+        auto alias = ReadCardAlias(L"power");
+        titles.push_back(alias.empty() ? L"IT6332A" : std::move(alias));
     }
     for (const auto& card : aiCards_) {
         if (!card) continue;
-        items.push_back({NavItemKind::AiCard, card->id});
+        items.push_back({card->boardSmoke ? NavItemKind::Board : NavItemKind::AiCard, card->id});
         titles.push_back(AiCardTitle(*card));
     }
     bool same = items.size() == connectionListItems_.size() &&
@@ -9683,13 +9878,19 @@ void MainWindow::RefreshConnectionList() {
     }
     if (boardSmokeVisible_) {
         RefreshBoardSmokeTargets();
-        InvalidateRect(connectionList_, nullptr, TRUE);
-        return;
+        SyncTerminalVisibility();
     }
     size_t selectedIndex = 0;
     bool hasSelection = false;
     for (size_t i = 0; i < connectionListItems_.size(); ++i) {
         const auto& nav = connectionListItems_[i];
+        if (boardSmokeVisible_) {
+            const auto* card = nav.kind == NavItemKind::Board ? FindAiCard(nav.id) : nullptr;
+            if (!card || !card->boardSmoke) continue;
+            selectedIndex = i;
+            hasSelection = true;
+            break;
+        }
         if (aiVisible_ && nav.kind == NavItemKind::AiCard && nav.id == activeAiCardId_) {
             selectedIndex = i;
             hasSelection = true;
@@ -9706,14 +9907,15 @@ void MainWindow::RefreshConnectionList() {
             break;
         }
     }
-    (void)hasSelection;
     if (!connectionListItems_.empty()) {
         auto keepTop = SendMessageW(connectionList_, LB_GETTOPINDEX, 0, 0);
-        SendMessageW(connectionList_, LB_SETCURSEL, selectedIndex, 0);
+        SendMessageW(connectionList_, LB_SETCURSEL,
+                     boardSmokeVisible_ && !hasSelection ? static_cast<WPARAM>(-1) : selectedIndex, 0);
         SendMessageW(connectionList_, LB_SETTOPINDEX, keepTop, 0);
     }
     InvalidateRect(connectionList_, nullptr, TRUE);
     RefreshPowerTargets();
+    RefreshConnectionActions();
 }
 
 void MainWindow::RefreshPowerTargets() {
@@ -9840,6 +10042,7 @@ void MainWindow::SyncPowerTerminal() {
     for (size_t i = 0; i < sessions_.size(); ++i)
         if (powerMonitorSession_ == "session-" + std::to_string(sessions_[i]->id)) {
             if (activeSession_ != sessions_[i].get()) SwitchSession(i, SessionFocus::PowerPreview);
+            else SyncTerminalVisibility();
             RECT r{}; GetClientRect(window_, &r); LayoutControls(r.right, r.bottom);
             return;
         }
@@ -9858,6 +10061,11 @@ void MainWindow::SyncTerminalVisibility() {
         ++boardTerminalGeneration_;
         pendingHighSurrogate_ = 0;
         terminalViewport_.ClearSelection();
+        if (boardSmokeVisible_) {
+            terminalViewport_.InvalidateRenderFrames();
+            if (terminalSearchBar_.Visible()) CloseTerminalSearch(false);
+            InvalidateRect(terminal_, nullptr, FALSE);
+        }
     }
     const bool collapsedMonitor = LiveMonitorPage() && SidebarCollapsed();
     const bool aiExecVis = aiVisible_ && !collapsedMonitor && ShowingAiExecTerminal();
@@ -9875,8 +10083,8 @@ void MainWindow::SyncTerminalVisibility() {
             }
         }
     }
-    SessionState* visibleSession = boardSmokeVisible_
-        ? (boardSmokePane_.TerminalSelected() ? FindSession(boardSmokeSerialId_) : nullptr)
+    const SessionState* visibleSession = boardSmokeVisible_
+        ? boardInput
         : (!aiExecVis && !collapsedMonitor ? activeSession_ : nullptr);
     for (const auto& s : sessions_) {
         if (!s || !s->terminalParser) continue;
@@ -9983,14 +10191,32 @@ std::wstring MainWindow::ReadManualLogPath(const std::wstring& settings) {
 }
 
 void MainWindow::LoadUiState() {
-    std::wstring directory = DirectoryOf(DefaultCommandsPath());
-    if (directory.empty()) {
-        wchar_t modulePath[MAX_PATH]{};
-        GetModuleFileNameW(nullptr, modulePath, static_cast<DWORD>(std::size(modulePath)));
-        directory = DirectoryOf(modulePath);
+    if (uiSettingsPath_.empty()) {
+        std::wstring directory = DirectoryOf(DefaultCommandsPath());
+        if (directory.empty()) {
+            wchar_t modulePath[MAX_PATH]{};
+            GetModuleFileNameW(nullptr, modulePath, static_cast<DWORD>(std::size(modulePath)));
+            directory = DirectoryOf(modulePath);
+        }
+        uiSettingsPath_ = JoinLocalPath(directory, L"settings.ini");
     }
-    uiSettingsPath_ = JoinLocalPath(directory, L"settings.ini");
     const std::wstring &path = uiSettingsPath_;
+    wchar_t aliases[32768]{};
+    const auto aliasLength = GetPrivateProfileStringW(L"ConnectionCards", L"Aliases", L"{}", aliases,
+        static_cast<DWORD>(std::size(aliases)), path.c_str());
+    cardAliases_.clear();
+    if (aliasLength < std::size(aliases) - 1) {
+        const auto entries = Json::parse(WideToMultiByte(aliases, CP_UTF8), nullptr, false);
+        const auto wide = [](const std::string& s) {
+            return MultiByteToWide(reinterpret_cast<const std::uint8_t*>(s.data()), s.size(), CP_UTF8);
+        };
+        if (entries.is_object()) for (auto it = entries.begin(); it != entries.end(); ++it) {
+            if (!it.value().is_string()) continue;
+            const auto value = wide(it.value().get_ref<const std::string&>());
+            if (!value.empty() && value.size() <= 64 && value.find_first_of(L"\r\n\x001a") == std::wstring::npos)
+                cardAliases_.emplace(wide(it.key()), value);
+        }
+    }
     lastManualLogPath_ = ReadManualLogPath(path);
     serialF2CustomEnabled_ = GetPrivateProfileIntW(L"Shortcuts", L"SerialF2Custom", 1, path.c_str()) != 0;
     shortcutBindings_ = shortcuts::Read(path.c_str());
@@ -10084,6 +10310,12 @@ void MainWindow::SaveUiState() {
     }
     UiSettingsWriter::Snapshot snapshot;
     snapshot.path = uiSettingsPath_;
+    Json aliases = Json::object();
+    for (const auto& [key, alias] : cardAliases_)
+        aliases[WideToMultiByte(key, CP_UTF8)] = WideToMultiByte(alias, CP_UTF8);
+    const auto aliasJson = aliases.dump(-1, ' ', true, Json::error_handler_t::replace);
+    snapshot.entries.push_back({L"ConnectionCards", L"Aliases",
+        MultiByteToWide(reinterpret_cast<const std::uint8_t*>(aliasJson.data()), aliasJson.size(), CP_UTF8)});
     if (!lastManualLogPath_.empty()) snapshot.entries.push_back(ManualLogPathEntry(lastManualLogPath_));
     auto add = [&](const wchar_t *section, const wchar_t *key, int value) {
         snapshot.entries.push_back({section, key, std::to_wstring(value)});
@@ -11387,6 +11619,9 @@ INT_PTR CALLBACK MainWindow::SftpInputDialogProc(
 }
 
 std::wstring MainWindow::DefaultCommandsPath() const {
+#ifdef SERIALCTL_AI_TESTING
+    if (!fixtureConfigDirectory_.empty()) return JoinLocalPath(fixtureConfigDirectory_, L"commands.txt");
+#endif
     wchar_t appData[MAX_PATH]{};
     if (FAILED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, appData))) return L"commands.txt";
     std::wstring directory = std::wstring(appData) + L"\\SerialCtl";
@@ -12348,16 +12583,17 @@ bool CaptureRemoteSshCommand(SshRemoteSnapshotConfig config, const std::wstring&
 
 void MainWindow::ShowBoardSmokePage(bool connect) {
     if (!boardSmokePane_.Handle()) return;
-    auto* card = FindAiCard(boardSmokeAiId_);
+    // The sidebar entry identifies the page, not the selected build server.
+    const auto entry = std::find_if(aiCards_.begin(), aiCards_.end(),
+        [](const auto& candidate) { return candidate && candidate->boardSmoke; });
+    auto* card = entry == aiCards_.end() ? nullptr : entry->get();
     if (!card && aiCards_.size() < 12) {
         card = CreateAiCard();
-        if (card) {
-            card->boardSmoke = true;
-            boardSmokeAiId_ = card->id;
-        }
+        if (card) card->boardSmoke = true;
     }
     if (macro_.Running()) StopCommandSequence(CommandSequenceEnd::Interrupted, L"切换到测试工作栏");
     if (leftPanelCollapsed_) SetLeftPanelCollapsed(false);
+    if (!boardSmokeVisible_) UiResetActionCooldown(disconnectButton_, IdDisconnect);
     boardSmokeVisible_ = true;
     aiVisible_ = powerVisible_ = false;
     KillTimer(window_, SideAnimationTimerId);
@@ -12371,54 +12607,46 @@ void MainWindow::ShowBoardSmokePage(bool connect) {
         if (std::find(boardSmokeAddresses_.begin(), boardSmokeAddresses_.end(), boardSmokeAddress_) == boardSmokeAddresses_.end())
             boardSmokeAddress_ = boardSmokeAddresses_.empty() ? std::string{} : boardSmokeAddresses_.front();
     }
-    SendMessageW(connectionList_, LB_SETCURSEL, static_cast<WPARAM>(-1), 0);
     RefreshConnectionList();
     RECT bounds{};
     GetClientRect(window_, &bounds);
     LayoutControls(bounds.right, bounds.bottom);
     SyncTerminalVisibility();
     InvalidateRect(window_, nullptr, FALSE);
-    if (connect && card && card->pane && !card->pane->Connected() && !boardSmokeTest_.Running()) {
+    if (connect && card && (!boardSmokeAiId_ || card->id == boardSmokeAiId_) && card->pane &&
+        !card->pane->Connected() && !boardSmokeTest_.Running()) {
         card->pane->ShowConnection();
         RefreshConnectionList();
     }
 }
 
-void MainWindow::SelectBoardSmokeTarget(const NavItem& item) {
-    if (boardSmokeTest_.Running()) return;
-    if (item.kind == NavItemKind::AiCard) {
-        auto* card = FindAiCard(item.id);
-        if (card && card->pane) {
-            boardSmokeAiId_ = card->id;
-            if (!card->pane->Connected() && !card->pane->Busy()) card->pane->ShowConnection();
+void MainWindow::LeaveBoardSmokePage() {
+    if (!boardSmokeVisible_) return;
+    const HWND focused = GetFocus();
+    const bool restoreFocus = !focused || focused == terminal_ || focused == boardSmokePane_.Handle() ||
+        IsChild(boardSmokePane_.Handle(), focused);
+    {
+        UiRedrawScope redraw(window_);
+        boardSmokeVisible_ = false;
+        terminalViewport_.InvalidateRenderFrames();
+        ClearTerminalSelection();
+        CloseTerminalSearch(false);
+        const auto session = std::find_if(sessions_.begin(), sessions_.end(),
+            [this](const auto& row) { return row.get() == activeSession_; });
+        if (session != sessions_.end()) {
+            SwitchSession(static_cast<size_t>(session - sessions_.begin()), SessionFocus::Preserve);
+        } else {
+            terminalViewport_.Clear();
+            ShowSftpPanel(false);
+            SetConnectedUi(false);
+            RefreshConnectionList();
+            SyncTerminalVisibility();
+            RECT bounds{};
+            GetClientRect(window_, &bounds);
+            LayoutControls(bounds.right, bounds.bottom);
         }
-    } else if (item.kind == NavItemKind::Power) {
-        const auto power = powerService_.State();
-        const auto channels = powerPane_.SelectedChannels();
-        if (!PowerService::ConnectionAvailable() || !power.value("connected", false) ||
-            power.value("mode", std::string()) != "independent" || channels.size() != 1 ||
-            powerPane_.ViewState().value("connectionId", std::string()) != power.value("connectionId", std::string())) {
-            boardSmokePane_.Notice(L"在电源页连接本机电源，并在独立模式下选择一个输出通道。");
-            return;
-        }
-        boardSmokePowerId_ = power.at("connectionId").get<std::string>();
-        boardSmokeChannel_ = channels.at(0).get<int>();
-    } else {
-        auto* session = FindSession(item.id);
-        if (!session || (session->mode != 1 && session->mode != 3) || session->disconnecting ||
-            !session->connection || !session->connection->IsConnected()) {
-            boardSmokePane_.Notice(L"请选择已连接的串口或远程串口卡片。");
-            return;
-        }
-        boardSmokeSerialId_ = item.id;
-        const auto selected = std::find_if(sessions_.begin(), sessions_.end(), [session](const auto& candidate) {
-            return candidate.get() == session;
-        });
-        SwitchSession(static_cast<size_t>(std::distance(sessions_.begin(), selected)), SessionFocus::AiPreview);
     }
-    boardSmokePane_.Notice(L"");
-    RefreshBoardSmokeTargets();
-    InvalidateRect(connectionList_, nullptr, TRUE);
+    if (restoreFocus && IsWindowVisible(terminal_)) SetFocus(terminal_);
 }
 
 void MainWindow::RefreshBoardSmokeTargets() {
@@ -12441,7 +12669,8 @@ void MainWindow::RefreshBoardSmokeTargets() {
     const bool aiConnected = card && card->pane && card->pane->Connected();
     const bool remote = aiConnected && card->pane->RemoteAiSshEndpoint(host, port, username, password);
     auto* serial = FindSession(boardSmokeSerialId_);
-    const bool serialReady = serial && !serial->disconnecting && serial->connection && serial->connection->IsConnected();
+    const bool serialReady = serial && (serial->mode == 1 || serial->mode == 3) &&
+        !serial->disconnecting && !serial->disconnected && serial->connection && serial->connection->IsConnected();
     const auto power = powerService_.State();
     const bool powerAvailable = PowerService::ConnectionAvailable() && power.value("connected", false) &&
                                 power.value("mode", std::string()) == "independent";
@@ -12469,7 +12698,7 @@ void MainWindow::RefreshBoardSmokeTargets() {
     boardSmokePane_.Choices(2, powers, powerReady ? boardSmokeChannel_ : 0);
     boardSmokePane_.Choices(3, interfaces, selectedInterface);
     std::wstring blocker;
-    if (!remote) blocker = L"通过测试卡片连接远端 SSH AI";
+    if (!remote) blocker = L"请选择已连接的远端 SSH AI 构建服务器";
     else if (!serialReady) blocker = L"选择已连接的串口";
     else if (!powerReady) blocker = L"选择本机电源的独立通道";
     else if (!parametersReady) blocker = L"请先在电源页设置并保存所选通道的电压和限流";
@@ -12507,6 +12736,7 @@ void MainWindow::StartBoardSmokeTest(const std::wstring& repo, const std::wstrin
         boardSmokePane_.Notice(L"");
         if (!boardSmokeTest_.Start(std::move(input), powerService_))
             boardSmokePane_.Notice(L"无法启动源码工序");
+        else SetTimer(window_, BoardCardActionsTimerId, 180, nullptr);
         return;
     }
     auto* serial = FindSession(boardSmokeSerialId_);
@@ -12516,7 +12746,7 @@ void MainWindow::StartBoardSmokeTest(const std::wstring& repo, const std::wstrin
         return;
     }
     if (!PowerService::ConnectionAvailable() || boardSmokePowerId_.empty()) {
-        boardSmokePane_.Notice(L"请确认本机电源 Test 已解锁，并重新选择电源卡片。");
+        boardSmokePane_.Notice(L"请确认本机电源 Test 已解锁，并在测试页选择电源通道。");
         return;
     }
     const auto power = powerService_.State();
@@ -12543,13 +12773,14 @@ void MainWindow::StartBoardSmokeTest(const std::wstring& repo, const std::wstrin
         PostData(id, bytes, page);
     };
     input.showSerialCommand = [this, id = serial->id](const Bytes& bytes) {
-        QueueReceived({id, bytes, CP_UTF8, {}, 0});
+        PostBoardSerialEcho(id, bytes);
     };
     input.powerId = boardSmokePowerId_;
     input.channel = boardSmokeChannel_;
     TouchPowerTestActivity();
     if (!boardSmokeTest_.Start(std::move(input), powerService_))
         boardSmokePane_.Notice(L"无法启动测试，请检查当前连接。");
+    else SetTimer(window_, BoardCardActionsTimerId, 180, nullptr);
 }
 
 void MainWindow::RunAiRemoteFsForCard(std::uint64_t cardId, const std::string& op, const Json& params,
@@ -13823,7 +14054,7 @@ bool MainWindow::ShowingAiExecTerminal() const {
 }
 
 TerminalViewport::State* MainWindow::ActiveTerminalViewState() {
-    if (boardSmokeVisible_) return boardSmokePane_.TerminalSelected() ? FindSession(boardSmokeSerialId_) : nullptr;
+    if (boardSmokeVisible_) return TerminalInputSession();
     if (ShowingAiExecTerminal()) {
         const auto* card = ActiveAiCard();
         return (!card || card->execHistory.empty()) ? nullptr : &aiExecTerminalState_;
@@ -14063,23 +14294,13 @@ void MainWindow::HandleAiExecEvent(std::uint64_t cardId, const ai::ExecProgressE
         entry->exitCode = 0;
         entry->durationMs = 0;
 
-        card->execSelectedId = ev.execId;
-        if (!card->userOverrodeRightViewInTurn) {
-            card->sidebarTab = AiSidebarTab::Compile;
-        }
+        if (card->execSelectedId.empty() || !findEntry(card->execSelectedId))
+            card->execSelectedId = ev.execId;
         if (!isActive) return;
 
         RefreshAiExecCombo();
-        ResetAiExecTerminalToEntry(*entry);
-
-        if (aiVisible_ && !card->userOverrodeRightViewInTurn) {
-            aiSidebarTab_ = AiSidebarTab::Compile;
-            if (aiMonitorCollapsed_) SetRightPanelCollapsed(false);
-            RECT r{}; GetClientRect(window_, &r); LayoutControls(r.right, r.bottom);
-            for (HWND btn : {aiCompileTabButton_, aiTerminalTabButton_, aiChangesTabButton_}) {
-                if (btn) InvalidateRect(btn, nullptr, FALSE);
-            }
-        }
+        if (card->execSelectedId == ev.execId)
+            ResetAiExecTerminalToEntry(*entry);
         return;
     }
 
