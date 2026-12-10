@@ -123,7 +123,9 @@ private:
     };
 
     using ReceivedItem = serialctl::ReceivedItem;
+    enum class SessionSidebarTab { Default, Commands, Sftp, Xfer };
     struct SessionState : AiDeviceBridge::State, TerminalViewport::State, SftpController::Session {
+        SessionSidebarTab sidebarTab = SessionSidebarTab::Default;
         bool disconnected = false, disconnecting = false, closeAfterStop = false;
         std::shared_ptr<std::atomic_bool> cleanupDone;
         std::unique_ptr<BackgroundCleanup> serialCleanup;
@@ -710,6 +712,7 @@ private:
     XferPane xferPane_;
     bool xferPanelVisible_ = false;
     bool sftpPanelVisible_ = false;
+    bool restoringSidebarTab_ = false;
     std::shared_ptr<TftpServer> tftpServer_;
     TftpPane tftpPane_;
     bool tftpPanelVisible_ = false;

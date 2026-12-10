@@ -23,6 +23,19 @@ PlinkConnection::PlinkConnection(
       password_(std::move(password)),
       confirmHostKey_(std::move(confirm)),
       reverifyHostKey_(reverifyHostKey),
+      protocol_(Protocol::Ssh),
+      terminalColumns_(std::max(20, terminalColumns)),
+      terminalRows_(std::max(4, terminalRows)) {}
+
+PlinkConnection::PlinkConnection(
+    std::wstring host,
+    std::uint16_t port,
+    int terminalColumns,
+    int terminalRows,
+    Protocol protocol)
+    : host_(std::move(host)),
+      port_(port),
+      protocol_(protocol),
       terminalColumns_(std::max(20, terminalColumns)),
       terminalRows_(std::max(4, terminalRows)) {}
 
@@ -32,11 +45,12 @@ PlinkConnection::~PlinkConnection() {
 }
 
 bool PlinkConnection::Start(DataCallback onData, StatusCallback onStatus, std::wstring& error) {
+    const bool isTelnet = protocol_ == Protocol::Telnet;
     stopping_ = false;
     authenticated_ = false;
-    usernamePrompt_ = username_.empty();
-    const bool interactive = username_.empty() || password_.empty();
-    if (!stopEvent_) { error = L"创建 SSH 取消事件失败"; return false; }
+    usernamePrompt_ = !isTelnet && username_.empty();
+    const bool interactive = !isTelnet && (username_.empty() || password_.empty());
+    if (!stopEvent_) { error = isTelnet ? L"创建 Telnet 取消事件失败" : L"创建 SSH 取消事件失败"; return false; }
     ResetEvent(stopEvent_);
     const std::wstring plink = FindPlink();
     if (plink.empty()) {
@@ -44,14 +58,14 @@ bool PlinkConnection::Start(DataCallback onData, StatusCallback onStatus, std::w
         return false;
     }
     bool reverify = reverifyHostKey_;
-    for (int attempt = 0; attempt < 2; ++attempt) {
+    for (int attempt = 0; attempt < (isTelnet ? 1 : 2); ++attempt) {
         hostKey_.clear();
-        if (!ResolvePuttyHostKey(plink, host_, port_, username_, password_,
+        if (!isTelnet && !ResolvePuttyHostKey(plink, host_, port_, username_, password_,
                 hostKey_, error, &cancelStarting_, {}, reverify, 0, interactive)) {
             return false;
         }
         passwordPipe_.Reset();
-        if (!password_.empty() && !passwordPipe_.Open(password_, error)) return false;
+        if (!isTelnet && !password_.empty() && !passwordPipe_.Open(password_, error)) return false;
 
         SECURITY_ATTRIBUTES security{};
         security.nLength = sizeof(security);
@@ -92,18 +106,23 @@ bool PlinkConnection::Start(DataCallback onData, StatusCallback onStatus, std::w
         const bool hasPuttySession = CreatePuttySession();
         std::wstring command = QuoteCommandLineArgument(plink);
         if (hasPuttySession) command += L" -load " + QuoteCommandLineArgument(puttySessionName_);
-        command += (interactive ? L" -legacy-stdio-prompts -v -ssh -t -no-antispoof -no-sanitise-stdout -no-sanitise-stderr -P " :
-                       L" -batch -v -ssh -t -no-antispoof -no-sanitise-stdout -no-sanitise-stderr -P ") +
-            std::to_wstring(port_);
-        if (!username_.empty()) command += L" -l " + QuoteCommandLineArgument(username_);
+        if (isTelnet) {
+            command += L" -v -telnet -no-antispoof -no-sanitise-stdout -no-sanitise-stderr -P " +
+                std::to_wstring(port_);
+        } else {
+            command += (interactive ? L" -legacy-stdio-prompts -v -ssh -t -no-antispoof -no-sanitise-stdout -no-sanitise-stderr -P " :
+                           L" -batch -v -ssh -t -no-antispoof -no-sanitise-stdout -no-sanitise-stderr -P ") +
+                std::to_wstring(port_);
+            if (!username_.empty()) command += L" -l " + QuoteCommandLineArgument(username_);
+        }
         command += L" -serialctl-resize-event " +
             std::to_wstring(reinterpret_cast<UINT_PTR>(resizeEvent_)) +
             L" -serialctl-resize-map " +
             std::to_wstring(reinterpret_cast<UINT_PTR>(resizeMapping_));
-        if (!password_.empty()) {
+        if (!isTelnet && !password_.empty()) {
             command += L" -pwfile " + QuoteCommandLineArgument(passwordPipe_.Name());
         }
-        if (!hostKey_.empty())
+        if (!isTelnet && !hostKey_.empty())
             command += L" -hostkey " + QuoteCommandLineArgument(hostKey_);
         command += L" " + QuoteCommandLineArgument(host_);
         std::vector<wchar_t> commandBuffer(command.begin(), command.end());
@@ -184,19 +203,24 @@ bool PlinkConnection::Start(DataCallback onData, StatusCallback onStatus, std::w
                 }
             };
             drainDiagnostics();
-            shellReady = diagnostics.find("Started a shell/command") != std::string::npos;
+            shellReady = isTelnet
+                ? (diagnostics.find("Connected to ") != std::string::npos)
+                : (diagnostics.find("Started a shell/command") != std::string::npos);
             if (shellReady) break;
             DWORD outputAvailable = 0;
-            if (interactive && PeekNamedPipe(outputRead_, nullptr, 0, nullptr, &outputAvailable, nullptr) && outputAvailable) {
+            if ((interactive || isTelnet) && PeekNamedPipe(outputRead_, nullptr, 0, nullptr, &outputAvailable, nullptr) && outputAvailable) {
+                if (isTelnet) shellReady = true;
                 break;
             }
             const bool exited = WaitForSingleObject(process_, 10) != WAIT_TIMEOUT;
             if (exited) {
                 drainDiagnostics();
-                shellReady = diagnostics.find("Started a shell/command") != std::string::npos;
+                shellReady = isTelnet
+                    ? (diagnostics.find("Connected to ") != std::string::npos)
+                    : (diagnostics.find("Started a shell/command") != std::string::npos);
                 if (shellReady) break;
             }
-            if (diagnostics.size() > 256 * 1024 || passwordPipe_.Failed() || cancelStarting_ ||
+            if (diagnostics.size() > 256 * 1024 || (!isTelnet && passwordPipe_.Failed()) || cancelStarting_ ||
                 GetTickCount64() >= deadline || exited) {
                 const auto fatal = diagnostics.rfind("FATAL ERROR:");
                 const auto detail = fatal == std::string::npos
@@ -204,7 +228,7 @@ bool PlinkConnection::Start(DataCallback onData, StatusCallback onStatus, std::w
                     : diagnostics.substr(fatal);
                 const std::wstring detailWide =
                     MultiByteToWide(reinterpret_cast<const uint8_t*>(detail.data()), detail.size(), CP_UTF8);
-                if (!cancelStarting_ && attempt == 0 && IsPuttyHostKeyFailure(detailWide)) {
+                if (!isTelnet && !cancelStarting_ && attempt == 0 && IsPuttyHostKeyFailure(detailWide)) {
                     Stop();
                     stopping_ = false;
                     ResetEvent(stopEvent_);
@@ -212,13 +236,13 @@ bool PlinkConnection::Start(DataCallback onData, StatusCallback onStatus, std::w
                     hostKeyRetry = true;
                     break;
                 }
-                if (cancelStarting_) error = L"SSH 登录已取消";
-                else if (IsPuttyAuthenticationFailure(detailWide))
+                if (cancelStarting_) error = isTelnet ? L"Telnet 连接已取消" : L"SSH 登录已取消";
+                else if (!isTelnet && IsPuttyAuthenticationFailure(detailWide))
                     error = username_.empty()
                         ? L"SSH 认证失败。服务器可能要求用户名；请填写用户名或检查已配置的认证方式。"
                         : L"SSH 认证失败，请检查用户名、密码或服务器认证方式。";
                 else
-                    error = L"SSH 会话未成功建立：" + detailWide;
+                    error = (isTelnet ? L"Telnet 会话未成功建立：" : L"SSH 会话未成功建立：") + detailWide;
                 Stop();
                 return false;
             }
@@ -231,7 +255,9 @@ bool PlinkConnection::Start(DataCallback onData, StatusCallback onStatus, std::w
     diagnosticThread_ = std::thread(&PlinkConnection::DiagnosticLoop, this);
     readThread_ = std::thread(&PlinkConnection::ReadLoop, this);
     if (onStatus_) {
-        onStatus_((authenticated_ ? L"SSH 已登录：" : L"SSH 登录中：") + host_ + L":" + std::to_wstring(port_), false);
+        onStatus_(isTelnet ? (L"Telnet 已连接：" + host_ + L":" + std::to_wstring(port_))
+                           : ((authenticated_ ? L"SSH 已登录：" : L"SSH 登录中：") + host_ + L":" + std::to_wstring(port_)),
+                  false);
     }
     return true;
 }
@@ -353,7 +379,7 @@ void PlinkConnection::DiagnosticLoop() {
     DWORD read = 0;
     while (!stopping_ && ReadFile(diagnosticRead_, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr) && read) {
         tail.append(bytes.data(), read);
-        if (!authenticated_ && tail.find("Started a shell/command") != std::string::npos) {
+        if (protocol_ == Protocol::Ssh && !authenticated_ && tail.find("Started a shell/command") != std::string::npos) {
             authenticated_ = true;
             if (onStatus_) onStatus_(L"SSH 已登录", false);
         }
@@ -383,7 +409,8 @@ void PlinkConnection::ReadLoop() {
         if (process_) {
             GetExitCodeProcess(process_, &exitCode);
         }
-        onStatus_(L"SSH 进程已结束，退出码 " + std::to_wstring(exitCode), exitCode != 0);
+        onStatus_((protocol_ == Protocol::Telnet ? L"Telnet 进程已结束，退出码 " : L"SSH 进程已结束，退出码 ") +
+                      std::to_wstring(exitCode), exitCode != 0);
     }
 }
 

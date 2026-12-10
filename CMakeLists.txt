@@ -630,11 +630,14 @@ if(BUILD_TESTING)
         tests/integration/TcpConnectionTest.cpp
         src/connections/QueuedConnection.cpp
         src/connections/TcpConnection.cpp
+        src/connections/PlinkConnection.cpp
+        src/connections/PuttyHostKey.cpp
+        src/connections/PasswordPipe.cpp
         src/connections/NetworkConnect.cpp
         src/connections/ChildProcess.cpp
     )
     serialctl_configure_native_target(tcp_connection_test CONSOLE)
-    target_link_libraries(tcp_connection_test PRIVATE ws2_32)
+    target_link_libraries(tcp_connection_test PRIVATE ws2_32 crypt32)
     add_test(NAME tcp_connection COMMAND tcp_connection_test)
 
     add_executable(network_connect_test tests/integration/NetworkConnectTest.cpp

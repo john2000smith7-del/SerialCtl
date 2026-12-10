@@ -37,8 +37,10 @@ class UiDialogViewport {
         UiDrawScrollbarThumb(dc, thumb, dpi_, UiTheme(dark));
     }
     void Scroll(int position) {
+        const int clamped = std::clamp(position, 0, maximum_);
+        if (clamped == offset_) return;
         const HWND window = window_;
-        offset_ = std::clamp(position, 0, maximum_);
+        offset_ = clamped;
         UiRedrawScope redraw(window);
         if (!Attached(window, this)) return;
         RECT client{}; GetClientRect(window, &client);

@@ -13,9 +13,16 @@ namespace serialctl {
 
 class PlinkConnection final : public IConnection {
 public:
+    enum class Protocol {
+        Ssh,
+        Telnet
+    };
+
     PlinkConnection(std::wstring host, std::uint16_t port, std::wstring username,
         std::wstring password, int terminalColumns, int terminalRows, HostKeyConfirmation confirm = {},
         bool reverifyHostKey = false);
+    PlinkConnection(std::wstring host, std::uint16_t port, int terminalColumns, int terminalRows,
+        Protocol protocol);
     ~PlinkConnection() override;
 
     bool Start(DataCallback onData, StatusCallback onStatus, std::wstring& error) override;
@@ -45,6 +52,7 @@ private:
     std::wstring hostKey_;
     HostKeyConfirmation confirmHostKey_;
     bool reverifyHostKey_ = false;
+    Protocol protocol_ = Protocol::Ssh;
     int terminalColumns_ = 80;
     int terminalRows_ = 24;
     std::wstring puttySessionName_;

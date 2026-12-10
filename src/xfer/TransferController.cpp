@@ -596,22 +596,37 @@ void TransferController::Work(const std::shared_ptr<Task>& task) {
             throw std::runtime_error("Cannot send start configuration to transfer engine");
         }
 
-        // Wait for engine to validate/prepare the file (Ready) or reject (Done/EOF).
+        // Wait for engine to validate/prepare the file (Ready) or reject (Done/EOF) within startup timeout.
+        const auto readyTimeout =
+            std::chrono::milliseconds(task->request.startupTimeoutMs ? task->request.startupTimeoutMs : 5000u);
+        bool signaled = false;
         {
             std::unique_lock<std::mutex> lock(task->rxMutex);
-            task->wake.wait(lock, [&] { return task->ready.load() || task->engineDone.load() || task->cancel.load(); });
+            signaled = task->wake.wait_for(lock, readyTimeout, [&] {
+                return task->ready.load() || task->engineDone.load() || task->cancel.load();
+            });
         }
-        if (task->cancel) throw Cancelled();
+        if (task->cancel) {
+            shutdownChildAndThreads(true);
+            throw Cancelled();
+        }
 
         if (!task->ready) {
-            shutdownChildAndThreads(false);
+            const bool timedOut = !signaled && !task->engineDone.load();
+            shutdownChildAndThreads(timedOut || !task->engineDone.load());
+            if (!task->donePayload.partialPathUtf8.empty()) {
+                const std::wstring partialW = Utf8ToWideStr(task->donePayload.partialPathUtf8);
+                CleanupEmptyPartialFile(partialW);
+                std::lock_guard<std::mutex> lock(task->textMutex);
+                task->partial.clear();
+            }
+            if (task->request.options.direction == Direction::Receive) {
+                CleanupEmptyPartialFile(task->request.path);
+            }
+            if (timedOut) {
+                throw std::runtime_error("Transfer engine timed out waiting for Ready");
+            }
             if (task->gotDoneFrame) {
-                if (!task->donePayload.partialPathUtf8.empty()) {
-                    const std::wstring partialW = Utf8ToWideStr(task->donePayload.partialPathUtf8);
-                    CleanupEmptyPartialFile(partialW);
-                    std::lock_guard<std::mutex> lock(task->textMutex);
-                    task->partial.clear();
-                }
                 if (task->donePayload.cancelled) throw Cancelled();
                 throw std::runtime_error(task->donePayload.noteUtf8.empty() ? "Transfer engine initialization failed"
                                                                             : task->donePayload.noteUtf8);
@@ -641,7 +656,12 @@ void TransferController::Work(const std::shared_ptr<Task>& task) {
                        ? L"正在发送；等待对端协议反馈…"
                        : L"正在接收；请在设备端启动对应发送命令");
 
+        // Queue BeginWire BEFORE starting stdinWriter so BeginWire is guaranteed
+        // to be the very first frame after Ready, ahead of any buffered WireRx bytes.
+        task->QueueControl(EngineMsgType::BeginWire);
+
         stdinWriter = std::thread([task, pipe = stdinWrite.handle] {
+            bool beginWireSent = false;
             for (;;) {
                 std::deque<std::pair<EngineMsgType, Bytes>> controls;
                 Bytes rxBatch;
@@ -650,23 +670,27 @@ void TransferController::Work(const std::shared_ptr<Task>& task) {
                 {
                     std::unique_lock<std::mutex> lock(task->rxMutex);
                     task->ioWake.wait(lock, [&] {
-                        const bool hasAllowedRx = !task->rx.empty() && (!task->finish || task->finishRemaining > 0);
-                        const bool needFinish = task->finish && task->finishRemaining == 0 && !task->finishSent;
+                        const bool hasAllowedRx = beginWireSent && !task->rx.empty() &&
+                                                  (!task->finish || task->finishRemaining > 0);
+                        const bool needFinish = beginWireSent && task->finish &&
+                                                task->finishRemaining == 0 && !task->finishSent;
                         return task->stopWriters || !task->controlOut.empty() || hasAllowedRx || needFinish;
                     });
                     if (task->stopWriters) break;
                     controls.swap(task->controlOut);
-                    const std::size_t allowed = task->finish ? task->finishRemaining : task->rx.size();
-                    const std::size_t take = std::min(allowed, static_cast<std::size_t>(65536));
-                    if (take > 0) {
-                        rxBatch.assign(task->rx.begin(), task->rx.begin() + take);
-                        task->rx.erase(task->rx.begin(), task->rx.begin() + take);
-                        if (task->finish) task->finishRemaining -= take;
-                    }
-                    if (task->finish && task->finishRemaining == 0 && !task->finishSent) {
-                        sendFinish = true;
-                        cutoff = task->rawCutoff.load();
-                        task->finishSent = true;
+                    if (beginWireSent) {
+                        const std::size_t allowed = task->finish ? task->finishRemaining : task->rx.size();
+                        const std::size_t take = std::min(allowed, static_cast<std::size_t>(65536));
+                        if (take > 0) {
+                            rxBatch.assign(task->rx.begin(), task->rx.begin() + take);
+                            task->rx.erase(task->rx.begin(), task->rx.begin() + take);
+                            if (task->finish) task->finishRemaining -= take;
+                        }
+                        if (task->finish && task->finishRemaining == 0 && !task->finishSent) {
+                            sendFinish = true;
+                            cutoff = task->rawCutoff.load();
+                            task->finishSent = true;
+                        }
                     }
                 }
 
@@ -676,6 +700,7 @@ void TransferController::Work(const std::shared_ptr<Task>& task) {
                         task->cancelSent = true;
                     }
                     if (!WriteEngineFrame(pipe, item.first, item.second)) return;
+                    if (item.first == EngineMsgType::BeginWire) beginWireSent = true;
                 }
                 if (!rxBatch.empty()) {
                     if (!WriteEngineFrame(pipe, EngineMsgType::WireRx, rxBatch)) return;
@@ -724,8 +749,6 @@ void TransferController::Work(const std::shared_ptr<Task>& task) {
                 }
             }
         });
-
-        task->QueueControl(EngineMsgType::BeginWire);
 
         for (;;) {
             if (task->engineDone || task->cancel || task->wireWriteFailed) break;

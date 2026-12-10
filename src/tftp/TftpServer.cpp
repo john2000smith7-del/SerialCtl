@@ -807,12 +807,26 @@ size_t TftpServer::PublishedCount() const {
     return publishedFiles_.size();
 }
 
-std::vector<TftpTransferStatus> TftpServer::ListTransfers() const {
+TftpActivitySnapshot TftpServer::QueryActivity() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    std::vector<TftpTransferStatus> transfers;
-    if (!running_ || !hiddenDesktop_ || !processId_) return transfers;
+    TftpActivitySnapshot snapshot;
+    if (!running_) {
+        snapshot.state = TftpActivityState::Stopped;
+        return snapshot;
+    }
+    if (!IsProcessAliveLocked()) {
+        snapshot.state = TftpActivityState::Stopped;
+        return snapshot;
+    }
+    if (forceUnknownForTest_.load() || !hiddenDesktop_ || !processId_) {
+        snapshot.state = TftpActivityState::Unknown;
+        return snapshot;
+    }
     const auto user32 = LoadLibraryW(L"user32.dll");
-    if (!user32) return transfers;
+    if (!user32) {
+        snapshot.state = TftpActivityState::Unknown;
+        return snapshot;
+    }
     const auto enumerate = reinterpret_cast<decltype(&EnumDesktopWindows)>(GetProcAddress(user32, "EnumDesktopWindows"));
     struct Probe {
         DWORD process;
@@ -822,10 +836,15 @@ std::vector<TftpTransferStatus> TftpServer::ListTransfers() const {
         decltype(&GetWindowTextW) title;
         decltype(&SendMessageTimeoutW) read;
         ULONGLONG deadline = GetTickCount64() + 40;
+        bool timedOut = false;
+        bool unreadable = false;
 
         static BOOL CALLBACK Visit(HWND hwnd, LPARAM context) {
             auto& probe = *reinterpret_cast<Probe*>(context);
-            if (GetTickCount64() >= probe.deadline) return FALSE;
+            if (GetTickCount64() >= probe.deadline) {
+                probe.timedOut = true;
+                return FALSE;
+            }
             DWORD process = 0;
             probe.owner(hwnd, &process);
             if (process != probe.process) return TRUE;
@@ -839,9 +858,15 @@ std::vector<TftpTransferStatus> TftpServer::ListTransfers() const {
             if (!size || !stats) return TRUE;
             wchar_t sizeText[80]{}, statsText[128]{}, titleText[384]{};
             DWORD_PTR length = 0;
-            if (!probe.read(size, WM_GETTEXT, 80, reinterpret_cast<LPARAM>(sizeText), SMTO_ABORTIFHUNG, 10, &length) ||
-                wcsncmp(sizeText, L"File size : ", 12) != 0) return TRUE;
-            probe.read(stats, WM_GETTEXT, 128, reinterpret_cast<LPARAM>(statsText), SMTO_ABORTIFHUNG, 10, &length);
+            if (!probe.read(size, WM_GETTEXT, 80, reinterpret_cast<LPARAM>(sizeText), SMTO_ABORTIFHUNG, 10, &length)) {
+                probe.unreadable = true;
+                return TRUE;
+            }
+            if (wcsncmp(sizeText, L"File size : ", 12) != 0) return TRUE;
+            if (!probe.read(stats, WM_GETTEXT, 128, reinterpret_cast<LPARAM>(statsText), SMTO_ABORTIFHUNG, 10, &length)) {
+                probe.unreadable = true;
+                return TRUE;
+            }
             probe.title(hwnd, titleText, 384);
             TftpTransferStatus transfer;
             transfer.transferId = reinterpret_cast<uintptr_t>(hwnd);
@@ -852,15 +877,30 @@ std::vector<TftpTransferStatus> TftpServer::ListTransfers() const {
             probe.transfers.push_back(std::move(transfer));
             return TRUE;
         }
-    } probe{processId_, transfers,
+    } probe{processId_, snapshot.transfers,
             reinterpret_cast<decltype(Probe::owner)>(GetProcAddress(user32, "GetWindowThreadProcessId")),
             reinterpret_cast<decltype(Probe::child)>(GetProcAddress(user32, "GetDlgItem")),
             reinterpret_cast<decltype(Probe::title)>(GetProcAddress(user32, "GetWindowTextW")),
             reinterpret_cast<decltype(Probe::read)>(GetProcAddress(user32, "SendMessageTimeoutW"))};
-    if (enumerate && probe.owner && probe.child && probe.title && probe.read)
-        enumerate(hiddenDesktop_, Probe::Visit, reinterpret_cast<LPARAM>(&probe));
+    if (!enumerate || !probe.owner || !probe.child || !probe.title || !probe.read) {
+        FreeLibrary(user32);
+        snapshot.state = TftpActivityState::Unknown;
+        return snapshot;
+    }
+    SetLastError(ERROR_SUCCESS);
+    const BOOL enumOk = enumerate(hiddenDesktop_, Probe::Visit, reinterpret_cast<LPARAM>(&probe));
+    const DWORD enumErr = enumOk ? ERROR_SUCCESS : GetLastError();
     FreeLibrary(user32);
-    return transfers;
+    if (probe.timedOut || probe.unreadable || (!enumOk && enumErr != ERROR_SUCCESS)) {
+        snapshot.state = TftpActivityState::Unknown;
+        return snapshot;
+    }
+    snapshot.state = snapshot.transfers.empty() ? TftpActivityState::Idle : TftpActivityState::Active;
+    return snapshot;
+}
+
+std::vector<TftpTransferStatus> TftpServer::ListTransfers() const {
+    return QueryActivity().transfers;
 }
 
 bool TftpServer::CancelTransfer(uint64_t /*transferId*/) {

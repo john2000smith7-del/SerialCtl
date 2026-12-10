@@ -675,6 +675,7 @@ void MatchDialogControlHeight(HWND dialog, int referenceId, int targetId) {
 }
 
 struct OverlayScrollMetrics {
+    RECT lane{};
     RECT track{};
     RECT thumb{};
     int topIndex = 0;
@@ -693,12 +694,18 @@ bool GetOverlayScrollMetrics(HWND list, OverlayScrollMetrics& metrics) {
     metrics.topIndex = std::max(0, static_cast<int>(SendMessageW(list, LB_GETTOPINDEX, 0, 0)));
     metrics.maxTopIndex = std::max(1, count - metrics.pageItems);
     metrics.topIndex = std::min(metrics.topIndex, metrics.maxTopIndex);
-    const int thumbRight = client.right - 5;
-    metrics.track = {thumbRight - Ui::OverlayScrollThumbWidth, client.top + 8,
-        thumbRight, client.bottom - 8};
+    metrics.lane = {std::max(client.left, client.right - Ui::OverlayScrollLaneWidth),
+        client.top, client.right, client.bottom};
+    const int thumbInsetRight = Ui::Scale(5);
+    const int thumbRight = std::max(metrics.lane.left + Ui::OverlayScrollThumbWidth,
+        metrics.lane.right - thumbInsetRight);
+    const int trackPadY = Ui::Scale(8);
+    const int trackTop = std::min(static_cast<int>(client.bottom), static_cast<int>(client.top) + trackPadY);
+    const int trackBottom = std::max(trackTop + 1, static_cast<int>(client.bottom) - trackPadY);
+    metrics.track = {thumbRight - Ui::OverlayScrollThumbWidth, trackTop, thumbRight, trackBottom};
     const int trackHeight = std::max(1, static_cast<int>(metrics.track.bottom - metrics.track.top));
     const int thumbHeight = std::min(trackHeight,
-        std::max(24, trackHeight * metrics.pageItems / count));
+        std::max(Ui::Scale(24), trackHeight * metrics.pageItems / count));
     const int travel = std::max(0, trackHeight - thumbHeight);
     const int thumbTop = metrics.track.top +
         (travel == 0 ? 0 : travel * metrics.topIndex / metrics.maxTopIndex);
@@ -710,8 +717,6 @@ void DrawOverlayScrollbar(HWND list, bool darkMode) {
     OverlayScrollMetrics metrics;
     if (!GetOverlayScrollMetrics(list, metrics)) return;
 
-    RECT client{};
-    GetClientRect(list, &client);
     HDC dc = GetDC(list);
     if (!dc) return;
 
@@ -719,10 +724,8 @@ void DrawOverlayScrollbar(HWND list, bool darkMode) {
     GetClassNameW(list, className, static_cast<int>(std::size(className)));
     const bool comboDropList = _wcsicmp(className, L"ComboLBox") == 0;
     const Palette colors = Colors(darkMode);
-    RECT lane{std::max(client.left, client.right - Ui::OverlayScrollLaneWidth),
-        client.top, client.right, client.bottom};
     HBRUSH laneBrush = CreateSolidBrush(comboDropList ? colors.terminal : colors.panel);
-    FillRect(dc, &lane, laneBrush);
+    FillRect(dc, &metrics.lane, laneBrush);
     DeleteObject(laneBrush);
     UiDrawScrollbarThumb(dc, metrics.thumb, Ui::Dpi, UiTheme(darkMode));
     ReleaseDC(list, dc);
@@ -1180,10 +1183,13 @@ bool MainWindow::CanInstallStartupUpdate() const {
     // PowerPageOpened also excludes a queued connect/task that has not yet
     // appeared in the service snapshot. A modal owner and mouse capture exclude
     // edits and ongoing gestures.
+    const auto tftpState = tftpServer_ ? tftpServer_->QueryActivity().state : TftpActivityState::Stopped;
     return !closing_.load() && !boardSmokeTest_.Running() && !logExportJob_ && !connectionCleanup_.Busy() && std::none_of(sessions_.begin(),sessions_.end(),[](const auto& s){return !s->disconnected||s->disconnecting;}) &&
            !pendingSession_ && !powerPageOpened_ && !powerVisible_ && !AnyAiBusy() && aiCards_.empty() &&
            !disconnectAllPending_ && !disconnectAllInProgress_ && !macro_.Dirty() && !notebook_.Dirty() && macro_.RunningIndex() < 0 &&
-           !sftp_.Busy() && !sftp_.ActiveTransfer() && !xfer_.Busy() && !windowResizing_ && !rightPanelDragging_ && !leftPanelDragging_ && !rightPanelAnimating_ && !leftPanelAnimating_ &&
+           !sftp_.Busy() && !sftp_.ActiveTransfer() && !xfer_.Busy() &&
+           tftpState != TftpActivityState::Active && tftpState != TftpActivityState::Unknown &&
+           !windowResizing_ && !rightPanelDragging_ && !leftPanelDragging_ && !rightPanelAnimating_ && !leftPanelAnimating_ &&
            draggingCommandIndex_ < 0 && !sftpColumnDragging_ && !GetCapture() &&
            IsWindowEnabled(window_);
 }
@@ -1199,7 +1205,11 @@ void MainWindow::RefreshStartupUpdateAction() {
 void MainWindow::InstallStartupUpdate() {
     if (!readyUpdate_) return;
     if (!CanInstallStartupUpdate()) {
-        AppendStatus(UpdateBusyMessage, false);
+        const auto tftpState = tftpServer_ ? tftpServer_->QueryActivity().state : TftpActivityState::Stopped;
+        const wchar_t* reason = (tftpState == TftpActivityState::Active || tftpState == TftpActivityState::Unknown)
+            ? L"TFTP 正在传输或状态未知，已保留更新，请等待传输完成或停止 TFTP 服务后再试。"
+            : UpdateBusyMessage;
+        AppendStatus(reason, false);
         if (!IsWindowVisible(status_) && statusTip_) {
             TOOLINFOW tool{sizeof(tool)};
             tool.hwnd = window_;
@@ -1880,6 +1890,12 @@ LRESULT CALLBACK MainWindow::CommandListSubclassProc(HWND window, UINT message, 
 LRESULT CALLBACK MainWindow::OverlayListSubclassProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam,
     UINT_PTR subclassId, DWORD_PTR referenceData) {
     auto* self = reinterpret_cast<MainWindow*>(referenceData);
+    LRESULT prevKeyTop = 0;
+    LRESULT prevKeySel = LB_ERR;
+    if (message == WM_KEYDOWN) {
+        prevKeyTop = SendMessageW(window, LB_GETTOPINDEX, 0, 0);
+        prevKeySel = SendMessageW(window, LB_GETCURSEL, 0, 0);
+    }
     if (message == WM_MOUSEWHEEL) {
         OverlayScrollMetrics metrics;
         if (GetOverlayScrollMetrics(window, metrics)) {
@@ -1888,18 +1904,18 @@ LRESULT CALLBACK MainWindow::OverlayListSubclassProc(HWND window, UINT message, 
             const int direction = delta > 0 ? -1 : 1;
             const int target = std::max(0, std::min(metrics.maxTopIndex,
                 metrics.topIndex + direction * notches * 3));
-            SendMessageW(window, LB_SETTOPINDEX, target, 0);
-            InvalidateRect(window, nullptr, FALSE);
-            UpdateWindow(window);
+            if (target != metrics.topIndex) {
+                SendMessageW(window, LB_SETTOPINDEX, target, 0);
+                InvalidateRect(window, nullptr, FALSE);
+                UpdateWindow(window);
+            }
             return 0;
         }
     } else if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) {
         OverlayScrollMetrics metrics;
-        RECT client{};
-        GetClientRect(window, &client);
         const POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
         if (GetOverlayScrollMetrics(window, metrics) &&
-            point.x >= client.right - Ui::OverlayScrollLaneWidth) {
+            point.x >= metrics.lane.left) {
             SetFocus(window);
             if (point.y >= metrics.thumb.top && point.y < metrics.thumb.bottom) {
                 self->scrollingList_ = window;
@@ -1926,9 +1942,11 @@ LRESULT CALLBACK MainWindow::OverlayListSubclassProc(HWND window, UINT message, 
                 std::min(lastThumbTop, GET_Y_LPARAM(lParam) - self->scrollingThumbOffset_));
             const int target = std::max(0, std::min(metrics.maxTopIndex,
                 (desiredTop - trackTop) * metrics.maxTopIndex / travel));
-            SendMessageW(window, LB_SETTOPINDEX, target, 0);
-            InvalidateRect(window, nullptr, FALSE);
-            UpdateWindow(window);
+            if (target != metrics.topIndex) {
+                SendMessageW(window, LB_SETTOPINDEX, target, 0);
+                InvalidateRect(window, nullptr, FALSE);
+                UpdateWindow(window);
+            }
         }
         return 0;
     } else if (message == WM_LBUTTONUP && self->scrollingList_ == window) {
@@ -1969,7 +1987,10 @@ LRESULT CALLBACK MainWindow::OverlayListSubclassProc(HWND window, UINT message, 
             RECT row{};
             POINT hit = screenPoint;
             ScreenToClient(window, &hit);
-            if (SendMessageW(window, LB_GETITEMRECT, itemIndex, reinterpret_cast<LPARAM>(&row)) != LB_ERR &&
+            OverlayScrollMetrics metrics;
+            const bool inScrollLane = GetOverlayScrollMetrics(window, metrics) && hit.x >= metrics.lane.left;
+            if (!inScrollLane &&
+                SendMessageW(window, LB_GETITEMRECT, itemIndex, reinterpret_cast<LPARAM>(&row)) != LB_ERR &&
                 PtInRect(&row, hit)) {
                 const auto item = self->connectionListItems_[itemIndex];
                 self->ShowCardContextMenu(item, screenPoint);
@@ -1986,12 +2007,33 @@ LRESULT CALLBACK MainWindow::OverlayListSubclassProc(HWND window, UINT message, 
     if (keyboardInput) self->connectionListKeyboardInput_ = true;
     const LRESULT result = DefSubclassProc(window, message, wParam, lParam);
     self->connectionListKeyboardInput_ = previousKeyboardInput;
-    if (message == WM_PAINT) {
+    if (message == WM_NCDESTROY) {
+        RemovePropW(window, L"OverlayScrollVisible");
+    } else if (message == WM_PAINT) {
         DrawOverlayScrollbar(window, self->darkMode_);
-    } else if (message == WM_KEYDOWN || message == WM_SIZE || message == LB_SETTOPINDEX) {
-        InvalidateRect(window, nullptr, FALSE);
-    } else if (message == LB_ADDSTRING || message == LB_DELETESTRING || message == LB_RESETCONTENT) {
-        InvalidateRect(window, nullptr, TRUE);
+    } else if (message == LB_SETTOPINDEX ||
+               (message == WM_KEYDOWN &&
+                (SendMessageW(window, LB_GETTOPINDEX, 0, 0) != prevKeyTop ||
+                 SendMessageW(window, LB_GETCURSEL, 0, 0) != prevKeySel))) {
+        OverlayScrollMetrics metrics;
+        const bool hasScroll = GetOverlayScrollMetrics(window, metrics);
+        const bool hadScroll = GetPropW(window, L"OverlayScrollVisible") != nullptr;
+        if (hasScroll != hadScroll) {
+            SetPropW(window, L"OverlayScrollVisible", hasScroll ? reinterpret_cast<HANDLE>(1) : nullptr);
+            InvalidateRect(window, nullptr, TRUE);
+        } else {
+            InvalidateRect(window, nullptr, FALSE);
+        }
+    } else if (message == WM_SIZE || message == LB_ADDSTRING || message == LB_DELETESTRING || message == LB_RESETCONTENT) {
+        OverlayScrollMetrics metrics;
+        const bool hasScroll = GetOverlayScrollMetrics(window, metrics);
+        const bool hadScroll = GetPropW(window, L"OverlayScrollVisible") != nullptr;
+        if (hasScroll != hadScroll || message == LB_ADDSTRING || message == LB_DELETESTRING || message == LB_RESETCONTENT) {
+            SetPropW(window, L"OverlayScrollVisible", hasScroll ? reinterpret_cast<HANDLE>(1) : nullptr);
+            InvalidateRect(window, nullptr, TRUE);
+        } else {
+            InvalidateRect(window, nullptr, FALSE);
+        }
     }
     if (message == WM_NCDESTROY)
         RemoveWindowSubclass(window, OverlayListSubclassProc, subclassId);
@@ -4705,8 +4747,15 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
         return;
     }
 
+    OverlayScrollMetrics connectionScrollMetrics;
+    const bool connectionHasScroll = item.CtlID == IdConnectionList &&
+        GetOverlayScrollMetrics(item.hwndItem, connectionScrollMetrics);
+    RECT rowBg = rect;
+    if (connectionHasScroll) {
+        rowBg.right = std::min(rowBg.right, connectionScrollMetrics.lane.left);
+    }
     HBRUSH background = CreateSolidBrush(colors.panel);
-    FillRect(dc, &rect, background);
+    FillRect(dc, &rowBg, background);
     DeleteObject(background);
 
     if (item.CtlID == IdConnectionList) {
@@ -4726,9 +4775,8 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
                           : ai ? (aiVisible_ && aiCard->id == activeAiCardId_)
                           : power ? powerVisible_
                           : !powerVisible_ && !aiVisible_ && session == activeSession_;
-        OverlayScrollMetrics scrollMetrics;
         RECT card{rect.left, rect.top + Ui::Gap / 2,
-                  rect.right - (GetOverlayScrollMetrics(item.hwndItem, scrollMetrics) ? Ui::OverlayScrollLaneWidth : 0),
+                  connectionHasScroll ? std::min(rect.right, connectionScrollMetrics.lane.left) : rect.right,
                   rect.bottom - (Ui::Gap - Ui::Gap / 2)};
         DrawRoundedBox(dc, card, Ui::CardRadius, active ? colors.accent : colors.panelAlt,
                        active ? colors.accent : colors.panelAlt);
@@ -5796,7 +5844,9 @@ void MainWindow::ConnectFromDialog() {
         connection = std::make_unique<SerialConnection>(pendingSerial_);
         sessionName = pendingSerial_.friendlyName.empty() ? pendingSerial_.portName : pendingSerial_.friendlyName;
     } else if (pendingMode_ == 2) {
-        connection = std::make_unique<TcpConnection>(pendingHost_, pendingPort_, true);
+        connection = std::make_unique<PlinkConnection>(pendingHost_, pendingPort_,
+            terminalViewport_.Metrics().columns, terminalViewport_.Metrics().rows,
+            PlinkConnection::Protocol::Telnet);
         sessionName = pendingHost_ + L":" + std::to_wstring(pendingPort_);
     } else if (pendingMode_ == 4) {
         connection = std::make_unique<CmdConnection>(); sessionName = L"本地 CMD";
@@ -5992,6 +6042,8 @@ void MainWindow::CompleteConnection(bool success, const std::wstring& error) {
             }
             if(!(*previous)->password.empty()) SecureZeroMemory((*previous)->password.data(),(*previous)->password.size()*sizeof(wchar_t));
             terminalParser_.Cancel((*previous)->terminalParser);
+            if (pendingSession_->sidebarTab == SessionSidebarTab::Default)
+                pendingSession_->sidebarTab = (*previous)->sidebarTab;
             *previous=std::move(pendingSession_);
         }
     }
@@ -6098,8 +6150,11 @@ bool MainWindow::ConfirmActiveTransfers(const wchar_t* actionLabel, bool activeS
         !activeSessionOnly || (activeSession_ && xferState.session == activeSession_->id));
     const bool sftpActive = sftp_.Busy() && (targetId ? sftp_.OperationSession() == targetId :
         !activeSessionOnly || (activeSession_ && activeSession_->mode == 0));
-    const bool tftpActive = !activeSessionOnly && tftpServer_ && tftpServer_->ActiveTransferCount() > 0;
-    if (!xferActive && !sftpActive && !tftpActive) return true;
+    const auto tftpActivity = (!activeSessionOnly && tftpServer_)
+        ? tftpServer_->QueryActivity().state : TftpActivityState::Stopped;
+    const bool tftpActive = tftpActivity == TftpActivityState::Active;
+    const bool tftpUnknown = tftpActivity == TftpActivityState::Unknown;
+    if (!xferActive && !sftpActive && !tftpActive && !tftpUnknown) return true;
     std::wstring items;
     auto append = [&](const wchar_t* name) {
         if (!items.empty()) items += L"、";
@@ -6108,6 +6163,7 @@ bool MainWindow::ConfirmActiveTransfers(const wchar_t* actionLabel, bool activeS
     if (xferActive) append(L"串口文件传输 (Xfer)");
     if (sftpActive) append(L"SFTP 文件传输");
     if (tftpActive) append(L"TFTP 服务传输");
+    if (tftpUnknown) append(L"TFTP 传输状态未知（可能仍有传输在进行）");
     const std::wstring message = std::wstring(L"当前存在正在进行的 ") + items + L"。\n\n继续" +
                                  (actionLabel ? actionLabel : L"操作") + L"将中断传输，是否确定继续？";
     return MessageBoxW(window_, message.c_str(), L"活动传输确认",
@@ -7521,14 +7577,24 @@ void MainWindow::SwitchSession(size_t index, SessionFocus focus) {
     SendMessageW(connectionList_, LB_SETCURSEL, index, 0);
     SendMessageW(connectionList_, LB_SETTOPINDEX, listTop, 0);
     SetConnectedUi(connection_ && connection_->IsConnected());
-    if (focus != SessionFocus::AiPreview && focus != SessionFocus::PowerPreview && selectedMode_ == 0 &&
-        connection_ && connection_->IsAuthenticated() && !activeSession_->username.empty() && SftpClient::IsAvailable()) {
-        ShowSftpPanel(true);
-        RefreshSftpList();
-        if (!sameVisibleSession && connection_ && connection_->IsConnected() && !sftp_.Busy() &&
-            !RefreshPendingSftpDirectory()) RefreshSftp();
-    } else {
-        ShowSftpPanel(false);
+    if (focus != SessionFocus::AiPreview && focus != SessionFocus::PowerPreview) {
+        restoringSidebarTab_ = true;
+        const bool canSftp = selectedMode_ == 0 && connection_ && connection_->IsAuthenticated() &&
+                             !activeSession_->username.empty() && SftpClient::IsAvailable();
+        auto targetTab = activeSession_->sidebarTab;
+        if (targetTab == SessionSidebarTab::Default)
+            targetTab = canSftp ? SessionSidebarTab::Sftp : SessionSidebarTab::Commands;
+        if (targetTab == SessionSidebarTab::Sftp && canSftp) {
+            ShowSftpPanel(true);
+            RefreshSftpList();
+            if (!sameVisibleSession && connection_ && connection_->IsConnected() && !sftp_.Busy() &&
+                !RefreshPendingSftpDirectory()) RefreshSftp();
+        } else if (targetTab == SessionSidebarTab::Xfer) {
+            ShowTftpPanel(true);
+        } else {
+            ShowSftpPanel(false);
+        }
+        restoringSidebarTab_ = false;
     }
     RefreshConnectionList();
     RECT client{}; GetClientRect(window_, &client); LayoutControls(client.right, client.bottom);
@@ -8930,7 +8996,9 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
     if (message == WM_COMMAND) {
         const UINT id = LOWORD(wParam);
         if (id >= IdSettingsTabGeneral && id <= IdSettingsTabMcp) {
-            changePage(id - IdSettingsTabGeneral);
+            const int nextPage = static_cast<int>(id - IdSettingsTabGeneral);
+            if (nextPage == state->page) return TRUE;
+            changePage(nextPage);
             if (id == IdSettingsTabMcp) refreshMcp();
             return TRUE;
         }
@@ -9908,12 +9976,36 @@ void MainWindow::RefreshConnectionList() {
         }
     }
     if (!connectionListItems_.empty()) {
-        auto keepTop = SendMessageW(connectionList_, LB_GETTOPINDEX, 0, 0);
-        SendMessageW(connectionList_, LB_SETCURSEL,
-                     boardSmokeVisible_ && !hasSelection ? static_cast<WPARAM>(-1) : selectedIndex, 0);
-        SendMessageW(connectionList_, LB_SETTOPINDEX, keepTop, 0);
+        const LRESULT prevSel = SendMessageW(connectionList_, LB_GETCURSEL, 0, 0);
+        const WPARAM desiredSel = boardSmokeVisible_ && !hasSelection
+            ? static_cast<WPARAM>(-1)
+            : static_cast<WPARAM>(selectedIndex);
+        const LRESULT keepTop = SendMessageW(connectionList_, LB_GETTOPINDEX, 0, 0);
+        const bool selChanged = prevSel != static_cast<LRESULT>(desiredSel);
+        if (selChanged) {
+            SendMessageW(connectionList_, LB_SETCURSEL, desiredSel, 0);
+        }
+        if (SendMessageW(connectionList_, LB_GETTOPINDEX, 0, 0) != keepTop) {
+            SendMessageW(connectionList_, LB_SETTOPINDEX, keepTop, 0);
+        }
+        if (!same) {
+            InvalidateRect(connectionList_, nullptr, TRUE);
+        } else if (selChanged) {
+            auto invalidateRow = [&](LRESULT index) {
+                RECT row{};
+                if (index >= 0 && SendMessageW(connectionList_, LB_GETITEMRECT,
+                        static_cast<WPARAM>(index), reinterpret_cast<LPARAM>(&row)) != LB_ERR) {
+                    InvalidateRect(connectionList_, &row, FALSE);
+                }
+            };
+            invalidateRow(prevSel);
+            invalidateRow(static_cast<LRESULT>(desiredSel));
+        } else {
+            InvalidateRect(connectionList_, nullptr, FALSE);
+        }
+    } else if (!same) {
+        InvalidateRect(connectionList_, nullptr, TRUE);
     }
-    InvalidateRect(connectionList_, nullptr, TRUE);
     RefreshPowerTargets();
     RefreshConnectionActions();
 }
@@ -10522,8 +10614,21 @@ void MainWindow::ShowXferPanel() {
 
 void MainWindow::ShowSftpPanel(bool show,bool preserveXfer) {
     if (show && (!connection_ || selectedMode_ != 0 || !SftpClient::IsAvailable())) show = false;
+    const bool targetXfer = (!preserveXfer || show) ? false : xferPanelVisible_;
+    const bool targetTftp = (!preserveXfer || show) ? false : tftpPanelVisible_;
+    if (sftpPanelVisible_ == show && xferPanelVisible_ == targetXfer && tftpPanelVisible_ == targetTftp) {
+        if (!restoringSidebarTab_ && activeSession_ && !boardSmokeVisible_ && !aiVisible_ && !powerVisible_) {
+            if (show) activeSession_->sidebarTab = SessionSidebarTab::Sftp;
+            else if (!preserveXfer || !xferPanelVisible_) activeSession_->sidebarTab = SessionSidebarTab::Commands;
+        }
+        return;
+    }
     sftpPanelVisible_ = show;
     if(!preserveXfer||show){xferPanelVisible_=false;tftpPanelVisible_=false;}
+    if (!restoringSidebarTab_ && activeSession_ && !boardSmokeVisible_ && !aiVisible_ && !powerVisible_) {
+        if (show) activeSession_->sidebarTab = SessionSidebarTab::Sftp;
+        else if (!preserveXfer || !xferPanelVisible_) activeSession_->sidebarTab = SessionSidebarTab::Commands;
+    }
     RECT listRect{};
     GetClientRect(sftpList_, &listRect);
     UiLayoutBatch batch;
@@ -10532,14 +10637,27 @@ void MainWindow::ShowSftpPanel(bool show,bool preserveXfer) {
     InvalidateRect(commandHeader_, nullptr, FALSE);
     InvalidateRect(sftpTabButton_, nullptr, FALSE);
     InvalidateRect(xferTabButton_,nullptr,FALSE);
-    InvalidateRect(window_, nullptr, FALSE);
+    RECT client{};
+    GetClientRect(window_, &client);
+    RECT sidebarDirty{std::max(0L, client.right - SidebarWidth() - Ui::Scale(16)), 0, client.right, client.bottom};
+    InvalidateRect(window_, &sidebarDirty, FALSE);
 }
 
 void MainWindow::ShowTftpPanel(bool show) {
+    const bool targetSftp = show ? false : sftpPanelVisible_;
+    if (tftpPanelVisible_ == show && xferPanelVisible_ == show && sftpPanelVisible_ == targetSftp) {
+        if (!restoringSidebarTab_ && activeSession_ && !boardSmokeVisible_ && !aiVisible_ && !powerVisible_) {
+            activeSession_->sidebarTab = show ? SessionSidebarTab::Xfer : SessionSidebarTab::Commands;
+        }
+        return;
+    }
     tftpPanelVisible_ = show;
     xferPanelVisible_ = show;
     if (show) {
         sftpPanelVisible_ = false;
+    }
+    if (!restoringSidebarTab_ && activeSession_ && !boardSmokeVisible_ && !aiVisible_ && !powerVisible_) {
+        activeSession_->sidebarTab = show ? SessionSidebarTab::Xfer : SessionSidebarTab::Commands;
     }
     RECT r{};
     GetClientRect(commandList_, &r);
@@ -10550,7 +10668,10 @@ void MainWindow::ShowTftpPanel(bool show) {
     xferPane_.Refresh();
     for (HWND h : {commandHeader_, sftpTabButton_, xferTabButton_, sharedTransferProgress_})
         InvalidateRect(h, nullptr, FALSE);
-    InvalidateRect(window_, nullptr, FALSE);
+    RECT client{};
+    GetClientRect(window_, &client);
+    RECT sidebarDirty{std::max(0L, client.right - SidebarWidth() - Ui::Scale(16)), 0, client.right, client.bottom};
+    InvalidateRect(window_, &sidebarDirty, FALSE);
 }
 
 void MainWindow::QueueSidebarVisibility(UiLayoutBatch& batch, int contentWidth) {

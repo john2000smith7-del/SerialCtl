@@ -1,4 +1,5 @@
 #include "TcpConnection.h"
+#include "PlinkConnection.h"
 #include "QueuedConnection.h"
 
 #include <algorithm>
@@ -128,5 +129,111 @@ int main() {
         return 1;
     }
     std::cout << "Telnet terminal negotiation test passed\n";
+
+    // Test PlinkConnection(-telnet) against a controlled loopback Telnet server.
+    if (WSAStartup(MAKEWORD(2, 2), &winsock) != 0) return 1;
+    SOCKET tListener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (tListener == INVALID_SOCKET) { WSACleanup(); return 1; }
+    sockaddr_in tAddr{};
+    tAddr.sin_family = AF_INET;
+    tAddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    tAddr.sin_port = 0;
+    if (bind(tListener, reinterpret_cast<const sockaddr*>(&tAddr), sizeof(tAddr)) != 0 ||
+        listen(tListener, 1) != 0) {
+        closesocket(tListener); WSACleanup(); return 1;
+    }
+    int tAddrLen = sizeof(tAddr);
+    getsockname(tListener, reinterpret_cast<sockaddr*>(&tAddr), &tAddrLen);
+    const std::uint16_t tPort = ntohs(tAddr.sin_port);
+
+    Bytes tReceived;
+    std::mutex tRecvMutex;
+    std::atomic<bool> tDone{false};
+    std::thread tServer([&] {
+        SOCKET client = accept(tListener, nullptr, nullptr);
+        if (client == INVALID_SOCKET) return;
+        const Bytes prompt = {
+            255, 253, 31, // DO NAWS
+            'l', 'o', 'g', 'i', 'n', ':', ' '
+        };
+        send(client, reinterpret_cast<const char*>(prompt.data()), static_cast<int>(prompt.size()), 0);
+        DWORD timeout = 4000;
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+        std::uint8_t buf[512]{};
+        bool sentPassPrompt = false;
+        for (;;) {
+            const int n = recv(client, reinterpret_cast<char*>(buf), sizeof(buf), 0);
+            if (n <= 0) break;
+            {
+                std::lock_guard<std::mutex> lock(tRecvMutex);
+                tReceived.insert(tReceived.end(), buf, buf + n);
+            }
+            if (!sentPassPrompt && ContainsText(tReceived, "admin")) {
+                sentPassPrompt = true;
+                const Bytes passPrompt = {'P', 'a', 's', 's', 'w', 'o', 'r', 'd', ':', ' '};
+                send(client, reinterpret_cast<const char*>(passPrompt.data()), static_cast<int>(passPrompt.size()), 0);
+            }
+            const Bytes resized = {255, 250, 31, 0, 132, 0, 43, 255, 240};
+            if (Contains(tReceived, resized) && ContainsText(tReceived, "\xE4\xB8\xAD\xE6\x96\x87")) {
+                break;
+            }
+        }
+        shutdown(client, SD_BOTH);
+        closesocket(client);
+        tDone = true;
+    });
+
+    Bytes tOutput;
+    std::mutex tOutMutex;
+    HANDLE tPromptReady = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    HANDLE tPassReady = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    serialctl::QueuedConnection plinkTelnet(std::make_unique<serialctl::PlinkConnection>(
+        L"127.0.0.1", tPort, 80, 24, serialctl::PlinkConnection::Protocol::Telnet));
+    std::wstring tError;
+    const bool tStarted = plinkTelnet.Start(
+        [&](const Bytes& data) {
+            std::lock_guard<std::mutex> lock(tOutMutex);
+            tOutput.insert(tOutput.end(), data.begin(), data.end());
+            if (ContainsText(tOutput, "login: ")) SetEvent(tPromptReady);
+            if (ContainsText(tOutput, "Password: ")) SetEvent(tPassReady);
+        },
+        [](const std::wstring&, bool) {}, tError);
+    bool tPassed = tStarted && WaitForSingleObject(tPromptReady, 5000) == WAIT_OBJECT_0;
+    if (tPassed) {
+        const std::string userLine = "admin\r";
+        tPassed = plinkTelnet.Send(Bytes(userLine.begin(), userLine.end()), tError) &&
+                  WaitForSingleObject(tPassReady, 3000) == WAIT_OBJECT_0;
+    }
+    if (tPassed) {
+        // Send Chinese UTF-8 + backspace + CR + resize
+        const std::string cmd = "\xE4\xB8\xAD\xE6\x96\x87\b\r";
+        tPassed = plinkTelnet.Send(Bytes(cmd.begin(), cmd.end()), tError);
+        plinkTelnet.ResizeTerminal(132, 43);
+        const auto waitEnd = GetTickCount64() + 4000;
+        while (!tDone && GetTickCount64() < waitEnd) Sleep(20);
+        tPassed = tPassed && tDone;
+    }
+    if (tServer.joinable()) tServer.join();
+    const auto discDeadline = GetTickCount64() + 2000;
+    while (plinkTelnet.IsConnected() && GetTickCount64() < discDeadline) Sleep(20);
+    tPassed = tPassed && !plinkTelnet.IsConnected();
+    plinkTelnet.Stop();
+    CloseHandle(tPromptReady);
+    CloseHandle(tPassReady);
+    closesocket(tListener);
+    WSACleanup();
+
+    {
+        std::lock_guard<std::mutex> lock(tRecvMutex);
+        const Bytes resized = {255, 250, 31, 0, 132, 0, 43, 255, 240};
+        tPassed = tPassed && ContainsText(tReceived, "admin") &&
+                  ContainsText(tReceived, "\xE4\xB8\xAD\xE6\x96\x87") &&
+                  Contains(tReceived, resized);
+    }
+    if (!tPassed) {
+        std::cerr << "PlinkConnection Telnet integration test failed\n";
+        return 1;
+    }
+    std::cout << "PlinkConnection Telnet integration test passed\n";
     return 0;
 }
