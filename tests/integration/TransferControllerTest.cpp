@@ -396,6 +396,43 @@ void ImmediateHandshakeBytesNoRace(const std::wstring& folder) {
     std::cout << "PASS immediate handshake bytes buffered before BeginWire (5 rounds)\n";
 }
 
+void PreexistingEmptyReceiveTargetPreserved(const std::wstring& folder) {
+    const std::wstring dst = folder + L"\\preexisting-empty-target.bin";
+    Write(dst, {});
+    Check(std::filesystem::exists(dst) && std::filesystem::file_size(dst) == 0,
+          "pre-existing empty target must exist before transfer");
+
+    wchar_t exe[MAX_PATH]{};
+    Check(GetModuleFileNameW(nullptr, exe, MAX_PATH) > 0, "locate test executable");
+    auto queue = std::make_shared<QueuedConnection>(std::make_unique<ManualWire>());
+    std::wstring error;
+    Check(queue->Start({}, {}, error), "start dummy queue");
+
+    xfer::TransferController controller;
+    xfer::TransferController::Request req;
+    req.session = 103;
+    req.source = L"preexisting empty target";
+    req.path = dst;
+    req.connection = queue;
+    req.options.protocol = xfer::Protocol::Raw;
+    req.options.direction = xfer::Direction::Receive;
+    req.enginePath = exe;
+    req.engineArguments = L"--test-hang-engine";
+    req.startupTimeoutMs = 150;
+    Check(controller.Start(std::move(req), error), "start receive against failing engine");
+    const auto deadline = GetTickCount64() + 4000;
+    while (controller.Busy() && GetTickCount64() < deadline) Sleep(10);
+    Check(!controller.Busy(), "failing receive must finish");
+    const auto state = controller.State();
+    Check(!state.success, "receive must report failure when engine fails before Ready");
+    Check(std::filesystem::exists(dst) && std::filesystem::file_size(dst) == 0,
+          "pre-existing empty target file must not be deleted on pre-Ready failure");
+    controller.Shutdown();
+    queue->Stop();
+    DeleteFileW(dst.c_str());
+    std::cout << "PASS pre-existing empty receive target preserved on pre-Ready failure\n";
+}
+
 }
 int wmain(int argc, wchar_t** argv) {
     if (argc >= 2 && std::wstring(argv[1]) == L"--test-external-engine") {
@@ -465,6 +502,7 @@ int wmain(int argc, wchar_t** argv) {
         AbnormalEngineExitAndShutdownCleanup(folder);
         ReadyStartupTimeoutAndRecovery(folder);
         ImmediateHandshakeBytesNoRace(folder);
+        PreexistingEmptyReceiveTargetPreserved(folder);
         RemoveDirectoryW(folder.c_str());
         std::cout<<"PASS: actual native controller, managed subprocess engine, external CLI extension, crash/shutdown cleanup, private WebSocket transfer, saved binary files and ordinary input restoration; no physical serial device\n";
         return 0;

@@ -124,8 +124,11 @@ private:
 
     using ReceivedItem = serialctl::ReceivedItem;
     enum class SessionSidebarTab { Default, Commands, Sftp, Xfer };
+    enum class SftpInitialLoadState { NotStarted, Pending, Loaded, Failed };
     struct SessionState : AiDeviceBridge::State, TerminalViewport::State, SftpController::Session {
         SessionSidebarTab sidebarTab = SessionSidebarTab::Default;
+        SftpInitialLoadState sftpInitialLoad = SftpInitialLoadState::NotStarted;
+        std::wstring sftpLastError;
         bool disconnected = false, disconnecting = false, closeAfterStop = false;
         std::shared_ptr<std::atomic_bool> cleanupDone;
         std::unique_ptr<BackgroundCleanup> serialCleanup;
@@ -320,6 +323,25 @@ private:
     static std::wstring LineEnding(int index);
     std::wstring SelectedLineEnding() const { return LineEnding(lineEndingIndex_); }
     void SetConnectedUi(bool connected);
+    struct CardVisualSnapshot {
+        NavItemKind kind = NavItemKind::Session;
+        uint64_t id = 0;
+        ToolbarIcon glyph = ToolbarIcon::Cmd;
+        std::wstring title;
+        std::wstring stateText;
+        bool active = false;
+        bool linkConnected = false;
+        bool loginPending = false;
+        bool unreadError = false;
+        bool aiAccent = false;
+        bool operator==(const CardVisualSnapshot& o) const {
+            return kind == o.kind && id == o.id && glyph == o.glyph && title == o.title &&
+                   stateText == o.stateText && active == o.active && linkConnected == o.linkConnected &&
+                   loginPending == o.loginPending && unreadError == o.unreadError && aiAccent == o.aiAccent;
+        }
+        bool operator!=(const CardVisualSnapshot& o) const { return !(*this == o); }
+    };
+    CardVisualSnapshot BuildCardVisual(const NavItem& nav);
     void RefreshConnectionList();
     static std::wstring ConnectionCardTitle(const SessionState&);
 
@@ -482,6 +504,7 @@ private:
     std::vector<HWND> toolbarButtons_;
     ApiServer apiServer_;
     std::vector<NavItem> connectionListItems_;
+    std::vector<CardVisualSnapshot> connectionListVisuals_;
     SessionService sessionService_;
     PowerService powerService_;
     AiDeviceBridge aiDeviceBridge_{powerService_, sessionService_};

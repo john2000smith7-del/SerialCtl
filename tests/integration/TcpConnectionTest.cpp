@@ -104,10 +104,14 @@ int main() {
         passed = WaitForSingleObject(payloadReady, 3000) == WAIT_OBJECT_0;
         connection.ResizeTerminal(132, 43);
     }
+    if (!passed) {
+        closesocket(listener);
+        listener = INVALID_SOCKET;
+    }
     if (server.joinable()) server.join();
     connection.Stop();
     CloseHandle(payloadReady);
-    closesocket(listener);
+    if (listener != INVALID_SOCKET) closesocket(listener);
     WSACleanup();
 
     const Bytes willTerminalType = {255, 251, 24};
@@ -199,6 +203,9 @@ int main() {
         },
         [](const std::wstring&, bool) {}, tError);
     bool tPassed = tStarted && WaitForSingleObject(tPromptReady, 5000) == WAIT_OBJECT_0;
+    if (!tStarted) {
+        std::wcerr << L"plink telnet start failed: " << tError << L'\n';
+    }
     if (tPassed) {
         const std::string userLine = "admin\r";
         tPassed = plinkTelnet.Send(Bytes(userLine.begin(), userLine.end()), tError) &&
@@ -213,6 +220,11 @@ int main() {
         while (!tDone && GetTickCount64() < waitEnd) Sleep(20);
         tPassed = tPassed && tDone;
     }
+    if (!tPassed && tListener != INVALID_SOCKET) {
+        // Unblock accept() immediately if Plink failed to start or connect.
+        closesocket(tListener);
+        tListener = INVALID_SOCKET;
+    }
     if (tServer.joinable()) tServer.join();
     const auto discDeadline = GetTickCount64() + 2000;
     while (plinkTelnet.IsConnected() && GetTickCount64() < discDeadline) Sleep(20);
@@ -220,7 +232,7 @@ int main() {
     plinkTelnet.Stop();
     CloseHandle(tPromptReady);
     CloseHandle(tPassReady);
-    closesocket(tListener);
+    if (tListener != INVALID_SOCKET) closesocket(tListener);
     WSACleanup();
 
     {

@@ -3010,7 +3010,19 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 InvalidateRect(sharedTransferProgress_, nullptr, FALSE);
             }
             else if (id == IdSftpTab) {
+                if (activeSession_ && selectedMode_ == 0 && connection_ && connection_->IsAuthenticated() &&
+                    activeSession_->username.empty()) {
+                    std::wstring enteredUser;
+                    if (PromptSftpValue(L"补充 SFTP 用户名",
+                                        L"当前 SSH 会话未保存用户名，请输入用于 SFTP 的用户名：",
+                                        L"", SftpInputPurpose::Name, enteredUser, window_) &&
+                        !enteredUser.empty()) {
+                        activeSession_->username = enteredUser;
+                        pendingUsername_ = enteredUser;
+                    }
+                }
                 ShowSftpPanel(true);
+                RefreshSftpList();
                 RefreshSftp();
             } else if (id == IdAiCompileTab) {
                 SelectAiSidebarTab(AiSidebarTab::Compile, true);
@@ -3224,7 +3236,8 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 if (status->text.find(L"HISTORY_GAP") != std::wstring::npos) aiSession->aiTruncated = true;
             }
             if (session) {
-                if (session->mode == 0 && status->text == L"SSH 已登录")
+                const bool sshJustAuthenticated = session->mode == 0 && status->text == L"SSH 已登录";
+                if (sshJustAuthenticated)
                     OperationAuditLogger::Instance().Record("MANUAL", "session.connect", "session-" + std::to_string(session->id),
                                                             WideToMultiByte(session->name, CP_UTF8));
                 if (!session->connection || !session->connection->IsConnected())
@@ -3233,6 +3246,33 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 session->lastStatusIsError = messageIsError;
                 session->unreadStatus = session != activeSession_;
                 GetLocalTime(&session->statusTime);
+                if (sshJustAuthenticated && !closing_) {
+                    const bool isVisible = session == activeSession_ && !boardSmokeVisible_ && !aiVisible_ && !powerVisible_;
+                    if (isVisible) {
+                        const bool wantsSftp = session->sidebarTab == SessionSidebarTab::Default ||
+                                               session->sidebarTab == SessionSidebarTab::Sftp;
+                        if (wantsSftp) {
+                            const bool hasCreds = !session->host.empty() && !session->username.empty() &&
+                                                  SftpClient::IsAvailable();
+                            if (hasCreds) {
+                                restoringSidebarTab_ = true;
+                                ShowSftpPanel(true);
+                                restoringSidebarTab_ = false;
+                                RefreshSftpList();
+                                if (session->sftpInitialLoad != SftpInitialLoadState::Loaded) {
+                                    if (!sftp_.Busy()) RefreshSftp();
+                                    else session->sftpInitialLoad = SftpInitialLoadState::Pending;
+                                }
+                            } else if (session->username.empty() && session->sidebarTab == SessionSidebarTab::Default) {
+                                AppendStatus(L"SSH 已登录；未保存用户名，SFTP 需补充用户名（点击 SFTP 标签可输入）。", false);
+                            }
+                        }
+                    } else if ((session->sidebarTab == SessionSidebarTab::Default ||
+                                session->sidebarTab == SessionSidebarTab::Sftp) &&
+                               session->sftpInitialLoad == SftpInitialLoadState::NotStarted) {
+                        session->sftpInitialLoad = SftpInitialLoadState::Pending;
+                    }
+                }
             }
             if (session && session == activeSession_) {
                 SetConnectedUi(connection_ && connection_->IsConnected());
@@ -4760,106 +4800,36 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
 
     if (item.CtlID == IdConnectionList) {
         const bool hasNav = item.itemID < connectionListItems_.size();
-        const NavItem nav = hasNav ? connectionListItems_[item.itemID] : NavItem{};
-        SessionState* session = (hasNav && nav.kind == NavItemKind::Session) ? FindSession(nav.id) : nullptr;
-        const bool power = hasNav && nav.kind == NavItemKind::Power;
-        const AiCardState* aiCard = (hasNav && (nav.kind == NavItemKind::AiCard || nav.kind == NavItemKind::Board))
-            ? FindAiCard(nav.id) : nullptr;
-        const bool ai = aiCard != nullptr;
-        const bool connected = ai ? (!aiCard->boardSmoke && aiCard->pane && aiCard->pane->Connected())
-                             : power ? powerPane_.HasConnection()
-                             : session && !session->disconnecting && !session->disconnected &&
-                                   session->connection && session->connection->IsConnected();
-        const bool active = boardSmokeVisible_
-                          ? (ai && aiCard->boardSmoke)
-                          : ai ? (aiVisible_ && aiCard->id == activeAiCardId_)
-                          : power ? powerVisible_
-                          : !powerVisible_ && !aiVisible_ && session == activeSession_;
+        const CardVisualSnapshot cardVisual = hasNav
+            ? BuildCardVisual(connectionListItems_[item.itemID])
+            : CardVisualSnapshot{NavItemKind::Session, 0, ToolbarIcon::Cmd, L"暂无连接", L"已断开"};
         RECT card{rect.left, rect.top + Ui::Gap / 2,
                   connectionHasScroll ? std::min(rect.right, connectionScrollMetrics.lane.left) : rect.right,
                   rect.bottom - (Ui::Gap - Ui::Gap / 2)};
-        DrawRoundedBox(dc, card, Ui::CardRadius, active ? colors.accent : colors.panelAlt,
-                       active ? colors.accent : colors.panelAlt);
+        DrawRoundedBox(dc, card, Ui::CardRadius, cardVisual.active ? colors.accent : colors.panelAlt,
+                       cardVisual.active ? colors.accent : colors.panelAlt);
         const int iconSize = Ui::Scale(18);
         RECT icon{card.left + Ui::Scale(12), card.top + ((card.bottom - card.top) - iconSize) / 2,
                   card.left + Ui::Scale(12) + iconSize,
                   card.top + ((card.bottom - card.top) - iconSize) / 2 + iconSize};
-        const auto glyph = ai                              ? ToolbarIcon::Ai
-                           : power                         ? ToolbarIcon::Power
-                           : session && session->mode == 0 ? ToolbarIcon::Ssh
-                           : session && session->mode == 1 ? ToolbarIcon::Serial
-                           : session && session->mode == 2 ? ToolbarIcon::Telnet
-                           : session && session->mode == 3 ? ToolbarIcon::RemoteSerial
-                                                           : ToolbarIcon::Cmd;
-        toolbarIcons_.Draw(dc, glyph, icon, darkMode_ || active);
+        toolbarIcons_.Draw(dc, cardVisual.glyph, icon, darkMode_ || cardVisual.active);
         const int textLeft = icon.right + Ui::Space;
         RECT title{textLeft, card.top + Ui::Scale(3), card.right - Ui::Scale(8), card.top + Ui::Scale(25)};
         RECT subtitle{textLeft, card.top + Ui::Scale(25), card.right - Ui::Scale(8), card.bottom - Ui::Scale(3)};
-        DrawTextSimple(dc,
-                       ai        ? AiCardTitle(*aiCard)
-                       : power   ? (ReadCardAlias(L"power").empty() ? L"IT6332A" : ReadCardAlias(L"power"))
-                       : session ? ConnectionCardTitle(*session)
-                                 : L"暂无连接",
-                       title, active ? RGB(255, 255, 255) : colors.text, smallFont_,
+        DrawTextSimple(dc, cardVisual.title,
+                       title, cardVisual.active ? RGB(255, 255, 255) : colors.text, smallFont_,
                        DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
-        std::wstring state = connected && session && session->mode == 0 && !session->connection->IsAuthenticated()
-            ? L"登录中" : connected ? L"已连接" : L"已断开";
-        bool aiRunning = false;
-        bool aiUnreadNotice = false;
-        bool aiErrorNotice = false;
-        if (aiCard) {
-            const bool running = aiCard->pane && aiCard->pane->TaskRunning();
-            if (running) {
-                aiRunning = true;
-                state = L"运行中…";
-            } else if (aiCard->unreadError) {
-                aiErrorNotice = true;
-                state = L"任务失败";
-            } else if (aiCard->unreadComplete) {
-                aiUnreadNotice = true;
-                state = L"已完成";
-            } else {
-                state = aiCard->boardSmoke ? L"测试工位" : connected ? L"已连接" : L"已断开";
-            }
-        } else if (power) {
-            const auto powerState = powerPane_.ViewState();
-            const auto host = powerState.value("remoteHost", std::string());
-            if (!host.empty()) {
-                state = powerState.value("connected", false) ? L"远程 · " : connected ? L"正在连接 · " : L"远程已断开 · ";
-                state += MultiByteToWide(reinterpret_cast<const std::uint8_t *>(host.data()), host.size(), CP_UTF8);
-            } else if (!connected && powerState.value("unconfirmedPowerOff", false)) {
-                state = L"断开 · 输出未确认(未知)";
-            }
-        }
-        if (session && session->disconnecting) state=L"正在断开…";
-        if (session && pendingReconnectId_==session->id) state=L"正在重连…";
-        if (session && session->udpRaw && connected)
-            state = session->udpReceived ? L"已接收数据" : L"等待 UDP 数据";
-        const bool sharedSerial = connected && session && session->mode == 1 && session->port;
-        if (connected && session && session->mode == 1)
-            state = sharedSerial ? L"WS " + std::to_wstring(session->port) + L" · 共享" : L"本地可用";
-        if (session && !session->host.empty())
-            state = session->host + L" · " + state;
-        else if (session && session->mode == 4)
-            state = L"本机 · " + state;
-        if (session && session->unreadStatus) {
-            const auto notice = session->lastStatusIsError ? L"新错误" : L"新状态";
-            state = sharedSerial ? state + L" · " + notice : std::wstring(notice) + L" · " + state;
-        }
         RECT dot{textLeft, subtitle.top + Ui::Scale(5), textLeft + Ui::Scale(7), subtitle.top + Ui::Scale(12)};
-        const bool powerWarning = power && !connected && (powerPane_.ViewState().value("unconfirmedPowerOff", false) || !powerAlert_.empty());
-        const bool unreadError = (session && session->unreadStatus && session->lastStatusIsError) || powerWarning || aiErrorNotice;
-        const bool linkConnected = power ? powerPane_.ViewState().value("connected", false) : connected;
-        const bool loginPending = session && session->mode == 0 && connected && !session->connection->IsAuthenticated();
-        const COLORREF dotColor = loginPending ? (active || darkMode_ ? RGB(255, 214, 110) : RGB(168, 105, 0)) : linkConnected ? (active || darkMode_ ? RGB(102, 231, 160) : RGB(25, 124, 72))
-                                                : (active || darkMode_ ? RGB(255, 145, 145) : RGB(206, 44, 57));
-        const COLORREF subColor = active ? RGB(255, 255, 255)
-                                : unreadError ? colors.danger
-                                : (aiRunning || aiUnreadNotice) ? colors.accent
+        const COLORREF dotColor = cardVisual.loginPending ? (cardVisual.active || darkMode_ ? RGB(255, 214, 110) : RGB(168, 105, 0))
+            : cardVisual.linkConnected ? (cardVisual.active || darkMode_ ? RGB(102, 231, 160) : RGB(25, 124, 72))
+                                       : (cardVisual.active || darkMode_ ? RGB(255, 145, 145) : RGB(206, 44, 57));
+        const COLORREF subColor = cardVisual.active ? RGB(255, 255, 255)
+                                : cardVisual.unreadError ? colors.danger
+                                : cardVisual.aiAccent ? colors.accent
                                 : colors.muted;
         DrawStatusDot(dc, dot, dotColor);
         subtitle.left += Ui::Scale(14);
-        DrawTextSimple(dc, state, subtitle, subColor, smallFont_,
+        DrawTextSimple(dc, cardVisual.stateText, subtitle, subColor, smallFont_,
                        DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
     } else if (item.CtlID == IdCommandList && item.itemID < macro_.Items().size()) {
         const bool ghost = source.itemData == ~ULONG_PTR(0);
@@ -6113,6 +6083,8 @@ void MainWindow::BeginDisconnect(SessionState& session, const std::wstring& fail
     if (macro_.Running() && macro_.Session() == session.id)
         StopCommandSequence(CommandSequenceEnd::Interrupted, L"连接已断开");
     xfer_.CancelSession(session.id); sftp_.CancelSession(session.id);
+    session.sftpInitialLoad = SftpInitialLoadState::NotStarted;
+    session.sftpLastError.clear();
     AiDeviceRequest("release", {{"sessionId", "session-" + std::to_string(session.id)}});
     sessionService_.Unregister("session-" + std::to_string(session.id));
     apiServer_.EnqueueSessions(sessionService_.Ids());
@@ -7587,8 +7559,15 @@ void MainWindow::SwitchSession(size_t index, SessionFocus focus) {
         if (targetTab == SessionSidebarTab::Sftp && canSftp) {
             ShowSftpPanel(true);
             RefreshSftpList();
-            if (!sameVisibleSession && connection_ && connection_->IsConnected() && !sftp_.Busy() &&
-                !RefreshPendingSftpDirectory()) RefreshSftp();
+            if ((!sameVisibleSession || activeSession_->sftpInitialLoad == SftpInitialLoadState::Pending ||
+                 activeSession_->sftpInitialLoad == SftpInitialLoadState::NotStarted) &&
+                connection_ && connection_->IsConnected()) {
+                if (!sftp_.Busy()) {
+                    if (!RefreshPendingSftpDirectory()) RefreshSftp();
+                } else if (activeSession_->sftpInitialLoad == SftpInitialLoadState::NotStarted) {
+                    activeSession_->sftpInitialLoad = SftpInitialLoadState::Pending;
+                }
+            }
         } else if (targetTab == SessionSidebarTab::Xfer) {
             ShowTftpPanel(true);
         } else {
@@ -9884,6 +9863,89 @@ std::wstring MainWindow::ReadCardAlias(const std::wstring& key) const {
     return it == cardAliases_.end() ? std::wstring{} : it->second;
 }
 
+MainWindow::CardVisualSnapshot MainWindow::BuildCardVisual(const NavItem& nav) {
+    CardVisualSnapshot out;
+    out.kind = nav.kind;
+    out.id = nav.id;
+    SessionState* session = (nav.kind == NavItemKind::Session) ? FindSession(nav.id) : nullptr;
+    const bool power = nav.kind == NavItemKind::Power;
+    const AiCardState* aiCard = (nav.kind == NavItemKind::AiCard || nav.kind == NavItemKind::Board)
+        ? FindAiCard(nav.id) : nullptr;
+    const bool ai = aiCard != nullptr;
+    const bool connected = ai ? (!aiCard->boardSmoke && aiCard->pane && aiCard->pane->Connected())
+                         : power ? powerPane_.HasConnection()
+                         : session && !session->disconnecting && !session->disconnected &&
+                               session->connection && session->connection->IsConnected();
+    out.active = boardSmokeVisible_
+                      ? (ai && aiCard->boardSmoke)
+                      : ai ? (aiVisible_ && aiCard->id == activeAiCardId_)
+                      : power ? powerVisible_
+                      : !powerVisible_ && !aiVisible_ && session == activeSession_;
+    out.glyph = ai                              ? ToolbarIcon::Ai
+              : power                           ? ToolbarIcon::Power
+              : session && session->mode == 0   ? ToolbarIcon::Ssh
+              : session && session->mode == 1   ? ToolbarIcon::Serial
+              : session && session->mode == 2   ? ToolbarIcon::Telnet
+              : session && session->mode == 3   ? ToolbarIcon::RemoteSerial
+                                                : ToolbarIcon::Cmd;
+    out.title = ai      ? AiCardTitle(*aiCard)
+              : power   ? (ReadCardAlias(L"power").empty() ? L"IT6332A" : ReadCardAlias(L"power"))
+              : session ? ConnectionCardTitle(*session)
+                        : L"暂无连接";
+    std::wstring state = connected && session && session->mode == 0 && !session->connection->IsAuthenticated()
+        ? L"登录中" : connected ? L"已连接" : L"已断开";
+    bool aiRunning = false;
+    bool aiUnreadNotice = false;
+    bool aiErrorNotice = false;
+    if (aiCard) {
+        const bool running = aiCard->pane && aiCard->pane->TaskRunning();
+        if (running) {
+            aiRunning = true;
+            state = L"运行中…";
+        } else if (aiCard->unreadError) {
+            aiErrorNotice = true;
+            state = L"任务失败";
+        } else if (aiCard->unreadComplete) {
+            aiUnreadNotice = true;
+            state = L"已完成";
+        } else {
+            state = aiCard->boardSmoke ? L"测试工位" : connected ? L"已连接" : L"已断开";
+        }
+    } else if (power) {
+        const auto powerState = powerPane_.ViewState();
+        const auto host = powerState.value("remoteHost", std::string());
+        if (!host.empty()) {
+            state = powerState.value("connected", false) ? L"远程 · " : connected ? L"正在连接 · " : L"远程已断开 · ";
+            state += MultiByteToWide(reinterpret_cast<const std::uint8_t*>(host.data()), host.size(), CP_UTF8);
+        } else if (!connected && powerState.value("unconfirmedPowerOff", false)) {
+            state = L"断开 · 输出未确认(未知)";
+        }
+    }
+    if (session && session->disconnecting) state = L"正在断开…";
+    if (session && pendingReconnectId_ == session->id) state = L"正在重连…";
+    if (session && session->udpRaw && connected)
+        state = session->udpReceived ? L"已接收数据" : L"等待 UDP 数据";
+    const bool sharedSerial = connected && session && session->mode == 1 && session->port;
+    if (connected && session && session->mode == 1)
+        state = sharedSerial ? L"WS " + std::to_wstring(session->port) + L" · 共享" : L"本地可用";
+    if (session && !session->host.empty())
+        state = session->host + L" · " + state;
+    else if (session && session->mode == 4)
+        state = L"本机 · " + state;
+    if (session && session->unreadStatus) {
+        const auto notice = session->lastStatusIsError ? L"新错误" : L"新状态";
+        state = sharedSerial ? state + L" · " + notice : std::wstring(notice) + L" · " + state;
+    }
+    const bool powerWarning = power && !connected &&
+        (powerPane_.ViewState().value("unconfirmedPowerOff", false) || !powerAlert_.empty());
+    out.stateText = std::move(state);
+    out.unreadError = (session && session->unreadStatus && session->lastStatusIsError) || powerWarning || aiErrorNotice;
+    out.aiAccent = aiRunning || aiUnreadNotice;
+    out.linkConnected = power ? powerPane_.ViewState().value("connected", false) : connected;
+    out.loginPending = session && session->mode == 0 && connected && !session->connection->IsAuthenticated();
+    return out;
+}
+
 void MainWindow::RefreshConnectionList() {
     const LRESULT top = SendMessageW(connectionList_, LB_GETTOPINDEX, 0, 0);
     const NavItem topNav = (top >= 0 && static_cast<size_t>(top) < connectionListItems_.size())
@@ -9975,6 +10037,11 @@ void MainWindow::RefreshConnectionList() {
             break;
         }
     }
+    std::vector<CardVisualSnapshot> visuals;
+    visuals.reserve(connectionListItems_.size());
+    for (const auto& nav : connectionListItems_) {
+        visuals.push_back(BuildCardVisual(nav));
+    }
     if (!connectionListItems_.empty()) {
         const LRESULT prevSel = SendMessageW(connectionList_, LB_GETCURSEL, 0, 0);
         const WPARAM desiredSel = boardSmokeVisible_ && !hasSelection
@@ -9988,9 +10055,9 @@ void MainWindow::RefreshConnectionList() {
         if (SendMessageW(connectionList_, LB_GETTOPINDEX, 0, 0) != keepTop) {
             SendMessageW(connectionList_, LB_SETTOPINDEX, keepTop, 0);
         }
-        if (!same) {
+        if (!same || visuals.size() != connectionListVisuals_.size()) {
             InvalidateRect(connectionList_, nullptr, TRUE);
-        } else if (selChanged) {
+        } else {
             auto invalidateRow = [&](LRESULT index) {
                 RECT row{};
                 if (index >= 0 && SendMessageW(connectionList_, LB_GETITEMRECT,
@@ -9998,14 +10065,23 @@ void MainWindow::RefreshConnectionList() {
                     InvalidateRect(connectionList_, &row, FALSE);
                 }
             };
-            invalidateRow(prevSel);
-            invalidateRow(static_cast<LRESULT>(desiredSel));
-        } else {
-            InvalidateRect(connectionList_, nullptr, FALSE);
+            if (selChanged) {
+                invalidateRow(prevSel);
+                invalidateRow(static_cast<LRESULT>(desiredSel));
+            }
+            for (size_t i = 0; i < visuals.size(); ++i) {
+                if (selChanged && (static_cast<LRESULT>(i) == prevSel || static_cast<LRESULT>(i) == static_cast<LRESULT>(desiredSel))) {
+                    continue;
+                }
+                if (visuals[i] != connectionListVisuals_[i]) {
+                    invalidateRow(static_cast<LRESULT>(i));
+                }
+            }
         }
     } else if (!same) {
         InvalidateRect(connectionList_, nullptr, TRUE);
     }
+    connectionListVisuals_ = std::move(visuals);
     RefreshPowerTargets();
     RefreshConnectionActions();
 }
@@ -10756,9 +10832,16 @@ bool MainWindow::RefreshPendingSftpDirectory() {
 }
 
 void MainWindow::RefreshSftp(const std::wstring& directory, bool followTerminal) {
-    if (closing_ || sftp_.Busy() || !activeSession_ || !connection_ || selectedMode_ != 0) return;
+    if (closing_ || !activeSession_ || !connection_ || selectedMode_ != 0) return;
+    if (sftp_.Busy()) {
+        if (activeSession_->sftpInitialLoad == SftpInitialLoadState::NotStarted) {
+            activeSession_->sftpInitialLoad = SftpInitialLoadState::Pending;
+        }
+        return;
+    }
     if (!connection_->IsAuthenticated()) { SetWindowTextW(sftpPath_, L"请先完成 SSH 登录"); return; }
-    if (activeSession_->username.empty()) { SetWindowTextW(sftpPath_, L"SFTP 请使用已保存用户名的 SSH 连接"); return; }
+    if (activeSession_->host.empty()) { SetWindowTextW(sftpPath_, L"SFTP 缺少主机地址，请检查连接配置"); return; }
+    if (activeSession_->username.empty()) { SetWindowTextW(sftpPath_, L"SFTP 缺少用户名（点击 SFTP 标签可补充）"); return; }
     const std::wstring requested = directory.empty() ? sftp_.Directory() : directory;
     if (!followTerminal && !directory.empty() && directory != activeSession_->sftpDirectory)
         activeSession_->sftpFollowTerminal = false;
@@ -10766,7 +10849,10 @@ void MainWindow::RefreshSftp(const std::wstring& directory, bool followTerminal)
     SetSftpBusy(true);
     SetWindowTextW(sftpPath_, L"正在读取…");
     if (!sftp_.List(activeSession_->id, SftpEndpoint(*activeSession_), requested)) {
-        SetSftpBusy(sftp_.Busy()); SetWindowTextW(sftpPath_, sftp_.Directory().c_str());
+        SetSftpBusy(sftp_.Busy());
+        activeSession_->sftpInitialLoad = SftpInitialLoadState::Failed;
+        activeSession_->sftpLastError = L"无法启动 SFTP 目录读取任务";
+        RefreshSftpList();
         AppendStatus(L"无法启动 SFTP 目录读取任务。", true);
     } else if (followTerminal) {
         activeSession_->sftpFollowInFlight = requested;
@@ -10784,7 +10870,24 @@ void MainWindow::RefreshSftpList() {
         if (std::find(selectedNames.begin(), selectedNames.end(), entry.name) != selectedNames.end())
             SendMessageW(sftpList_, LB_SETSEL, TRUE, static_cast<LPARAM>(index));
     }
-    SetWindowTextW(sftpPath_, sftp_.Directory().c_str());
+    std::wstring pathLabel = sftp_.Directory();
+    if (activeSession_ && selectedMode_ == 0 && sftp_.Entries().empty()) {
+        if (!connection_ || !connection_->IsAuthenticated()) {
+            pathLabel = L"请先完成 SSH 登录";
+        } else if (activeSession_->username.empty()) {
+            pathLabel = L"SFTP 缺少用户名（点击 SFTP 标签可补充）";
+        } else if (activeSession_->sftpInitialLoad == SftpInitialLoadState::Failed) {
+            pathLabel = activeSession_->sftpLastError.empty()
+                ? L"读取失败（点击刷新重试）"
+                : L"读取失败：" + activeSession_->sftpLastError;
+        } else if (activeSession_->sftpInitialLoad == SftpInitialLoadState::NotStarted ||
+                   activeSession_->sftpInitialLoad == SftpInitialLoadState::Pending) {
+            pathLabel = L"尚未读取目录（点击刷新）";
+        } else {
+            pathLabel = sftp_.Directory() + L"（空目录）";
+        }
+    }
+    SetWindowTextW(sftpPath_, pathLabel.c_str());
     InvalidateRect(sftpPath_, nullptr, TRUE);
     InvalidateRect(sftpList_, nullptr, TRUE);
     SetSftpBusy(sftp_.Busy());
@@ -11572,32 +11675,47 @@ void MainWindow::HandleSftpMessage(LPARAM) {
         std::exchange(session->sftpFollowInFlight, {}) : std::wstring{};
     if (!result->success) {
         const std::wstring message = result->error.empty() ? L"SFTP 操作失败" : result->error;
+        if (result->kind == SftpMessageKind::List) {
+            session->sftpInitialLoad = SftpInitialLoadState::Failed;
+            session->sftpLastError = message;
+        }
         if (!followDirectory.empty() && !result->canceled && followDirectory == session->terminalDirectory) {
             session->failedSftpFollowDirectory = followDirectory;
         }
         if (active) {
-            if (sftpPanelVisible_) SetWindowTextW(sftpPath_, sftp_.Directory().c_str());
+            if (sftpPanelVisible_) RefreshSftpList();
             if (!followDirectory.empty() && !result->canceled) {
                 AppendStatus(L"终端目录在当前 SFTP 会话中不可访问（" + followDirectory + L"）：" + message, true);
             } else {
                 AppendStatus(message, true);
             }
         } else if (session->logger) session->logger->WriteStatus(message);
-        if (!RefreshPendingSftpDirectory() && active && result->kind == SftpMessageKind::Mutation)
+        if (!RefreshPendingSftpDirectory() && active && result->kind == SftpMessageKind::Mutation) {
             RefreshSftp(sftp_.Directory());
+        } else if (activeSession_ && selectedMode_ == 0 && !sftp_.Busy() &&
+                   activeSession_->sftpInitialLoad == SftpInitialLoadState::Pending) {
+            activeSession_->sftpInitialLoad = SftpInitialLoadState::NotStarted;
+            RefreshSftp(activeSession_->sftpDirectory);
+        }
         return;
     }
     if (result->kind == SftpMessageKind::List) {
+        session->sftpInitialLoad = SftpInitialLoadState::Loaded;
+        session->sftpLastError.clear();
         if (session->sftpDirectory == session->failedSftpFollowDirectory)
             session->failedSftpFollowDirectory.clear();
         if (active) {
             RefreshSftpList();
-            AppendStatus(L"SFTP 目录已刷新", false);
+            AppendStatus(sftp_.Entries().empty() ? L"SFTP 目录已刷新（目录为空）" : L"SFTP 目录已刷新", false);
         }
         if (learnedHomeDirectory && session->pendingSftpDirectory.empty())
             SyncSftpDirectoryFromTerminal(*session);
-        if (!RefreshPendingSftpDirectory() && !active && activeSession_ && selectedMode_ == 0 && !sftp_.Busy())
+        if (!RefreshPendingSftpDirectory() && activeSession_ && selectedMode_ == 0 && !sftp_.Busy() &&
+            (!active || activeSession_->sftpInitialLoad == SftpInitialLoadState::Pending)) {
+            if (activeSession_->sftpInitialLoad == SftpInitialLoadState::Pending)
+                activeSession_->sftpInitialLoad = SftpInitialLoadState::NotStarted;
             RefreshSftp(activeSession_->sftpDirectory);
+        }
     } else if (result->kind == SftpMessageKind::Mutation && active) {
         AppendStatus(L"SFTP 操作完成", false);
         if (!RefreshPendingSftpDirectory()) RefreshSftp(sftp_.Directory());

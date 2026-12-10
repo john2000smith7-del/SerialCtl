@@ -452,6 +452,17 @@ void TestActivityStateMachine(uint16_t testPort) {
     server.Stop();
     Require(server.QueryActivity().state == TftpActivityState::Stopped,
             "Stopped server must return to TftpActivityState::Stopped");
+
+    uint64_t parsedTotal = 0, parsedSent = 0;
+    Require(!TftpServer::ParseProgressTexts(L"", L"0", parsedTotal, parsedSent),
+            "Empty size text in progress control must fail parsing (yields Unknown, not Idle)");
+    Require(!TftpServer::ParseProgressTexts(L"Preparing...", L"0", parsedTotal, parsedSent),
+            "Malformed size text in progress control must fail parsing (yields Unknown, not Idle)");
+    Require(!TftpServer::ParseProgressTexts(L"File size : ", L"0", parsedTotal, parsedSent),
+            "Missing numeric size in progress control must fail parsing (yields Unknown, not Idle)");
+    Require(TftpServer::ParseProgressTexts(L"File size : 4096", L"1024", parsedTotal, parsedSent) &&
+                parsedTotal == 4096 && parsedSent == 1024,
+            "Valid progress texts must parse total and sent bytes");
     std::cout << "[PASS] TftpServer explicit activity state machine verified." << std::endl;
 }
 

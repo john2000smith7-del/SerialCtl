@@ -807,6 +807,21 @@ size_t TftpServer::PublishedCount() const {
     return publishedFiles_.size();
 }
 
+bool TftpServer::ParseProgressTexts(const wchar_t* sizeText, const wchar_t* statsText,
+                                      uint64_t& totalBytes, uint64_t& sentBytes) {
+    if (!sizeText || !statsText || wcsncmp(sizeText, L"File size : ", 12) != 0) {
+        return false;
+    }
+    wchar_t* endPtr = nullptr;
+    const unsigned long long total = wcstoull(sizeText + 12, &endPtr, 10);
+    if (endPtr == sizeText + 12) {
+        return false;
+    }
+    totalBytes = total;
+    sentBytes = wcstoull(statsText, nullptr, 10);
+    return true;
+}
+
 TftpActivitySnapshot TftpServer::QueryActivity() const {
     std::lock_guard<std::mutex> lock(mutex_);
     TftpActivitySnapshot snapshot;
@@ -862,16 +877,21 @@ TftpActivitySnapshot TftpServer::QueryActivity() const {
                 probe.unreadable = true;
                 return TRUE;
             }
-            if (wcsncmp(sizeText, L"File size : ", 12) != 0) return TRUE;
             if (!probe.read(stats, WM_GETTEXT, 128, reinterpret_cast<LPARAM>(statsText), SMTO_ABORTIFHUNG, 10, &length)) {
+                probe.unreadable = true;
+                return TRUE;
+            }
+            uint64_t totalBytes = 0;
+            uint64_t sentBytes = 0;
+            if (!ParseProgressTexts(sizeText, statsText, totalBytes, sentBytes)) {
                 probe.unreadable = true;
                 return TRUE;
             }
             probe.title(hwnd, titleText, 384);
             TftpTransferStatus transfer;
             transfer.transferId = reinterpret_cast<uintptr_t>(hwnd);
-            transfer.totalBytes = wcstoull(sizeText + 12, nullptr, 10);
-            transfer.sentBytes = wcstoull(statsText, nullptr, 10);
+            transfer.totalBytes = totalBytes;
+            transfer.sentBytes = sentBytes;
             transfer.phase = "running";
             transfer.tftpName = WideToMultiByte(titleText, CP_UTF8);
             probe.transfers.push_back(std::move(transfer));

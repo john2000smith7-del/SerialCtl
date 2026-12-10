@@ -620,9 +620,6 @@ void TransferController::Work(const std::shared_ptr<Task>& task) {
                 std::lock_guard<std::mutex> lock(task->textMutex);
                 task->partial.clear();
             }
-            if (task->request.options.direction == Direction::Receive) {
-                CleanupEmptyPartialFile(task->request.path);
-            }
             if (timedOut) {
                 throw std::runtime_error("Transfer engine timed out waiting for Ready");
             }

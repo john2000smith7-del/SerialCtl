@@ -94,6 +94,8 @@ public:
     bool CancelTransfer(uint64_t transferId);
     size_t ActiveTransferCount() const;
     void SetForceUnknownStateForTest(bool force) { forceUnknownForTest_ = force; }
+    static bool ParseProgressTexts(const wchar_t* sizeText, const wchar_t* statsText,
+                                   uint64_t& totalBytes, uint64_t& sentBytes);
 
     // Static helpers to query local IPv4 addresses via runtime-loaded IPHLPAPI with WS2_32 fallback (no static IPHLPAPI import)
     static std::vector<std::string> EnumerateLocalIps();
