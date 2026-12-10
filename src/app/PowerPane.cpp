@@ -1,4 +1,5 @@
 #include "PowerPane.h"
+#include "RemotePowerProtocol.h"
 #include "SerialPorts.h"
 #include "UiStyle.h"
 #include "Win32Helpers.h"
@@ -85,7 +86,6 @@ struct ResourceScan {
     std::atomic<bool> done{false};
     std::atomic<bool> cancel{false};
     int kind = 0;
-    Json usb = Json::array();
     std::vector<SerialPortInfo> ports;
     RemotePowerTarget remote;
     std::wstring error;
@@ -95,8 +95,7 @@ struct ConnectionDialog {
     HFONT font;
     bool dark;
     PowerService *service;
-    HWND kind, resource, port, baud, bits, parity, stop, error, host;
-    Json usb;
+    HWND kind, port, baud, bits, parity, stop, error, host, pairingLabel, pairingCode;
     std::vector<SerialPortInfo> ports; // Indexed exactly as the visible RS232 entries.
     std::wstring preferredPort;        // Preserve the raw COM selection across a refresh.
     std::shared_ptr<ResourceScan> scan;
@@ -120,12 +119,14 @@ PowerPane::~PowerPane() {
 }
 void PowerPane::BeginShutdown() {
     closing_ = true;
+    selfTestCancel_ = true;
     if (const auto run = std::atomic_load(&keywordRun_)) run->Cancel(L"应用正在退出");
     remote_.Detach();
     if (window_) KillTimer(window_, 1);
 }
 void PowerPane::WaitForBackground() {
     for (auto &worker : resourceScanWorkers_) worker.Drain();
+    selfTestWorker_.Drain();
     remote_.Join();
     std::atomic_store(&keywordRun_, std::shared_ptr<PowerKeywordRun>{});
 }
@@ -516,6 +517,9 @@ void PowerPane::Action(int id) {
                 run->Resume();
                 RefreshKeywords();
             }
+        } else if (id == SelfTestId) {
+            if (!UiTryAcquireActionCooldown(Control(SelfTestId), SelfTestId, 300)) return;
+            RunSelfTest();
         }
         Refresh();
     } catch (const std::exception &e) {
@@ -640,6 +644,8 @@ void PowerPane::Refresh() {
     EnableWindow(Control(101), !logExportBusy_ && state_.contains("csvPath"));
     EnableWindow(Control(240), !logExportBusy_ && state_.contains("csvPath"));
     EnableWindow(Control(248), connected && !remote && recoveryEligible_ && !selected.empty());
+    if (Control(SelfTestId))
+        EnableWindow(Control(SelfTestId), connected && !remote && !running && !selfTestRunning_.load() && action_.empty());
     if (recoveryBinding_.is_object() && !RecoveryBinding().value("enabled", false)) {
         recoveryBinding_ = nullptr;
         SendMessageW(Control(248), BM_SETCHECK, BST_UNCHECKED, 0);
@@ -713,12 +719,14 @@ void PowerPane::CreateControls() {
     Child(L"BUTTON", L"测量 CSV", 240, BS_OWNERDRAW);
     Child(L"BUTTON", L"导出日志", 241, BS_OWNERDRAW);
     Child(L"BUTTON", L"允许 AI 恢复关联串口", 248, BS_AUTOCHECKBOX);
+    Child(L"BUTTON", L"一键自检", SelfTestId, BS_OWNERDRAW);
     LoadTask();
     LoadKeywords();
     for (const auto &entry : controls_) {
         const int id = entry.first;
         if (id != Connect && id != Disconnect && id != PowerOn && id != PowerOff && id != Start &&
-            id != Stop && id != Save && id != 44 && id != 248 && !(id >= 90 && id <= 92))
+            id != Stop && id != Save && id != 44 && id != 248 && id != SelfTestId &&
+            !(id >= 90 && id <= 92))
         {
             SetParent(entry.second, body_);
             if (auto frame = reinterpret_cast<HWND>(GetPropW(entry.second, L"SerialCtl.FieldFrame"))) SetParent(frame, body_);
@@ -787,10 +795,10 @@ void PowerPane::Layout() {
     fixed(connected ? Disconnect : Connect, width - d(96), 0, d(96), d(36));
     HDC dc = GetDC(window_); const auto old = SelectObject(dc, font_);
     int x = 0, y = headerHeight + d(12);
-    for (int id = 90; id <= 92; ++id) {
+    for (int id : {90, 91, 92, SelfTestId}) {
         const auto label = Text(Control(id)); SIZE size{};
         GetTextExtentPoint32W(dc, label.c_str(), static_cast<int>(label.size()), &size);
-        const int w = std::min(width, static_cast<int>(size.cx) + d(32));
+        const int w = std::min(width, static_cast<int>(size.cx) + d(28));
         if (x && x + w > width) { x = 0; y += d(44); }
         fixed(id, x, y, w, d(32)); x += w + d(12);
     }
@@ -1006,7 +1014,9 @@ void PowerPane::Paint(HDC dc) {
     icons_.Draw(dc, ToolbarIcon::Power, {0, d(8), d(18), d(26)}, dark_);
     text(L"IT6332A", {d(28),0,r.right-d(108),d(36)}, titleFont_,c.text);
     std::wstring connectionLabel = state_.value("connected", false)
-        ? std::wstring(L"已连接")
+        ? (state_.contains("pairingCode") && !state_["pairingCode"].get<std::string>().empty()
+               ? L"已连接 · 配对码 " + Wide(state_["pairingCode"].get<std::string>())
+               : std::wstring(L"已连接"))
         : state_.value("disconnectReason", std::string()) == "manual"
             ? std::wstring(L"已断开")
             : std::wstring(L"未连接");
@@ -1017,6 +1027,8 @@ void PowerPane::Paint(HDC dc) {
         connectionLabel = (state_.value("remoteLost", false) ? L"远程已断开 · " :
                            state_.value("connected", false) ? L"远程 · " : L"正在连接 · ") +
                           Wide(state_["remoteHost"]);
+        if (state_.value("connected", false) && !remote_.PairingCode().empty())
+            connectionLabel += L" · 配对码 " + Wide(remote_.PairingCode());
         if (state_.value("remoteLost", false)) statusColor = c.danger;
     } else if (!state_.value("connected", false) && state_.value("connectionLost", false)) {
         connectionLabel = L"连接丢失";
@@ -1028,7 +1040,7 @@ void PowerPane::Paint(HDC dc) {
         statusColor = c.danger;
     }
     text(connectionLabel,
-        {narrow ? 0 : d(144), narrow ? d(28) : 0, r.right-d(108), narrow ? d(52) : d(36)}, smallFont_, statusColor);
+        {narrow ? 0 : d(124), narrow ? d(28) : 0, r.right-d(108), narrow ? d(52) : d(36)}, smallFont_, statusColor);
     UiSeparator(dc, 0, r.right, bodyTop_ - d(8), c.border);
     UiSeparator(dc, 0, r.right, footerTop_ - d(8), c.border);
     if (tab_ != 1) {
@@ -1275,6 +1287,15 @@ LRESULT CALLBACK PowerPane::Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         KillTimer(h, 1);
         return 0;
     }
+    if (m == WM_APP + 11) {
+        self->selfTestRunning_ = false;
+        self->Refresh();
+        if (!self->closing_ && !self->selfTestSummary_.empty()) {
+            MessageBoxW(GetAncestor(h, GA_ROOT), self->selfTestSummary_.c_str(), L"电源一键自检",
+                        MB_OK | (self->selfTestPassed_ ? MB_ICONINFORMATION : MB_ICONWARNING));
+        }
+        return 0;
+    }
     if (m == WM_TIMER) {
         HWND focus = GetFocus();
         if (focus && focus != self->lastFocus_ && IsChild(self->body_, focus) && IsWindowVisible(focus)) {
@@ -1498,20 +1519,22 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         add(L"STATIC", L"连接方式", -1, 16, 12, 200);
         data->kind = add(L"COMBOBOX", L"", 100, 16, 40, 404, CBS_DROPDOWNLIST | WS_TABSTOP, 200);
-        for (auto text : {L"USB", L"RS232", L"远程"})
+        for (auto text : {L"RS232 串口", L"远程"})
             SendMessageW(data->kind, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text));
         SendMessageW(data->kind, CB_SETCURSEL, 0, 0);
-        add(L"STATIC", L"设备 / COM 口", 114, 16, 80, 200);
-        data->resource = add(L"COMBOBOX", L"", 101, 16, 108, 300, CBS_DROPDOWNLIST | WS_TABSTOP, 200);
+        add(L"STATIC", L"COM 口", 114, 16, 80, 200);
         data->port = add(L"COMBOBOX", L"", 102, 16, 108, 300, WS_TABSTOP | CBS_DROPDOWNLIST, 200);
         data->host = add(L"EDIT", L"", 115, 16, 108, 300, ES_AUTOHSCROLL | WS_TABSTOP);
         SendMessageW(data->host, EM_SETLIMITTEXT, 15, 0);
         UiSetButtonGlyph(add(L"BUTTON", L"刷新", 103, 328, 108, 92, WS_TABSTOP | BS_OWNERDRAW), UiGlyph::Refresh, L"刷新设备列表");
+        data->pairingLabel = add(L"STATIC", L"配对码", 117, 16, 156, 200);
+        data->pairingCode = add(L"EDIT", L"", 118, 16, 184, 404, ES_UPPERCASE | ES_AUTOHSCROLL | WS_TABSTOP);
+        SendMessageW(data->pairingCode, EM_SETLIMITTEXT, 16, 0);
         add(L"STATIC", L"波特率", 110, 16, 156, 92);
         add(L"STATIC", L"数据位", 111, 120, 156, 92);
         add(L"STATIC", L"校验", 112, 224, 156, 92);
         add(L"STATIC", L"停止位", 113, 328, 156, 92);
-        data->baud = add(L"EDIT", L"9600", 104, 16, 184, 92, ES_NUMBER | WS_TABSTOP);
+        data->baud = add(L"EDIT", L"115200", 104, 16, 184, 92, ES_NUMBER | WS_TABSTOP);
         data->bits = add(L"EDIT", L"8", 105, 120, 184, 92, ES_NUMBER | WS_TABSTOP);
         data->parity = add(L"COMBOBOX", L"", 106, 224, 184, 92, CBS_DROPDOWNLIST | WS_TABSTOP, 120);
         for (auto text : {L"无", L"奇", L"偶"})
@@ -1545,33 +1568,25 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         KillTimer(h, 209);
         const int kind = static_cast<int>(SendMessageW(data->kind, CB_GETCURSEL, 0, 0));
         if (kind != data->scan->kind) return TRUE;
-        if (kind == 2) {
+        if (kind == 1) {
             data->remote = std::move(data->scan->remote);
             const auto message = data->remote.port
-                ? std::wstring(L"已发现 IT6332A · ") + (data->remote.backend == "usb" ? L"USB" : L"RS232") +
-                  L" · " + data->remote.host + L":" + std::to_wstring(data->remote.port)
+                ? std::wstring(L"已发现 IT6332A · RS232 · ") + data->remote.host + L":" +
+                  std::to_wstring(data->remote.port) + L"，请输入配对码后连接"
                 : data->scan->error;
             SetWindowTextW(data->error, message.c_str());
             EnableWindow(GetDlgItem(h, IDOK), data->remote.port != 0);
             EnableWindow(GetDlgItem(h, 103), TRUE);
             return TRUE;
         }
-        HWND combo = kind == 0 ? data->resource : data->port;
+        HWND combo = data->port;
         SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-        if (kind == 0) {
-            data->usb = data->scan->usb;
-            for (const auto &s : data->usb) {
-                const auto text = Wide(s);
-                SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str()));
-            }
-        } else {
-            data->ports = std::move(data->scan->ports);
-            for (const auto &port : data->ports) {
-                const auto label = SerialPortDisplayName(port);
-                SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
-            }
+        data->ports = std::move(data->scan->ports);
+        for (const auto &port : data->ports) {
+            const auto label = SerialPortDisplayName(port);
+            SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
         }
-        if (kind == 1) {
+        if (kind == 0) {
             // Match the detailed terminal list without truncating long USB/driver names.
             const int minimumWidth = MulDiv(300, data->pane->dpi_, 96);
             int droppedWidth = minimumWidth;
@@ -1593,7 +1608,7 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         const bool any = SendMessageW(combo, CB_GETCOUNT, 0, 0) > 0;
         int selected = 0;
-        if (kind == 1 && !data->preferredPort.empty()) {
+        if (kind == 0 && !data->preferredPort.empty()) {
             for (size_t i = 0; i < data->ports.size(); ++i) {
                 if (data->ports[i].port == data->preferredPort) {
                     selected = static_cast<int>(i);
@@ -1632,7 +1647,7 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return TRUE;
         }
         int kind = static_cast<int>(SendMessageW(data->kind, CB_GETCURSEL, 0, 0));
-        if (id == 115 && HIWORD(w) == EN_CHANGE && kind == 2) {
+        if (id == 115 && HIWORD(w) == EN_CHANGE && kind == 1) {
             if (data->scan) data->scan->cancel = true;
             data->scan.reset();
             data->remote = {};
@@ -1651,27 +1666,28 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             constexpr int footer = 324;
             MoveWindow(GetDlgItem(h, IDCANCEL), d(216), d(footer), d(96), d(36), TRUE);
             MoveWindow(GetDlgItem(h, IDOK), d(324), d(footer), d(96), d(36), TRUE);
-            MoveWindow(data->error, d(16), d(kind == 1 ? 220 : 156), d(404), d(kind == 1 ? 44 : 56), TRUE);
+            MoveWindow(data->error, d(16), d(220), d(404), d(44), TRUE);
             MoveWindow(GetDlgItem(h, 116), d(16), d(268), d(404), d(48), TRUE);
             for (int i = 104; i <= 107; ++i)
-                ShowWindow(GetDlgItem(h, i), kind == 1 ? SW_SHOW : SW_HIDE);
+                ShowWindow(GetDlgItem(h, i), kind == 0 ? SW_SHOW : SW_HIDE);
             for (int i = 110; i <= 113; ++i)
-                ShowWindow(GetDlgItem(h, i), kind == 1 ? SW_SHOW : SW_HIDE);
-            ShowWindow(data->resource, kind == 0 ? SW_SHOW : SW_HIDE);
-            ShowWindow(data->port, kind == 1 ? SW_SHOW : SW_HIDE);
-            ShowWindow(data->host, kind == 2 ? SW_SHOW : SW_HIDE);
-            SetWindowTextW(GetDlgItem(h, 114), kind == 2 ? L"远端电脑 IP" : L"设备 / COM 口");
+                ShowWindow(GetDlgItem(h, i), kind == 0 ? SW_SHOW : SW_HIDE);
+            ShowWindow(data->port, kind == 0 ? SW_SHOW : SW_HIDE);
+            ShowWindow(data->host, kind == 1 ? SW_SHOW : SW_HIDE);
+            ShowWindow(data->pairingLabel, kind == 1 ? SW_SHOW : SW_HIDE);
+            ShowWindow(data->pairingCode, kind == 1 ? SW_SHOW : SW_HIDE);
+            SetWindowTextW(GetDlgItem(h, 114), kind == 1 ? L"远端电脑 IP" : L"COM 口");
             const auto refresh = GetDlgItem(h, 103);
-            UiSetButtonGlyph(refresh, UiGlyph::Refresh, kind == 2 ? L"刷新远端电源" : L"刷新设备列表");
-            HWND field = kind == 2 ? data->host : kind == 0 ? data->resource : data->port;
+            UiSetButtonGlyph(refresh, UiGlyph::Refresh, kind == 1 ? L"刷新远端电源" : L"刷新串口列表");
+            HWND field = kind == 1 ? data->host : data->port;
             RECT bounds{};
             GetWindowRect(field, &bounds);
             MapWindowPoints(HWND_DESKTOP, h, reinterpret_cast<POINT *>(&bounds), 2);
             MoveWindow(refresh, d(328), bounds.top, d(92), bounds.bottom - bounds.top, TRUE);
-            if (kind == 2) {
+            if (kind == 1) {
                 EnableWindow(GetDlgItem(h, IDOK), FALSE);
                 EnableWindow(refresh, TRUE);
-                SetWindowTextW(data->error, L"输入远端电脑的 IPv4 地址，然后点击刷新。");
+                SetWindowTextW(data->error, L"输入远端电脑 IPv4 地址，点击刷新后填写配对码。");
                 if (id == 100) return TRUE;
                 const auto host = data->pane->Text(data->host);
                 if (host.empty()) return TRUE;
@@ -1695,8 +1711,8 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 }
                 return TRUE;
             }
-            HWND combo = kind == 0 ? data->resource : data->port;
-            if (kind == 1) {
+            HWND combo = data->port;
+            {
                 const auto index = SendMessageW(data->port, CB_GETCURSEL, 0, 0);
                 if (const auto *selected = SelectedSerialPort(data->ports, index))
                     data->preferredPort = selected->port;
@@ -1708,10 +1724,9 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             EnableWindow(GetDlgItem(h, 103), FALSE);
             auto job = data->scan = std::make_shared<ResourceScan>();
             job->kind = kind;
-            data->pane->resourceScanWorkers_[kind == 0 ? 0 : 1].Retire([job] {
+            data->pane->resourceScanWorkers_[1].Retire([job] {
                 try {
-                    if (job->kind == 0) job->usb = PowerService::UsbResources();
-                    else job->ports = EnumerateSerialPorts();
+                    job->ports = EnumerateSerialPorts();
                 } catch (...) { }
                 job->done = true;
             });
@@ -1724,26 +1739,28 @@ INT_PTR CALLBACK PowerPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         if (id == IDOK) {
             try {
-                if (kind == 2) {
+                if (kind == 1) {
                     if (!data->remote.port || data->remote.host != data->pane->Text(data->host))
                         throw std::runtime_error(u8"请先刷新并确认远端电源");
                     if (data->pane->HasConnection())
                         throw std::runtime_error(u8"请先断开当前电源连接");
+                    auto codeW = data->pane->Text(data->pairingCode);
+                    while (!codeW.empty() && iswspace(codeW.front())) codeW.erase(codeW.begin());
+                    while (!codeW.empty() && iswspace(codeW.back())) codeW.pop_back();
+                    for (auto &ch : codeW) ch = static_cast<wchar_t>(towupper(ch));
+                    const std::string code = WideToMultiByte(codeW, CP_UTF8);
+                    std::atomic_bool pairCancel{false};
+                    RemotePowerClient::VerifyPairing(data->remote, code, pairCancel);
+                    data->remote.pairingCode = code;
                     data->pane->remote_.Attach(data->remote);
                     data->pane->Refresh();
                     UiEndOwnedDialog(h, IDOK);
                     return TRUE;
                 }
-                if (kind != 0 && kind != 1)
-                    throw std::runtime_error("请选择 USB 或 RS232");
-                Json command = {{"type", "connect"}, {"backend", kind == 0 ? "usb" : "serial"}};
-                if (kind == 0) {
-                    auto index = SendMessageW(data->resource, CB_GETCURSEL, 0, 0);
-                    if (index < 0 || static_cast<size_t>(index) >= data->usb.size())
-                        throw std::runtime_error("请选择 USB 设备");
-                    command["resource"] = data->usb[static_cast<size_t>(index)];
-                }
-                if (kind == 1) {
+                if (kind != 0)
+                    throw std::runtime_error("请选择串口或远程连接");
+                Json command = {{"type", "connect"}, {"backend", "serial"}};
+                {
                     const auto index = SendMessageW(data->port, CB_GETCURSEL, 0, 0);
                     const auto *selected = SelectedSerialPort(data->ports, index);
                     if (!selected)
@@ -2046,5 +2063,214 @@ void PowerPane::SaveParamEdits() {
             if (editCurrent_[i]) SendMessageW(editCurrent_[i], EM_SETREADONLY, TRUE, 0);
         }
     }
+}
+
+
+
+void PowerPane::RunSelfTest() {
+    if (selfTestRunning_.load() || !service_ || !state_.value("connected", false) || remote_.Active()) return;
+    selfTestRunning_ = true;
+    selfTestCancel_ = false;
+    selfTestPassed_ = false;
+    selfTestSummary_.clear();
+    Refresh();
+
+    HWND notifyWindow = window_;
+    PowerService *service = service_;
+    selfTestWorker_.Retire([this, notifyWindow, service]() {
+        std::vector<std::wstring> report;
+        int passed = 0, failed = 0;
+        auto logLine = [&](const std::wstring &msg) {
+            service->LogTestEvent(L"[SELF-TEST] " + msg);
+            report.push_back(msg);
+        };
+        auto recordStep = [&](const std::wstring &name, bool ok, const std::wstring &detail) {
+            if (ok) {
+                ++passed;
+                logLine(L"[PASS] " + name + L" : " + detail);
+            } else {
+                ++failed;
+                logLine(L"[FAIL] " + name + L" : " + detail);
+            }
+        };
+        auto waitLocalAction = [&](const Json &command, const std::string &expectedMode = {}) -> Json {
+            const Json accepted = service->Submit(command, {}, expectedMode);
+            if (accepted.contains("error")) {
+                throw std::runtime_error(accepted.at("error").get<std::string>());
+            }
+            const std::string actionId = accepted.at("id").get<std::string>();
+            const auto deadline = GetTickCount64() + 15000;
+            while (GetTickCount64() < deadline && !selfTestCancel_.load()) {
+                Json action = service->Action(actionId);
+                const auto st = action.value("state", std::string());
+                if (st == "completed") return action;
+                if (st == "failed" || st == "canceled")
+                    throw std::runtime_error(action.value("error", std::string("Action " + st)));
+                Sleep(40);
+            }
+            throw std::runtime_error("Local action timed out");
+        };
+
+        logLine(L"=== 开始电源一键自检（本地硬件指令 + 127.0.0.1 远程控制）===");
+        try {
+            // 1. 设备识别与连接状态检查
+            try {
+                const auto st = service->State();
+                const auto idnStr = st.value("identity", std::string());
+                const bool ok = st.value("connected", false) && idnStr.find("IT6332A") != std::string::npos;
+                recordStep(L"1. 设备识别与连接状态", ok, Wide(idnStr));
+            } catch (const std::exception &e) {
+                recordStep(L"1. 设备识别与连接状态", false, Wide(e.what()));
+            }
+
+            // 2. 切换独立模式并回读
+            try {
+                waitLocalAction({{"type", "mode"}, {"mode", "independent"}});
+                const auto m = service->State().value("mode", std::string());
+                recordStep(L"2. 独立模式切换与回读", m == "independent", L"mode=" + Wide(m));
+            } catch (const std::exception &e) {
+                recordStep(L"2. 独立模式切换与回读", false, Wide(e.what()));
+            }
+
+            // 3. 三通道设压限流 (1.0V / 0.1A) 与回读
+            try {
+                Json settings = Json::array();
+                for (int ch : {1, 2, 3})
+                    settings.push_back({{"channels", Json::array({ch})}, {"voltage", 1.0}, {"current", 0.1}});
+                waitLocalAction({{"type", "batch"}, {"mode", "independent"}, {"settings", settings}}, "independent");
+                const auto st = service->State();
+                std::wstring detail;
+                bool ok = true;
+                for (int i = 0; i < 3; ++i) {
+                    const double sv = st["channels"][i].value("setVoltage", -1.0);
+                    const double sa = st["channels"][i].value("setCurrent", -1.0);
+                    if (std::abs(sv - 1.0) > 0.05 || std::abs(sa - 0.1) > 0.05) ok = false;
+                    wchar_t buf[64]{};
+                    swprintf_s(buf, L"CH%d=%.2fV/%.2fA ", i + 1, sv, sa);
+                    detail += buf;
+                }
+                recordStep(L"3. 三通道设压限流与回读", ok, detail);
+            } catch (const std::exception &e) {
+                recordStep(L"3. 三通道设压限流与回读", false, Wide(e.what()));
+            }
+
+            // 4. 本地逐通道上电 -> 空载电压测量(允许0A) -> 下电
+            for (int ch : {1, 2, 3}) {
+                try {
+                    waitLocalAction({{"type", "output"}, {"channels", Json::array({ch})}, {"enabled", true}},
+                                    "independent");
+                    Sleep(1100);
+                    const auto stOn = service->State();
+                    const auto &c = stOn["channels"][ch - 1];
+                    const bool outOn = c.value("output", false);
+                    const double mv = c.value("voltage", 0.0);
+                    const double ma = c.value("current", 0.0);
+                    waitLocalAction({{"type", "output"}, {"channels", Json::array({ch})}, {"enabled", false}},
+                                    "independent");
+                    const auto stOff = service->State();
+                    const bool outOff = !stOff["channels"][ch - 1].value("output", true);
+                    const bool ok = outOn && outOff && mv > 0.5 && ma >= 0.0;
+                    wchar_t buf[128]{};
+                    swprintf_s(buf, L"ON=%d, MEAS=%.3fV/%.3fA(空载允许0A), OFF=%d", outOn ? 1 : 0, mv, ma,
+                               outOff ? 1 : 0);
+                    recordStep(L"4." + std::to_wstring(ch) + L" CH" + std::to_wstring(ch) + L" 本地上下电", ok, buf);
+                } catch (const std::exception &e) {
+                    recordStep(L"4." + std::to_wstring(ch) + L" CH" + std::to_wstring(ch) + L" 本地上下电", false,
+                               Wide(e.what()));
+                }
+            }
+
+            // 5. 127.0.0.1 远程控制配对与闭环测试
+            try {
+                const auto pairingCode = service->State().value("pairingCode", std::string());
+                const auto target = RemotePowerClient::Discover(L"127.0.0.1", selfTestCancel_);
+                RemotePowerClient::VerifyPairing(target, pairingCode, selfTestCancel_);
+                GatewayClient gw;
+                const auto deadline = GetTickCount64() + 5000;
+                TcpAddresses addrs;
+                std::wstring err;
+                if (!ResolveTcpAddresses(L"127.0.0.1", deadline, addrs, err, &selfTestCancel_))
+                    throw std::runtime_error(WideToMultiByte(err, CP_UTF8));
+                gw.ConnectUntil(L"127.0.0.1", target.port, addrs, &selfTestCancel_, deadline);
+
+                auto remoteSubmitAndWait = [&](const Json &cmd) -> Json {
+                    const Json reply = gw.RequestUntil(RemotePowerSubmitOp, "power-1",
+                                                       {{"connectionId", target.connectionId},
+                                                        {"mode", "independent"},
+                                                        {"pairingCode", pairingCode},
+                                                        {"command", cmd}},
+                                                       GetTickCount64() + 5000);
+                    const Json &submit = reply.contains("action") ? reply.at("action") : reply;
+                    if (submit.contains("error"))
+                        throw std::runtime_error(submit.at("error").get<std::string>());
+                    const std::string aid = submit.at("id").get<std::string>();
+                    const auto waitEnd = GetTickCount64() + 15000;
+                    while (GetTickCount64() < waitEnd && !selfTestCancel_.load()) {
+                        const Json actReply = gw.RequestUntil(RemotePowerActionOp, "power-1",
+                                                            {{"id", aid}, {"pairingCode", pairingCode}},
+                                                            GetTickCount64() + 3000);
+                        const Json &act = actReply.contains("action") ? actReply.at("action") : actReply;
+                        const auto st = act.value("state", std::string());
+                        if (st == "completed") return act;
+                        if (st == "failed" || st == "canceled")
+                            throw std::runtime_error(act.value("error", std::string("Remote action " + st)));
+                        Sleep(40);
+                    }
+                    throw std::runtime_error("Remote action timed out");
+                };
+
+                const Json rState0 = gw.RequestUntil(RemotePowerStateOp, "power-1", Json::object(),
+                                                     GetTickCount64() + 3000);
+                const bool rConn = rState0.at("powerState").value("connected", false);
+                remoteSubmitAndWait({{"type", "parameters"},
+                                     {"channels", Json::array({1})},
+                                     {"voltage", 2.0},
+                                     {"current", 0.15}});
+                remoteSubmitAndWait({{"type", "output"}, {"channels", Json::array({1})}, {"enabled", true}});
+                Sleep(1100);
+                const Json rStateOn = gw.RequestUntil(RemotePowerStateOp, "power-1", Json::object(),
+                                                      GetTickCount64() + 3000);
+                const auto &ch1 = rStateOn.at("powerState").at("channels")[0];
+                const bool rOn = ch1.value("output", false);
+                const double rVolt = ch1.value("voltage", 0.0);
+                remoteSubmitAndWait({{"type", "output"}, {"channels", Json::array({1})}, {"enabled", false}});
+                const bool ok = rConn && rOn && rVolt > 1.5;
+                wchar_t buf[192]{};
+                swprintf_s(buf, L"127.0.0.1:%u, 配对码=%s, 远程设2.0V上电=%d, 回读=%.3fV", target.port,
+                           Wide(pairingCode).c_str(), rOn ? 1 : 0, rVolt);
+                recordStep(L"5. 127.0.0.1 远程控制闭环", ok, buf);
+            } catch (const std::exception &e) {
+                recordStep(L"5. 127.0.0.1 远程控制闭环", false, Wide(e.what()));
+            }
+
+            // 6. 归零清理与最终状态校验
+            try {
+                waitLocalAction({{"type", "clear"}});
+                const auto st = service->State();
+                bool ok = true;
+                for (int i = 0; i < 3; ++i) {
+                    if (st["channels"][i].value("output", true) ||
+                        std::abs(st["channels"][i].value("setVoltage", 1.0)) > 0.01 ||
+                        std::abs(st["channels"][i].value("setCurrent", 1.0)) > 0.01)
+                        ok = false;
+                }
+                recordStep(L"6. 归零清理与最终状态校验", ok, L"三通道均已 OFF 且电压/限流归零");
+            } catch (const std::exception &e) {
+                recordStep(L"6. 归零清理与最终状态校验", false, Wide(e.what()));
+            }
+        } catch (const std::exception &e) {
+            recordStep(L"自检异常中止", false, Wide(e.what()));
+        }
+
+        selfTestPassed_ = (failed == 0 && passed > 0);
+        std::wstring summary = L"电源一键自检完成：通过 " + std::to_wstring(passed) + L" 项，失败 " +
+                               std::to_wstring(failed) + L" 项。\n\n";
+        for (const auto &line : report) summary += line + L"\n";
+        summary += L"\n请点击「日志 → 导出日志」保存完整 SCPI 收发日志。";
+        logLine(L"=== 自检结束：通过 " + std::to_wstring(passed) + L" 项，失败 " + std::to_wstring(failed) +
+                L" 项 ===");
+        selfTestSummary_ = std::move(summary);
+        if (!closing_ && IsWindow(notifyWindow)) PostMessageW(notifyWindow, WM_APP + 11, 0, 0);
+    });
 }
 } // namespace serialctl

@@ -5,6 +5,7 @@
 
 namespace serialctl {
 inline constexpr auto RemotePowerStateOp = "power.remote.state";
+inline constexpr auto RemotePowerPairOp = "power.remote.pair";
 inline constexpr auto RemotePowerSubmitOp = "power.remote.submit";
 inline constexpr auto RemotePowerActionOp = "power.remote.action";
 inline constexpr auto RemotePowerReleaseOp = "power.remote.release";

@@ -12165,25 +12165,37 @@ Json MainWindow::ApiRequest(const std::string &op, const std::string &resource, 
     }
     if (closing_)
         return {{"error", {{"code", "APPLICATION_CLOSING"}, {"message", "Application closing"}}}};
-    if (op == RemotePowerStateOp || op == RemotePowerSubmitOp || op == RemotePowerActionOp) {
+    if (op == RemotePowerStateOp || op == RemotePowerPairOp || op == RemotePowerSubmitOp || op == RemotePowerActionOp) {
         const auto source = params.at("source").get<std::string>();
-        if (op == RemotePowerActionOp) {
-            auto action = powerService_.Action(params.at("id"));
-            if (action.value("command", Json::object()).value("source", std::string()) != source)
-                return {{"error", "Remote power action not found"}};
-            return {{"action", std::move(action)}};
-        }
         if (!PowerService::ConnectionAvailable())
             return {{"error", u8"请在电源所在电脑本地解锁 Test。"}};
         auto state = powerService_.State();
         const auto backend = state.value("backend", std::string());
         if (!state.value("connected", false) || !state.contains("connectionId") || (backend != "usb" && backend != "serial"))
-            return {{"error", u8"远端没有已连接的 USB 或 RS232 电源。"}};
+            return {{"error", u8"远端没有已连接的串口电源。"}};
+        const auto expectedCode = state.value("pairingCode", std::string());
+        if (op == RemotePowerPairOp) {
+            const bool idMatch = params.value("connectionId", std::string()) == state.value("connectionId", std::string());
+            const bool codeMatch = !expectedCode.empty() && params.value("pairingCode", std::string()) == expectedCode;
+            if (!idMatch || !codeMatch)
+                return {{"paired", false}, {"error", u8"配对码错误，请核对电源界面显示的配对码。"}};
+            return {{"paired", true}};
+        }
+        if (op == RemotePowerActionOp) {
+            if (!expectedCode.empty() && params.value("pairingCode", std::string()) != expectedCode)
+                return {{"action", {{"state", "failed"}, {"error", u8"配对码无效或已过期，请重新连接。"}}}};
+            auto action = powerService_.Action(params.at("id"));
+            if (action.value("command", Json::object()).value("source", std::string()) != source)
+                return {{"error", "Remote power action not found"}};
+            return {{"action", std::move(action)}};
+        }
         if (op == RemotePowerStateOp) {
-            for (const char *key : {"logPath", "csvPath", "lastConnectDiagnostic", "lastDisconnectActionId"})
+            for (const char *key : {"logPath", "csvPath", "lastConnectDiagnostic", "lastDisconnectActionId", "pairingCode"})
                 state.erase(key);
             return {{"powerState", std::move(state)}};
         }
+        if (!expectedCode.empty() && params.value("pairingCode", std::string()) != expectedCode)
+            return {{"action", {{"error", u8"配对码无效或已过期，请重新连接。"}}}};
         auto command = params.at("command");
         command.erase("requestId");
         command.erase("_connectionId");

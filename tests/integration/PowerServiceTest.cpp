@@ -386,8 +386,8 @@ void TestNativeRecoveryTimingAndCancel() {
     Expect(power.Action(canceled.at("id")).value("state","")=="canceled" && power.State()["channels"][0]["output"]==false,
         "Stopped recovery remains OFF and reports canceled rather than completed");
     auto early=Wait(power,power.Submit({{"type","output"},{"channels",{1}},{"enabled",true}}));
-    Expect(early.value("state","")=="failed" && power.State().value("connected",false) && power.State()["channels"][0]["output"]==false,
-        "Even a direct ON cannot bypass the OFF interval; harmless rejection keeps transport alive");
+    Expect(early.value("state","")=="completed" && power.State().value("connected",false) && power.State()["channels"][0]["output"]==true,
+        "Direct ON succeeds without 10s OFF interval cooldown");
 }
 
 void TestStopDuringRecoveryReadback() {
