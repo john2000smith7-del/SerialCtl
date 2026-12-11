@@ -8,12 +8,14 @@ namespace serialctl::pet {
 enum class Activity { Offline, Connecting, Idle, Thinking, Working, Replying, Done, Failed, Stopped };
 enum class Action { None, Idle, Wave, Boxing, Hop, Dance, Cheer, Listen, Think, Work, Reply, Concern, Settle, Walk,
                     Stretch, Sleep, Groom, Treat };
-enum class Character { Whale, Lulu, Cat };
+enum class Character { Whale, Lulu, Cat, HelloKitty, RedScarfCat };
 inline constexpr unsigned CatPoseBase = 80;
 inline constexpr unsigned CatFramesPerAction = 8;
 inline constexpr unsigned CatActionCount = 6;
+inline constexpr unsigned HelloKittyPoseBase = 200;
+inline constexpr unsigned RedScarfCatPoseBase = 240;
 inline const wchar_t *CharacterName(Character character) {
-    constexpr const wchar_t *names[] = {L"鲸鱼娘", L"水豚噜噜", L"小猫"};
+    constexpr const wchar_t *names[] = {L"鲸鱼娘", L"水豚噜噜", L"小猫", L"Hello Kitty（经典版）", L"红围巾送花猫"};
     return names[static_cast<unsigned>(character)];
 }
 struct PoseAction { Action action; const wchar_t *name; };
@@ -35,8 +37,33 @@ inline CharacterActions ActionsFor(Character character) {
         {Action::Work, L"工作"},
         {Action::Stretch, L"伸懒腰"},
         {Action::Walk, L"走路"}};
+    static constexpr PoseAction helloKitty[] = {
+        {Action::Idle, L"待机"},
+        {Action::Wave, L"扶蝴蝶结鞠躬"},
+        {Action::Walk, L"走路"},
+        {Action::Sleep, L"打盹"},
+        {Action::Listen, L"侧耳倾听"},
+        {Action::Think, L"思考"},
+        {Action::Work, L"敲键盘"},
+        {Action::Reply, L"递便笺"},
+        {Action::Cheer, L"举手庆祝"},
+        {Action::Concern, L"担心"},
+        {Action::Settle, L"暂停"},
+        {Action::Treat, L"递苹果"}};
+    static constexpr PoseAction redScarfCat[] = {
+        {Action::Idle, L"待机"},
+        {Action::Walk, L"慢走"},
+        {Action::Sleep, L"打盹"},
+        {Action::Listen, L"倾听"},
+        {Action::Think, L"思考"},
+        {Action::Work, L"工作"},
+        {Action::Reply, L"递便笺"},
+        {Action::Concern, L"担心"},
+        {Action::Treat, L"送花"}};
     if (character == Character::Lulu) return {lulu, 12, 15};
     if (character == Character::Cat) return {cat, CatActionCount, 0};
+    if (character == Character::HelloKitty) return {helloKitty, 12, 0};
+    if (character == Character::RedScarfCat) return {redScarfCat, 9, 0};
     return {whale, 15, 0};
 }
 inline unsigned CatActionRow(Action action) {
@@ -71,6 +98,12 @@ inline unsigned PoseFor(Character character, Action action) {
         return CatPoseBase + CatActionRow(action) * CatFramesPerAction;
     }
     const auto actions = ActionsFor(character);
+    if (character == Character::HelloKitty || character == Character::RedScarfCat) {
+        const unsigned base = character == Character::RedScarfCat ? RedScarfCatPoseBase : HelloKittyPoseBase;
+        for (unsigned i = 0; i < actions.count; ++i)
+            if (actions.items[i].action == action) return base + i;
+        return base;
+    }
     for (unsigned i = 0; i < actions.count; ++i)
         if (actions.items[i].action == action) return 36 + actions.offset + i;
     return 36 + actions.offset;
@@ -82,7 +115,7 @@ struct Settings {
     int desktopX = -2147483647, desktopY = -2147483647;
     int size = 144, x = 500, y = 500;
     void Normalize() {
-        if (static_cast<unsigned>(character) > static_cast<unsigned>(Character::Cat)) character = Character::Whale;
+        if (static_cast<unsigned>(character) > static_cast<unsigned>(Character::RedScarfCat)) character = Character::Whale;
         if (size != 96 && size != 120 && size != 144)
             size = 96;
         x = std::clamp(x, 0, 1000);
@@ -217,7 +250,8 @@ class Model {
         }
         if (due_ && now >= due_) {
             const auto entrance = settings_.character == Character::Whale ? Action::Boxing :
-                                  settings_.character == Character::Lulu ? Action::Wave : Action::Stretch;
+                                  settings_.character == Character::RedScarfCat ? Action::Treat :
+                                  (settings_.character == Character::Lulu || settings_.character == Character::HelloKitty) ? Action::Wave : Action::Stretch;
             Play(entrance, now, true);
         }
         if (action_ != Action::None && Age(now, actionAt_) >= (action_ == Action::Boxing ? BoxingDuration : 1800)) {
@@ -307,6 +341,113 @@ class Model {
                 break;
             }
             sample.pose = CatPoseFrame(pose, animAge);
+            return sample;
+        }
+        if (settings_.character == Character::HelloKitty) {
+            sample.breath = 1.0;
+            if (action_ != Action::None) {
+                sample.manual = true;
+                sample.opening = opening_;
+                const auto actions = ActionsFor(Character::HelloKitty);
+                sample.pose = PoseFor(Character::HelloKitty, action_);
+                const unsigned idx = sample.pose - HelloKittyPoseBase;
+                sample.label = idx < actions.count ? actions.items[idx].name : L"陪伴中";
+                return sample;
+            }
+            const auto activity = settings_.follow ? activity_ : Activity::Idle;
+            const auto age = Age(now, activityAt_);
+            Action pose = Action::Idle;
+            switch (activity) {
+            case Activity::Offline:
+                sample.label = L"AI 未连接";
+                break;
+            case Activity::Connecting:
+                pose = Action::Listen;
+                sample.label = L"正在连接 AI…";
+                break;
+            case Activity::Thinking:
+                pose = Action::Think;
+                sample.label = L"正在思考…";
+                break;
+            case Activity::Working:
+                pose = Action::Work;
+                sample.label = L"正在处理工具任务…";
+                break;
+            case Activity::Replying:
+                pose = Action::Reply;
+                sample.label = L"正在整理回复…";
+                break;
+            case Activity::Done:
+                if (age < 1200) pose = Action::Cheer;
+                if (age < 5500) sample.label = L"任务已完成";
+                break;
+            case Activity::Failed:
+                pose = Action::Concern;
+                sample.label = L"任务遇到问题，请查看对话";
+                break;
+            case Activity::Stopped:
+                pose = Action::Settle;
+                sample.label = L"任务已停止";
+                break;
+            case Activity::Idle:
+                if (settings_.follow && age >= 45000) pose = Action::Sleep;
+                break;
+            }
+            sample.pose = PoseFor(Character::HelloKitty, pose);
+            return sample;
+        }
+        if (settings_.character == Character::RedScarfCat) {
+            sample.breath = 1.0;
+            if (action_ != Action::None) {
+                sample.manual = true;
+                sample.opening = opening_;
+                const auto actions = ActionsFor(Character::RedScarfCat);
+                const Action chosen = (action_ == Action::Wave || action_ == Action::Cheer) ? Action::Treat : action_;
+                sample.pose = PoseFor(Character::RedScarfCat, chosen);
+                const unsigned idx = sample.pose - RedScarfCatPoseBase;
+                sample.label = idx < actions.count ? actions.items[idx].name : L"陪伴中";
+                return sample;
+            }
+            const auto activity = settings_.follow ? activity_ : Activity::Idle;
+            const auto age = Age(now, activityAt_);
+            Action pose = Action::Idle;
+            switch (activity) {
+            case Activity::Offline:
+                sample.label = L"AI 未连接";
+                break;
+            case Activity::Connecting:
+                pose = Action::Listen;
+                sample.label = L"正在连接 AI…";
+                break;
+            case Activity::Thinking:
+                pose = Action::Think;
+                sample.label = L"正在思考…";
+                break;
+            case Activity::Working:
+                pose = Action::Work;
+                sample.label = L"正在处理工具任务…";
+                break;
+            case Activity::Replying:
+                pose = Action::Reply;
+                sample.label = L"正在整理回复…";
+                break;
+            case Activity::Done:
+                if (age < 1280) pose = Action::Treat;
+                if (age < 5500) sample.label = L"任务已完成";
+                break;
+            case Activity::Failed:
+                pose = Action::Concern;
+                sample.label = L"任务遇到问题，请查看对话";
+                break;
+            case Activity::Stopped:
+                pose = Action::Idle;
+                sample.label = L"任务已停止";
+                break;
+            case Activity::Idle:
+                if (settings_.follow && age >= 45000) pose = Action::Sleep;
+                break;
+            }
+            sample.pose = PoseFor(Character::RedScarfCat, pose);
             return sample;
         }
         sample.breath = 1 + .008 * std::sin(static_cast<double>(now % 4000) * 6.283185307179586 / 4000);

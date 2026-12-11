@@ -48,6 +48,29 @@ int main() {
     Check(dispatcher.PendingBytes(1) == 0);
     Check(!finish());
 
+    // Display-only echo is a FIFO boundary even when its encoding matches RX.
+    Check(dispatcher.Enqueue({1, {'a'}, CP_UTF8, {}, 0}, needsPost));
+    Check(dispatcher.Enqueue({1, {'e'}, CP_UTF8, {}, 0, false, true}, needsPost));
+    Check(dispatcher.Enqueue({1, {'b'}, CP_UTF8, {}, 0}, needsPost));
+    Check(dispatcher.PendingItemCount() == 3 && dispatcher.PendingBytes(1) == 3);
+    begin();
+    auto mixed = dispatcher.PopBatch(1, 3, std::chrono::milliseconds(100));
+    Check(mixed.size() == 3 && mixed[0].IsDeviceOutput() && mixed[1].localEcho && mixed[2].IsDeviceOutput());
+    dispatcher.PrependBatch(std::move(mixed), needsPost);
+    Check(finish());
+    begin();
+    mixed = dispatcher.PopBatch(1, 3, std::chrono::milliseconds(100));
+    Check(mixed.size() == 3 && mixed[0].data == Bytes{'a'} && mixed[1].localEcho && mixed[2].data == Bytes{'b'});
+    Check(!finish());
+    Check(!dispatcher.Enqueue({1, Bytes(SessionReceiveDispatcher::MaxSessionBytes + 1),
+                               CP_UTF8, {}, 0, false, true}, needsPost));
+    Check(!needsPost && dispatcher.TakeOverflow().empty());
+    Check(dispatcher.Enqueue({1, {'e'}, CP_UTF8, {}, 0, false, true}, needsPost));
+    dispatcher.RemoveSession(1);
+    Check(dispatcher.PendingItemCount() == 0 && !dispatcher.HasPending());
+    begin();
+    Check(!finish());
+
     // Test 3: Large chunking (> 16384 bytes)
     Bytes large(30000, 'X');
     dispatcher.Enqueue({2, large, CP_UTF8, "", 200}, needsPost);

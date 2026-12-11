@@ -2,6 +2,9 @@
 #include "AiPetModel.h"
 #include "UiStyle.h"
 #include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace serialctl {
 inline constexpr UINT AiPetMenuRequested = WM_APP + 300;
@@ -27,6 +30,17 @@ class AiPetPane {
     void Shutdown();
     void InitialAnchor(RECT anchor) { initialAnchor_ = anchor; }
 
+    struct ExternalPetClip {
+        std::vector<std::unique_ptr<Gdiplus::Bitmap>> frames;
+        unsigned frameMs = 200;
+        bool loop = true;
+    };
+    struct ExternalPetPack {
+        double anchorY = 231.0;
+        std::unordered_map<std::string, ExternalPetClip> clips;
+        bool loaded = false;
+    };
+
   private:
 #ifdef SERIALCTL_AI_TESTING
     friend struct AiPetPaneTestAccess;
@@ -42,6 +56,8 @@ class AiPetPane {
     void Action(int);
     void SettingsDialog();
     void Changed();
+    void LoadExternalPetPacks();
+    Gdiplus::Bitmap *ResolvePackFrame(std::uint64_t now, double &outAnchorY);
     int D(int n) const {
         return MulDiv(n, dpi_, 96);
     }
@@ -67,5 +83,8 @@ class AiPetPane {
     pet::Sample sample_;
     RECT sprite_{}, menu_{};
     std::unique_ptr<UiResourceBitmap> image_, actionImage_, catImage_;
+    ExternalPetPack whalePack_, luluPack_, kittyPack_, redCatPack_;
+    std::string activeClipKey_;
+    std::uint64_t activeClipStart_ = 0;
 };
 } // namespace serialctl

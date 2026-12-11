@@ -28,6 +28,7 @@ class TransferController {
         // and falls back to the built-in Win7 native --xfer-engine worker.
         std::wstring enginePath;
         std::wstring engineArguments;
+        std::uint32_t startupTimeoutMs = 5000;
     };
     ~TransferController();
     void SetEnginePath(std::wstring path);

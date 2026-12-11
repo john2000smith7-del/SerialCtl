@@ -434,6 +434,38 @@ void TestLiveDirectorySwitchAndPublishLocal(uint16_t testPort) {
     std::cout << "[PASS] Live directory switch, PublishLocal and board smoke read-only mode verified." << std::endl;
 }
 
+void TestActivityStateMachine(uint16_t testPort) {
+    std::cout << "[RUN] Testing TftpServer explicit activity state machine (Stopped/Idle/Unknown)..." << std::endl;
+    TftpServer server;
+    Require(server.QueryActivity().state == TftpActivityState::Stopped,
+            "Stopped server must report TftpActivityState::Stopped");
+    std::wstring err;
+    Require(server.Start("127.0.0.1", testPort, err), "Start server for activity state test");
+    Require(server.QueryActivity().state == TftpActivityState::Idle,
+            "Listening server with no transfers must report TftpActivityState::Idle");
+    server.SetForceUnknownStateForTest(true);
+    Require(server.QueryActivity().state == TftpActivityState::Unknown,
+            "Unreadable progress window must report TftpActivityState::Unknown instead of Idle");
+    server.SetForceUnknownStateForTest(false);
+    Require(server.QueryActivity().state == TftpActivityState::Idle,
+            "Restored progress window must return to TftpActivityState::Idle");
+    server.Stop();
+    Require(server.QueryActivity().state == TftpActivityState::Stopped,
+            "Stopped server must return to TftpActivityState::Stopped");
+
+    uint64_t parsedTotal = 0, parsedSent = 0;
+    Require(!TftpServer::ParseProgressTexts(L"", L"0", parsedTotal, parsedSent),
+            "Empty size text in progress control must fail parsing (yields Unknown, not Idle)");
+    Require(!TftpServer::ParseProgressTexts(L"Preparing...", L"0", parsedTotal, parsedSent),
+            "Malformed size text in progress control must fail parsing (yields Unknown, not Idle)");
+    Require(!TftpServer::ParseProgressTexts(L"File size : ", L"0", parsedTotal, parsedSent),
+            "Missing numeric size in progress control must fail parsing (yields Unknown, not Idle)");
+    Require(TftpServer::ParseProgressTexts(L"File size : 4096", L"1024", parsedTotal, parsedSent) &&
+                parsedTotal == 4096 && parsedSent == 1024,
+            "Valid progress texts must parse total and sent bytes");
+    std::cout << "[PASS] TftpServer explicit activity state machine verified." << std::endl;
+}
+
 } // namespace
 
 int main() {
@@ -447,6 +479,7 @@ int main() {
     TestBindAddressValidationAndRestart(16981);
     TestLocalDirectoryServing(16982);
     TestLiveDirectorySwitchAndPublishLocal(16983);
+    TestActivityStateMachine(16984);
     WSACleanup();
     std::cout << "=== tftp32 Integration Tests PASSED ===" << std::endl;
     return 0;

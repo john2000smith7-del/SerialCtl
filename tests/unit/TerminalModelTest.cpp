@@ -732,6 +732,29 @@ int main() {
     TestFullScreenCompatibilitySequences();
     TestBackgroundColorErase();
     TestPetaLinuxRebootUartGlitchRecovery();
+    for (const wchar_t* mode : {L"47", L"1047"}) {
+        serialctl::TerminalModel uefi(80, 24);
+        uefi.Feed(L"Booting...\r\n", L"");
+        // Enter UEFI menu via ?47h / ?1047h, render inverse-highlighted item, refresh, and exit without ESC[0m.
+        uefi.Feed(std::wstring(L"\x1b[?") + mode + L"h\x1b[2J\x1b[H\x1b[7;33;44m> Boot Linux\x1b[2;1H  Setup", L"");
+        Expect(uefi.AlternateScreen(), "UEFI menu must run in alternate screen");
+        const auto menuLine = uefi.DisplayLine(0);
+        Expect(menuLine.cells[0].attributes.inverse &&
+                   menuLine.cells[0].attributes.foreground.kind == serialctl::TerminalColor::Kind::Indexed &&
+                   menuLine.cells[0].attributes.foreground.index == 3 &&
+                   menuLine.cells[0].attributes.background.kind == serialctl::TerminalColor::Kind::Indexed &&
+                   menuLine.cells[0].attributes.background.index == 4,
+               "UEFI menu highlight must preserve inverse and colors inside alternate screen");
+        // Refresh menu leaving inverse active on the selected row, then exit alternate screen without SGR reset.
+        uefi.Feed(std::wstring(L"\x1b[1;1H\x1b[7m> Boot Linux\x1b[?") + mode + L"l", L"");
+        Expect(!uefi.AlternateScreen(), "exiting UEFI ?47l/?1047l must return to primary screen");
+        uefi.Feed(L"ifconfig\r\neth0: UP\r\n", L"");
+        const auto ifcfgLine = uefi.DisplayLine(1);
+        Expect(!ifcfgLine.cells[0].attributes.inverse &&
+                   ifcfgLine.cells[0].attributes.foreground.kind == serialctl::TerminalColor::Kind::Default &&
+                   ifcfgLine.cells[0].attributes.background.kind == serialctl::TerminalColor::Kind::Default,
+               "Linux output after ?47l/?1047l must restore primary attributes instead of leaking inverse");
+    }
     if (failures == 0) std::cout << "Terminal model tests passed\n";
     return failures == 0 ? 0 : 1;
 }

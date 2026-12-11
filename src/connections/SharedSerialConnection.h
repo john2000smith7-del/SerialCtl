@@ -1,6 +1,7 @@
 #pragma once
 #include "Connection.h"
 #include "GatewayClient.h"
+#include "TestHelperSerial.h"
 #include <atomic>
 #include <thread>
 #include <condition_variable>
@@ -9,6 +10,7 @@
 namespace serialctl {
 class SharedSerialConnection final : public IConnection {
   public:
+    static constexpr const char* TestHelperInstanceId = "testhelper";
     SharedSerialConnection(std::wstring host, std::uint16_t port, std::wstring serialName, std::string instance = {})
         : host_(std::move(host)), port_(port), serialName_(std::move(serialName)),
           expectedInstance_(std::move(instance)) {}
@@ -24,6 +26,8 @@ class SharedSerialConnection final : public IConnection {
     void CancelStart() override {
         cancel_ = true;
         client_.Cancel();
+        if (testHelper_)
+            testHelper_->Cancel();
     }
     void Stop() override;
     bool Send(const Bytes &, std::wstring &) override;
@@ -32,7 +36,7 @@ class SharedSerialConnection final : public IConnection {
     bool SendTransferWire(const std::string&,const Bytes&,std::wstring&) override;
     bool EndTransferWire(const std::string&,std::wstring&) override;
     bool IsConnected() const override {
-        return connected_;
+        return connected_ || (testHelper_ && testHelper_->IsConnected());
     }
 
   private:
@@ -49,6 +53,7 @@ class SharedSerialConnection final : public IConnection {
     std::set<std::string> pendingRpc_;
     std::map<std::string,nlohmann::json> rpcReplies_;
     std::string transferToken_;
+    std::unique_ptr<TestHelperSerialSession> testHelper_;
     std::thread reader_;
     DataCallback data_;
     StatusCallback status_;

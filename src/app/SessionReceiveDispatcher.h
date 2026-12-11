@@ -18,6 +18,9 @@ struct ReceivedItem {
     std::string source; // empty for output, nonempty for accepted input
     std::int64_t arrival = 0;
     bool clearScreen = false;
+    bool localEcho = false; // Display-only UTF-8, neither device output nor accepted input.
+
+    bool IsDeviceOutput() const { return !clearScreen && !localEcho && source.empty(); }
 };
 
 class SessionReceiveDispatcher {
@@ -41,7 +44,7 @@ public:
     // notification or call NotificationFailed().
     bool Enqueue(ReceivedItem item, bool &needsPost) {
         needsPost = false;
-        if (item.source.empty() && item.data.size() > MaxChunkSize) {
+        if (item.IsDeviceOutput() && item.data.size() > MaxChunkSize) {
             bool accepted = true;
             for (size_t offset = 0; offset < item.data.size(); offset += MaxChunkSize) {
                 const auto end = std::min(offset + MaxChunkSize, item.data.size());
@@ -236,15 +239,14 @@ private:
         const bool newSession = byteEntry == receivedBytes_.end();
         const bool accepted = !(bytes + item.data.size() > MaxSessionBytes ||
             (newSession && receivedBytes_.size() >= MaxSessions) || pendingItems_ >= MaxTotalItems);
-        if (!accepted && !item.clearScreen) {
+        if (!accepted && !item.clearScreen && !item.localEcho) {
             overflow_.insert(id);
             ++overflowEvents_;
         } else if (accepted) {
             receivedBytes_[id] = bytes + item.data.size();
             pendingBytes_ += item.data.size();
             auto& queue = received_[id];
-            if (!queue.empty() && !item.clearScreen && !queue.back().clearScreen &&
-                item.source.empty() && queue.back().source.empty() &&
+            if (!queue.empty() && item.IsDeviceOutput() && queue.back().IsDeviceOutput() &&
                 queue.back().codePage == item.codePage &&
                 queue.back().data.size() + item.data.size() <= MaxChunkSize) {
                 queue.back().data.insert(queue.back().data.end(), item.data.begin(), item.data.end());

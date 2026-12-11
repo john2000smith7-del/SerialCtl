@@ -77,7 +77,8 @@ bool TerminalParseScheduler::Enqueue(const std::shared_ptr<Context>& context, By
 }
 
 bool TerminalParseScheduler::EnqueueText(const std::shared_ptr<Context>& context, std::wstring text,
-                                         std::wstring timestamp, bool observe, std::wstring statusAfter) {
+                                         std::wstring timestamp, bool observe, std::wstring statusAfter,
+                                         TextRole role) {
     if (!context || text.empty()) return false;
     const size_t bytes = text.size() * sizeof(wchar_t);
     {
@@ -96,6 +97,7 @@ bool TerminalParseScheduler::EnqueueText(const std::shared_ptr<Context>& context
         job.sequence = ++context->nextSequence;
         job.observe = observe;
         job.statusAfter = std::move(statusAfter);
+        job.textRole = role;
         context->jobs.push_back(std::move(job));
         pendingBytes_ += bytes;
         highWaterBytes_ = (std::max)(highWaterBytes_, pendingBytes_);
@@ -255,15 +257,19 @@ void TerminalParseScheduler::Worker() {
                             Clock::now() - decodeStart).count());
                     }
                     const auto parseStart = Clock::now();
-                    auto feedResult = context->model.Feed(decoded, job.timestamp);
+                    const bool localEcho = job.textRole == TextRole::LocalEcho;
+                    auto feedResult = localEcho ? context->model.FeedLocalEcho(decoded, job.timestamp)
+                                                : context->model.Feed(decoded, job.timestamp);
                     update->parseUsec += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
                         Clock::now() - parseStart).count());
                     if (!feedResult.logText.empty()) update->logEntries.push_back({false, feedResult.logText});
                     if (!job.statusAfter.empty()) update->logEntries.push_back({true, std::move(job.statusAfter)});
                     MergeResult(update->result, std::move(feedResult));
-                    update->decoded += decoded;
-                    if (job.observe) update->observedDecoded += decoded;
-                    if (!job.timestamp.empty()) update->timestamp = job.timestamp;
+                    if (!localEcho) {
+                        update->decoded += decoded;
+                        if (job.observe) update->observedDecoded += decoded;
+                        if (!job.timestamp.empty()) update->timestamp = job.timestamp;
+                    }
                     if (job.arrival) update->arrival = job.arrival;
                     update->inputBytes += job.data.size();
                     update->sequence = job.sequence;

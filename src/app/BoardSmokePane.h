@@ -57,7 +57,6 @@ private:
     HWND window_ = nullptr, repo_ = nullptr, ref_ = nullptr, ai_ = nullptr, serial_ = nullptr, power_ = nullptr;
     HWND title_ = nullptr, repoLabel_ = nullptr, refLabel_ = nullptr, address_ = nullptr, hint_ = nullptr;
     HWND action_ = nullptr, status_ = nullptr, stages_ = nullptr, log_ = nullptr;
-    HWND server_ = nullptr;
     ToolbarIcons caseIcons_;
     std::vector<std::pair<size_t, int>> caseRows_;
     size_t expandedCase_ = SIZE_MAX;

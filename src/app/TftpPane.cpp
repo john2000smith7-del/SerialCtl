@@ -441,9 +441,12 @@ void TftpPane::Refresh() {
     }
 
     const bool listening = server_->IsListening();
-    transfers_ = listening ? server_->ListTransfers() : std::vector<TftpTransferStatus>{};
+    const auto activity = listening ? server_->QueryActivity() : TftpActivitySnapshot{};
+    transfers_ = std::move(activity.transfers);
     std::wstring progress = L"传输进度";
-    if (transfers_.size() == 1) {
+    if (activity.state == TftpActivityState::Unknown) {
+        progress = L"状态未知";
+    } else if (transfers_.size() == 1) {
         const auto& transfer = transfers_.front();
         progress = std::to_wstring(transfer.sentBytes);
         if (transfer.totalBytes) progress += L" / " + std::to_wstring(transfer.totalBytes);

@@ -157,6 +157,70 @@ struct AiPetPaneTestAccess {
                 }
             Check(opaqueOld == 0, "Legacy cat sprite must be deleted from ai-pet-actions.png");
         }
+        {
+            Check(pane.whalePack_.loaded && pane.luluPack_.loaded &&
+                  pane.kittyPack_.loaded && pane.redCatPack_.loaded,
+                  "Expected all 4 external pet asset packs to load from local-pet-assets/packs");
+            for (const auto ch : {pet::Character::Whale, pet::Character::Lulu,
+                                  pet::Character::HelloKitty, pet::Character::RedScarfCat}) {
+                auto prefs = pane.Preferences();
+                prefs.character = ch;
+                prefs.opening = false;
+                for (const int sz : {96, 120, 144}) {
+                    prefs.size = sz;
+                    pane.model_.Configure(prefs, 700);
+                    pane.model_.Stop(700);
+                    pane.model_.SetActivity(pet::Activity::Working, 700);
+                    pane.sample_ = pane.model_.At(860);
+                    pane.walking_ = false;
+                    pane.Theme(false);
+                    SetWindowPos(pane.Handle(), nullptr, 0, 0, 220, pane.DesiredHeight(), SWP_NOZORDER | SWP_SHOWWINDOW);
+                    const std::wstring prefix = L"pack-" + std::to_wstring(static_cast<int>(ch)) + L"-" + std::to_wstring(sz);
+                    ui_test::SaveUiEvidence(pane.Handle(), prefix + L"-light.png", [&](HDC dc) { pane.Paint(dc); });
+                    if (sz == 144) {
+                        pane.Theme(true);
+                        ui_test::SaveUiEvidence(pane.Handle(), prefix + L"-dark.png", [&](HDC dc) { pane.Paint(dc); });
+                    }
+                }
+            }
+            // Whale retains original Boxing from built-in spritesheet
+            {
+                auto prefs = pane.Preferences();
+                prefs.character = pet::Character::Whale;
+                prefs.opening = false;
+                pane.model_.Configure(prefs, 900);
+                pane.model_.Play(pet::Action::Boxing, 900);
+                pane.sample_ = pane.model_.At(5200);
+                double anchor = 0;
+                Check(pane.ResolvePackFrame(5200, anchor) == nullptr, "Whale Boxing must retain built-in spritesheet");
+            }
+            // Hello Kitty greet bow & Red Scarf Cat gift
+            {
+                auto prefs = pane.Preferences();
+                prefs.character = pet::Character::HelloKitty;
+                prefs.opening = false;
+                pane.model_.Configure(prefs, 900);
+                pane.model_.Play(pet::Action::Wave, 900);
+                pane.sample_ = pane.model_.At(1350);
+                pane.Theme(false);
+                ui_test::SaveUiEvidence(pane.Handle(), L"pack-kitty-greet.png", [&](HDC dc) { pane.Paint(dc); });
+                prefs.character = pet::Character::RedScarfCat;
+                pane.model_.Configure(prefs, 900);
+                pane.model_.Play(pet::Action::Treat, 900);
+                pane.sample_ = pane.model_.At(1350);
+                ui_test::SaveUiEvidence(pane.Handle(), L"pack-redcat-gift.png", [&](HDC dc) { pane.Paint(dc); });
+            }
+            SetEnvironmentVariableW(L"SERIALCTL_PET_PACKS_DIR", L"C:\\serialctl-missing-pet-packs");
+            pane.LoadExternalPetPacks();
+            Check(!pane.whalePack_.loaded && !pane.luluPack_.loaded &&
+                  !pane.kittyPack_.loaded && !pane.redCatPack_.loaded,
+                  "Missing external pet packs must fall back cleanly");
+            SetEnvironmentVariableW(L"SERIALCTL_PET_PACKS_DIR", nullptr);
+            pane.LoadExternalPetPacks();
+            Check(pane.whalePack_.loaded && pane.luluPack_.loaded &&
+                  pane.kittyPack_.loaded && pane.redCatPack_.loaded,
+                  "Restoring external pet packs must reload all 4 packs");
+        }
     }
     static void Run(AiPetPane &pane, HWND parent) {
         const auto original = pane.Preferences();

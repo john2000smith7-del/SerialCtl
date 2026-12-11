@@ -52,10 +52,11 @@ int main() {
         {
             ServerSettings gatewayDefaults;
             Require(gatewayDefaults.provider == AiProvider::Codex &&
-                        gatewayDefaults.connectionMode == AiConnectionMode::Gateway &&
+                        gatewayDefaults.connectionMode == AiConnectionMode::RemoteSsh &&
                         gatewayDefaults.gatewayBaseUrl == DefaultGatewayBaseUrl &&
                         gatewayDefaults.gatewayModel == DefaultGatewayModel,
-                    "ServerSettings must default to Codex and AI Gateway mode");
+                    "ServerSettings must default to Codex and Remote SSH mode");
+            gatewayDefaults.connectionMode = AiConnectionMode::Gateway;
             Require(!ValidateServer(gatewayDefaults, validation),
                     "Gateway mode must reject empty API key");
             gatewayDefaults.gatewayApiKey = L"sk-test-123";

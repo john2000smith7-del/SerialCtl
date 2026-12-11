@@ -59,6 +59,8 @@ public:
     Control RunControl() const { return control_.load(); }
     void Join();
     bool Running() const { return running_.load(); }
+    bool UsesBoardHardware() const { return Running() && reservedSerialId_ != 0; }
+    bool UsesSerial(std::uint64_t id) const { return UsesBoardHardware() && reservedSerialId_ == id; }
     void Observe(std::uint64_t id, const Bytes&);
     bool Snapshot(View&) const;
     static const wchar_t* StateText(State);
@@ -91,6 +93,7 @@ private:
     std::atomic<Control> control_{Control::Running};
     bool writingFirmware_ = false; // Guarded by rxMutex_.
     std::atomic<std::uint64_t> serialId_{0};
+    std::uint64_t reservedSerialId_ = 0; // UI thread; includes preparation and cleanup.
     std::thread worker_;
     mutable std::mutex viewMutex_;
     View view_;

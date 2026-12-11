@@ -55,9 +55,10 @@ public:
                                     LogSink log = {});
     bool Enqueue(const std::shared_ptr<Context>&, Bytes data, unsigned codePage,
                  std::wstring timestamp, std::int64_t arrival = 0, bool observe = true);
+    enum class TextRole { TerminalText, LocalEcho };
     bool EnqueueText(const std::shared_ptr<Context>&, std::wstring text,
                      std::wstring timestamp, bool observe = false,
-                     std::wstring statusAfter = {});
+                     std::wstring statusAfter = {}, TextRole role = TextRole::TerminalText);
     std::uint64_t Resize(const std::shared_ptr<Context>&, int columns, int rows, bool wrap);
     enum class ClearMode { All, Scrollback, Screen };
     std::uint64_t Clear(const std::shared_ptr<Context>&, ClearMode mode = ClearMode::All);
@@ -95,6 +96,7 @@ public:
             std::int64_t arrival = 0;
             std::uint64_t sequence = 0;
             bool observe = true;
+            TextRole textRole = TextRole::TerminalText;
             int columns = 0;
             int rows = 0;
             bool wrap = true;

@@ -129,12 +129,30 @@ void TerminalModel::HandleOsc(TerminalFeedResult& result) {
 }
 
 TerminalFeedResult TerminalModel::Feed(const std::wstring& text, const std::wstring& timestamp) {
+    return Feed(text, timestamp, false);
+}
+
+TerminalFeedResult TerminalModel::FeedLocalEcho(const std::wstring& text, const std::wstring& timestamp) {
+    return Feed(text, timestamp, true);
+}
+
+TerminalFeedResult TerminalModel::Feed(const std::wstring& text, const std::wstring& timestamp, bool localEcho) {
     ++revision_;
     const auto oldDisplayCount = !lineWrapView_ && !alternateScreen_ ? LogicalDisplayLineCount() : 0;
     projectionDirty_ = true;
     if (!text.empty()) resizeHistoryLines_ = 0;
     TerminalFeedResult result;
+    const auto savedLastPrinted = lastPrintedCharacter_;
+    const bool savedLogAtLineStart = logAtLineStart_;
     for (const wchar_t character : text) {
+        // Do not enter or finish a pending device VT sequence with local text.
+        if (localEcho) {
+            if (character == L'\r' || character == L'\n' || character == L'\t')
+                ControlCharacter(character, timestamp, result);
+            else if (character >= 0x20 && !(character >= 0x7f && character <= 0x9f))
+                PutCharacter(character, timestamp, result, false);
+            continue;
+        }
         switch (parserState_) {
         case ParserState::Ground:
             if (character == 0x9b) {
@@ -250,6 +268,11 @@ TerminalFeedResult TerminalModel::Feed(const std::wstring& text, const std::wstr
             break;
         }
     }
+    if (localEcho) {
+        lastPrintedCharacter_ = savedLastPrinted;
+        logAtLineStart_ = savedLogAtLineStart;
+        result.logText.clear();
+    }
     if (!lineWrapView_ && !alternateScreen_) {
         projectionDirty_ = true;
         const auto count = LogicalDisplayLineCount();
@@ -259,9 +282,9 @@ TerminalFeedResult TerminalModel::Feed(const std::wstring& text, const std::wstr
 }
 
 void TerminalModel::PutCharacter(
-    wchar_t character, const std::wstring& timestamp, TerminalFeedResult& result) {
+    wchar_t character, const std::wstring& timestamp, TerminalFeedResult& result, bool mapGraphics) {
     Screen& screen = ActiveScreen();
-    character = MapSpecialGraphics(character);
+    if (mapGraphics) character = MapSpecialGraphics(character);
     const int width = IsWideCharacter(character) ? 2 : 1;
     if (screen.wrapPending || screen.cursorColumn + width > columns_) {
         if (autoWrap_) {
@@ -822,6 +845,7 @@ void TerminalModel::SwitchAlternateScreen(bool enabled, bool saveCursor) {
             (cursorVisible_ ? 8u : 0u) | (applicationCursorKeys_ ? 16u : 0u) |
             (bracketedPaste_ ? 32u : 0u) | (sgrMouse_ ? 64u : 0u) | (alternateScroll_ ? 128u : 0u) |
             (static_cast<unsigned>(mouseTracking_) << 8);
+        primaryAlternateEntryAttributes_ = attributes_;
         if (saveCursor) {
             primary_.savedRow = primary_.cursorRow;
             primary_.savedColumn = primary_.cursorColumn;
@@ -840,6 +864,7 @@ void TerminalModel::SwitchAlternateScreen(bool enabled, bool saveCursor) {
         sgrMouse_ = (primaryModes_ & 64) != 0;
         alternateScroll_ = (primaryModes_ & 128) != 0;
         mouseTracking_ = static_cast<int>(primaryModes_ >> 8);
+        attributes_ = primaryAlternateEntryAttributes_;
         if (saveCursor) {
             primary_.cursorRow = std::max(0, std::min(rows_ - 1, primary_.savedRow));
             primary_.cursorColumn = std::max(0, std::min(columns_ - 1, primary_.savedColumn));
@@ -1173,6 +1198,7 @@ void TerminalModel::Reset() {
     lastPrintedCharacter_ = 0;
     attributes_ = {};
     savedAttributes_ = {};
+    primaryAlternateEntryAttributes_ = {};
     parserState_ = ParserState::Ground;
     csiBuffer_.clear();
     oscBuffer_.clear(); oscOverflow_ = false;

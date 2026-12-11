@@ -340,10 +340,12 @@ void TestResponsesSseAndModels() {
                 "event: response.output_text.delta\n"
                 "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello \"}\n\n"
                 "event: response.output_text.delta\n"
-                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Gateway!\"}\n\n"
+                u8"data: {\"type\":\"response.output_text.delta\",\"delta\":\"Gateway! 中文 □ → ✓ ⚠️ A B 🚀 \\uD83D\\uDE80 �\"}\n\n"
                 "event: response.completed\n"
                 "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n";
-            return {200, "OK", "text/event-stream", {sse}};
+            const auto split = sse.find(u8"🚀");
+            return {200, "OK", "text/event-stream", {sse.substr(0, split + 1), sse.substr(split + 1, 1),
+                                                       sse.substr(split + 2, 1), sse.substr(split + 3)}};
         }
         return {404, "Not Found", "application/json", {"{\"error\":{\"message\":\"Not found\"}}"}};
     });
@@ -365,9 +367,15 @@ void TestResponsesSseAndModels() {
     Require(session.Request(Operation::NewConversation, 2, {{"cwd", "D:\\ws"}}), "NewConversation failed");
     const auto started = collector.WaitFor([](const Json &e) { return e.value("token", Json()) == 2; });
     const std::string cid = started["result"]["conversationId"].get<std::string>();
+    serialctl::ai::GatewayAiClient another;
+    Require(!cid.empty() && another.NewConversation("", "") != cid &&
+            another.RestoreConversation("gw-conv-1", "") == "gw-conv-1", "New IDs must not collide; legacy IDs must restore unchanged");
 
     Require(session.Request(Operation::StartTask, 3, {{"conversationId", cid}, {"text", "Say hi"}}),
             "StartTask failed");
+    collector.WaitFor([&](const Json &e) {
+        return e.value("event", "") == "gatewayPromptAccepted" && e.value("conversationId", "") == cid;
+    });
     collector.WaitFor([](const Json &e) {
         return e.value("event", "") == "thinkingDelta" && e.value("text", "") == "Thinking...";
     });
@@ -375,7 +383,8 @@ void TestResponsesSseAndModels() {
         return e.value("event", "") == "textDelta" && e.value("text", "") == "Hello ";
     });
     collector.WaitFor([](const Json &e) {
-        return e.value("event", "") == "textComplete" && e.value("final", false) && e.value("text", "") == "Hello Gateway!";
+        return e.value("event", "") == "textComplete" && e.value("final", false) &&
+               e.value("text", "") == u8"Hello Gateway! 中文 □ → ✓ ⚠️ A B 🚀 🚀 �";
     });
     collector.WaitFor([](const Json &e) {
         return e.value("event", "") == "taskFinished" && e.value("status", "") == "completed";
@@ -599,8 +608,13 @@ void TestMidStreamCancel() {
 
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
     try {
+        if (argc == 2 && std::string_view(argv[1]) == "--sse-unicode") {
+            TestResponsesSseAndModels();
+            std::cout << "[PASS] Loopback Responses SSE: Unicode, JSON surrogate escapes, legacy IDs and acceptance event\n";
+            return 0;
+        }
         TestCredentialRoundTrip();
         TestResponsesSseAndModels();
         TestChatCompletionsFallbackAndTools();

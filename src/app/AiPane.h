@@ -40,6 +40,7 @@ class AiPane {
                              std::wstring &username, std::wstring &password) const;
     bool WorkspaceIsLocal() const { return workspaceIsLocal_; }
     std::wstring WorkspaceDisplayName() const;
+    std::wstring CardAliasIdentity() const;
     ai::AiProvider Provider() const { return settings_.provider; }
     HWND Handle() const {
         return window_;
@@ -180,6 +181,7 @@ class AiPane {
     bool Request(ai::Operation, Json, const std::string &purpose);
     void Reply(const Json &, Json, bool success = true);
     void StartTurn();
+    void AcceptSubmittedPrompt();
     void FinishRemoteWorkspaceSnapshot();
     void NewConversation();
     bool ChooseWorkspace();
@@ -202,7 +204,7 @@ class AiPane {
     void UpdateActions();
     void ShowHistory();
     void RememberThread(const std::string &, const std::wstring &);
-    Json History() const;
+    Json History(bool strict = false) const;
     bool Copy(const std::wstring &, const wchar_t *successNotice = L"已复制选中文字");
     TextPoint HitText(POINT) const;
     std::wstring HitLink(POINT) const;
@@ -260,6 +262,8 @@ class AiPane {
     std::string attachmentDirectory_;
     Json attachmentImagePaths_ = Json::array();
     std::wstring submittedDraft_;
+    std::wstring submittedInput_;
+    bool awaitingPromptAcceptance_ = false;
     ULONGLONG attachmentDeadline_ = 0;
     bool keepDirectoryDropdownOpen_ = false;
     std::wstring requestedAccess_ = L"Full Access", effectiveAccess_ = L"待验证";
@@ -291,7 +295,8 @@ class AiPane {
     std::wstring pressedLink_;
     size_t draggedBlockMessage_ = SIZE_MAX, draggedBlock_ = SIZE_MAX;
     int blockThumbGrab_ = 0;
-    bool PromptValue(const std::wstring &, std::wstring &);
+    bool PromptValue(const std::wstring &, std::wstring &, HWND owner = nullptr,
+                     std::function<std::wstring(const std::wstring &)> validate = {});
     HWND Control(int id) const {
         return GetDlgItem(window_, id);
     }
@@ -359,6 +364,7 @@ class AiPane {
     std::vector<std::string> availableEfforts_;
     std::vector<std::string> targets_;
     std::wstring status_ = L"AI 未连接", pendingPrompt_, attachment_, valueTitle_, valueDraft_, turnTargetLabel_;
+    std::function<std::wstring(const std::wstring &)> valueValidator_;
     std::string attachmentTarget_;
     bool busy_ = false, stopRequested_ = false, observedTool_ = false, dialogEnter_ = false, connectionError_ = false;
     std::string resumableGatewayThread_;

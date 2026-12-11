@@ -118,6 +118,19 @@ RemotePowerClient::~RemotePowerClient() {
     Detach();
     Join();
 }
+void RemotePowerClient::VerifyPairing(const RemotePowerTarget &target, const std::string &pairingCode,
+                                      const std::atomic_bool &cancel) {
+    if (pairingCode.empty()) throw std::runtime_error(u8"请输入配对码");
+    const auto deadline = GetTickCount64() + NetworkBudgetMs;
+    GatewayClient gateway;
+    gateway.ConnectUntil(target.host, target.port, &cancel, deadline);
+    if (gateway.Hello().at("instance") != target.instance)
+        throw std::runtime_error(u8"远端 SerialCtl 实例已变化，请重新刷新");
+    const Json reply = gateway.RequestUntil(
+        RemotePowerPairOp, Resource, {{"connectionId", target.connectionId}, {"pairingCode", pairingCode}}, deadline);
+    if (!reply.value("paired", false))
+        throw std::runtime_error(reply.value("error", std::string(u8"配对码错误，请核对电源界面显示的配对码")));
+}
 void RemotePowerClient::Attach(RemotePowerTarget target) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!finished_) throw std::runtime_error(u8"上一远程连接正在退出，请稍后重试");
@@ -125,12 +138,14 @@ void RemotePowerClient::Attach(RemotePowerTarget target) {
     cancel_ = false;
     finished_ = false;
     active_ = true;
+    pairingCode_ = target.pairingCode;
     state_ = {{"connected", false}, {"task", {{"running", false}}}, {"remoteHost", WideToMultiByte(target.host, CP_UTF8)}};
     try {
         worker_ = std::thread([this, target = std::move(target)] { Run(target); });
     } catch (...) {
         finished_ = true;
         active_ = false;
+        pairingCode_.clear();
         state_ = nullptr;
         throw;
     }
@@ -151,6 +166,10 @@ void RemotePowerClient::Join() {
 bool RemotePowerClient::Active() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return active_;
+}
+std::string RemotePowerClient::PairingCode() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return pairingCode_;
 }
 Json RemotePowerClient::State() const {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -221,8 +240,11 @@ void RemotePowerClient::Run(const RemotePowerTarget &target) {
                 }
             }
             if (!id.empty() && !cancel_) {
-                const auto result = request(RemotePowerSubmitOp, {{"connectionId", target.connectionId},
-                                            {"mode", action.at("mode")}, {"command", action.at("command")}}).at("action");
+                Json submitParams{{"connectionId", target.connectionId},
+                                  {"mode", action.at("mode")},
+                                  {"command", action.at("command")}};
+                if (!target.pairingCode.empty()) submitParams["pairingCode"] = target.pairingCode;
+                const auto result = request(RemotePowerSubmitOp, std::move(submitParams)).at("action");
                 if (result.contains("error")) {
                     std::lock_guard<std::mutex> lock(mutex_);
                     actions_.at(id)["state"] = "failed";
@@ -234,7 +256,9 @@ void RemotePowerClient::Run(const RemotePowerTarget &target) {
             if (!awaiting.empty() && !cancel_) {
                 auto pending = std::move(awaiting.front());
                 awaiting.pop_front();
-                const auto result = request(RemotePowerActionOp, {{"id", pending.second}}).at("action");
+                Json actionParams{{"id", pending.second}};
+                if (!target.pairingCode.empty()) actionParams["pairingCode"] = target.pairingCode;
+                const auto result = request(RemotePowerActionOp, std::move(actionParams)).at("action");
                 const auto status = result.at("state").get<std::string>();
                 if (status == "queued" || status == "running") {
                     awaiting.push_back(std::move(pending));

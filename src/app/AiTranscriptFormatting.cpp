@@ -1018,7 +1018,7 @@ bool AiPane::ActivateLink(const std::wstring &url) {
             for (const auto &p : m.paragraphs) {
                 if (p.headingLevel <= 0) continue;
                 if (AnchorSlug(p.text) == targetSlug) {
-                    scroll_.offset = std::clamp(static_cast<int>(m.bounds.top + p.rect.top - D(8)), 0, scroll_.Maximum());
+                    scroll_.Seek(static_cast<int>(m.bounds.top + p.rect.top - D(8)));
                     InvalidateRect(transcript_, nullptr, FALSE);
                     UpdateTranscriptActions();
                     return true;

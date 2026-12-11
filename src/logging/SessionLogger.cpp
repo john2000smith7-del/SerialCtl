@@ -54,6 +54,9 @@ SessionLogger::~SessionLogger()
 }
 
 std::wstring SessionLogger::DefaultLogDirectory() {
+#ifdef SERIALCTL_AI_TESTING
+    if (!fixtureLogDirectory_.empty()) return fixtureLogDirectory_;
+#endif
     std::array<wchar_t, 32768> envDir{};
     const DWORD envLen = GetEnvironmentVariableW(L"SERIALCTL_LOG_DIR", envDir.data(), static_cast<DWORD>(envDir.size()));
     if (envLen > 0 && envLen < envDir.size()) {

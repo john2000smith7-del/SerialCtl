@@ -7,6 +7,7 @@
 #include <cmath>
 #include <fstream>
 #include <locale>
+#include <random>
 #include <set>
 #include <shlobj.h>
 #include <sstream>
@@ -96,6 +97,23 @@ std::string Timestamp() {
               now.wSecond, now.wMilliseconds);
     return text;
 }
+std::string GeneratePairingCode() {
+    static constexpr char kLetters[] = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+    static constexpr char kDigits[] = "23456789";
+    static constexpr char kAlphaNum[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    std::random_device rd;
+    std::mt19937 rng(rd() ^ static_cast<unsigned>(GetTickCount64()));
+    std::string code(6, 'A');
+    std::uniform_int_distribution<size_t> allDist(0, sizeof(kAlphaNum) - 2);
+    for (char &ch : code) ch = kAlphaNum[allDist(rng)];
+    std::uniform_int_distribution<size_t> posDist(0, code.size() - 1);
+    const size_t letterPos = posDist(rng);
+    size_t digitPos = posDist(rng);
+    if (digitPos == letterPos) digitPos = (letterPos + 1) % code.size();
+    code[letterPos] = kLetters[std::uniform_int_distribution<size_t>(0, sizeof(kLetters) - 2)(rng)];
+    code[digitPos] = kDigits[std::uniform_int_distribution<size_t>(0, sizeof(kDigits) - 2)(rng)];
+    return code;
+}
 } // namespace
 struct PowerService::Transport {
     Visa visa;
@@ -110,10 +128,12 @@ struct PowerService::Transport {
     int testZeroFailChannel = 0; // 1..3: fail verify_zero on this channel
     std::string testZeroFailField; // "output", "voltage", "current"
 #endif
+    std::function<void(const std::string &)> scpiLog;
     Json scpiTrace = Json::array();
     void RecordScpi(const char *direction, const std::string &command, const std::string &value = "",
                     std::uint64_t elapsedMs = 0) {
         Json row = {{"direction", direction}, {"command", command}};
+        std::string line;
         if (direction[0] != 'T') {
             row["elapsedMs"] = elapsedMs;
             if (direction[0] == 'R') {
@@ -122,9 +142,16 @@ struct PowerService::Transport {
                 std::string printable = value.substr(0, 96);
                 for (auto &ch : printable)
                     if (static_cast<unsigned char>(ch) < 32 || static_cast<unsigned char>(ch) > 126) ch = '.';
+                line = "[SCPI RX] " + command + " -> " + printable + " (" + std::to_string(elapsedMs) + " ms)";
                 row["reply"] = std::move(printable);
-            } else row["error"] = value;
+            } else {
+                line = "[SCPI ERR] " + command + " : " + value + " (" + std::to_string(elapsedMs) + " ms)";
+                row["error"] = value;
+            }
+        } else {
+            line = "[SCPI TX] " + command;
         }
+        if (scpiLog) scpiLog(line);
         scpiTrace.push_back(std::move(row));
         if (scpiTrace.size() > 128) scpiTrace.erase(scpiTrace.begin());
     }
@@ -767,10 +794,6 @@ void PowerService::Select(int channel) {
 }
 void PowerService::Outputs(const Json &channels, bool enabled, Json &result) {
     if (enabled)
-        for (const auto &channel : channels)
-            Require(GetTickCount64() >= recoveryNotBefore_[channel.get<int>() - 1],
-                "Recovery OFF interval has not reached 10 seconds; output ON was not sent");
-    if (enabled)
         ReadMode();
     auto mode = State().value("mode", std::string("independent"));
     if (mode == "series" || mode == "parallel" || mode == "tracking") {
@@ -913,7 +936,7 @@ void PowerService::StopTask(Json *offResults, bool finished, bool preserveOutput
     }
 }
 void PowerService::Disconnect(bool preserveOutputs, Json *action, bool manualDisconnect) {
-    const auto ownedChannels = owned_;
+    Json targetOffChannels = owned_;
     Json offResults = Json::array();
     bool stopFailed = false;
     std::string stopError;
@@ -939,6 +962,28 @@ void PowerService::Disconnect(bool preserveOutputs, Json *action, bool manualDis
     } else {
         try {
             StopTask(&offResults);
+            if (manualDisconnect && transport_) {
+                Json activeManual = Json::array();
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    const auto &channels = state_["channels"];
+                    for (int i = 0; i < 3 && i < static_cast<int>(channels.size()); ++i) {
+                        const int ch = i + 1;
+                        const bool alreadyOwned = std::any_of(targetOffChannels.begin(), targetOffChannels.end(),
+                                                              [ch](const Json &c) { return c.is_number_integer() && c.get<int>() == ch; });
+                        if (!alreadyOwned && channels[i].value("output", Json()).is_boolean() &&
+                            channels[i]["output"].get<bool>()) {
+                            activeManual.push_back(ch);
+                            targetOffChannels.push_back(ch);
+                        }
+                    }
+                }
+                if (!activeManual.empty()) {
+                    Json manualOffResults = Json::array();
+                    Outputs(activeManual, false, manualOffResults);
+                    for (auto &item : manualOffResults) offResults.push_back(std::move(item));
+                }
+            }
         } catch (const std::exception &e) {
             stopFailed = true;
             stopError = e.what();
@@ -959,17 +1004,20 @@ void PowerService::Disconnect(bool preserveOutputs, Json *action, bool manualDis
     }
 #endif
     transport_.reset();
+    if (!stopping_) SetThreadExecutionState(ES_CONTINUOUS);
     log_.Stop();
     measurements_.Stop();
     std::lock_guard<std::mutex> lock(mutex_);
     const bool unexpectedLoss = !manualDisconnect && wasConnected && !stopping_;
     state_["connected"] = false;
     state_["connectionLost"] = unexpectedLoss;
+    state_.erase("pollRetryCount");
     if (manualDisconnect)
         state_["disconnectReason"] = "manual";
     else if (unexpectedLoss)
         state_["disconnectReason"] = "lost";
     state_.erase("connectionId");
+    state_.erase("pairingCode");
     state_["task"]["running"] = false;
     task_ = Json();
     owned_ = Json::array();
@@ -980,7 +1028,7 @@ void PowerService::Disconnect(bool preserveOutputs, Json *action, bool manualDis
 
     Json unconfirmed = Json::array();
     if (stopFailed) {
-        for (const auto &channel : ownedChannels) {
+        for (const auto &channel : targetOffChannels) {
             const auto confirmed = std::any_of(offResults.begin(), offResults.end(), [&](const Json &result) {
                 return result["channel"] == channel && result["state"] == "confirmed";
             });
@@ -1004,7 +1052,7 @@ void PowerService::Disconnect(bool preserveOutputs, Json *action, bool manualDis
             (*action)["error"] = stopError;
             (*action)["unconfirmedChannels"] = unconfirmed;
         } else {
-            (*action)["offConfirmation"] = ownedChannels.empty() ? "not_required" : "confirmed";
+            (*action)["offConfirmation"] = targetOffChannels.empty() ? "not_required" : "confirmed";
             (*action)["state"] = "completed";
         }
     }
@@ -1088,13 +1136,7 @@ void PowerService::Execute(const std::string &id, const Json &command,
                 }
 #endif
             } else if (backend == "usb") {
-                Require(transport->visa.dll != nullptr, "Install bundled VISA runtime first");
-                Require(transport->visa.openRM(&transport->rm) >= 0, "VISA unavailable");
-                const auto resource = command.at("resource").get<std::string>();
-                Require(resource.rfind("USB", 0) == 0 && resource.size() < 512, "Invalid USB resource");
-                Require(transport->visa.open(transport->rm, resource.c_str(), 0, 2500, &transport->device) >= 0,
-                        "Cannot open USB supply");
-                Require(transport->visa.attr(transport->device, 0x3FFF001A, 2500) >= 0, "Cannot set USB timeout");
+                throw std::runtime_error("USB power connection is disabled; use RS232 serial or remote");
             } else if (backend == "serial") {
                 std::wstring port = MultiByteToWide(
                     reinterpret_cast<const std::uint8_t *>(command.at("port").get_ref<const std::string &>().data()),
@@ -1102,7 +1144,7 @@ void PowerService::Execute(const std::string &id, const Json &command,
                 Require(port.rfind(L"COM", 0) == 0 && port.size() > 3 && port.size() <= 12 &&
                             port.find_first_not_of(L"0123456789", 3) == std::wstring::npos,
                         "Invalid COM name");
-                const int baud = command.value("baud", 9600);
+                const int baud = command.value("baud", 115200);
                 const int dataBits = command.value("dataBits", 8);
                 const int parity = command.value("parity", 0);
                 const int stopBits = command.value("stopBits", 0);
@@ -1133,7 +1175,7 @@ void PowerService::Execute(const std::string &id, const Json &command,
                 dcb.fDtrControl = DTR_CONTROL_ENABLE;
                 dcb.fRtsControl = RTS_CONTROL_ENABLE;
                 Require(SetCommState(transport->serial, &dcb) != FALSE, "Invalid serial configuration");
-                COMMTIMEOUTS timeouts{MAXDWORD, 0, 250, 0, 2500};
+                COMMTIMEOUTS timeouts{MAXDWORD, MAXDWORD, 250, 0, 2500};
                 Require(SetCommTimeouts(transport->serial, &timeouts) != FALSE, "Cannot set COM timeout");
                 Require(PurgeComm(transport->serial, PURGE_RXCLEAR | PURGE_TXCLEAR) != FALSE,
                         "Cannot clear COM buffers");
@@ -1159,6 +1201,26 @@ void PowerService::Execute(const std::string &id, const Json &command,
             Command("SYST:BEEP");
             std::wstring error;
             log_.Start(L"IT6332A", error);
+            if (transport_) {
+                for (const auto &entry : transport_->scpiTrace) {
+                    const auto dir = entry.value("direction", std::string());
+                    const auto cmd = entry.value("command", std::string());
+                    std::string line;
+                    if (dir == "TX") line = "[SCPI TX] " + cmd;
+                    else if (dir == "RX")
+                        line = "[SCPI RX] " + cmd + " -> " + entry.value("reply", std::string()) +
+                               " (" + std::to_string(entry.value("elapsedMs", std::uint64_t{0})) + " ms)";
+                    else
+                        line = "[SCPI ERR] " + cmd + " : " + entry.value("error", std::string());
+                    log_.WriteStatus(MultiByteToWide(reinterpret_cast<const std::uint8_t *>(line.data()),
+                                                     line.size(), CP_UTF8));
+                }
+                transport_->scpiLog = [this](const std::string &line) {
+                    if (polling_ && line.rfind("[SCPI ERR]", 0) != 0) return;
+                    log_.WriteStatus(MultiByteToWide(reinterpret_cast<const std::uint8_t *>(line.data()),
+                                                     line.size(), CP_UTF8));
+                };
+            }
             std::wstring csvError;
             measurements_.Start(L"IT6332A", csvError, true);
             const std::string header = "timestamp,channel,voltage_V,current_A,power_W,output\r\n";
@@ -1189,6 +1251,7 @@ void PowerService::Execute(const std::string &id, const Json &command,
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 state_["connectionId"] = id;
+                state_["pairingCode"] = GeneratePairingCode();
                 state_["lastConnectDiagnostic"] = {{"stage", "complete"}, {"trace", action["scpiTrace"]}};
             }
             connectStage.clear();
@@ -1263,8 +1326,6 @@ void PowerService::Execute(const std::string &id, const Json &command,
                                 ("CH" + std::to_string(ch) + " parameters must be set and saved before turning output ON").c_str());
                     }
                 }
-                for (const auto &channel : command.at("channels"))
-                    Require(GetTickCount64() >= recoveryNotBefore_[channel.get<int>() - 1], "Recovery requires at least 10 seconds after OFF confirmation");
             }
             if (!command["enabled"].get<bool>()) {
                 if (task_.is_object() && task_.value("type", std::string()) == "recover") StopTask();
@@ -1276,6 +1337,7 @@ void PowerService::Execute(const std::string &id, const Json &command,
             }
             communication = true;
             Outputs(command["channels"], command["enabled"], action["channels"]);
+            Poll();
         } else if (type == "clear") {
             Require(transport_ != nullptr, "Supply disconnected");
             communication = true;
@@ -1418,17 +1480,30 @@ void PowerService::Execute(const std::string &id, const Json &command,
         category, "power." + command.value("type", std::string()),
         src, action.dump(), action.value("state", std::string("unknown")));
 }
-void PowerService::Poll() {
-    ReadMode();
+void PowerService::Poll(bool fullSettings) {
+    struct PollGuard {
+        bool &flag;
+        explicit PollGuard(bool &f) : flag(f) { flag = true; }
+        ~PollGuard() { flag = false; }
+    } guard(polling_);
+    if (fullSettings) {
+        ReadMode();
+    }
     Json channels = State()["channels"];
+    bool anyOutputOn = false;
     for (int i = 0; i < 3; ++i) {
         Select(i + 1);
         auto &c = channels[i];
-        c["setVoltage"] = Number("VOLT?");
-        c["setCurrent"] = Number("CURR?");
+        if (fullSettings || !c["setVoltage"].is_number()) {
+            c["setVoltage"] = Number("VOLT?");
+        }
+        if (fullSettings || !c["setCurrent"].is_number()) {
+            c["setCurrent"] = Number("CURR?");
+        }
         const double output = Number("CHAN:OUTP?");
         Require(output == 0 || output == 1, "Invalid channel output readback");
         c["output"] = output == 1;
+        anyOutputOn = anyOutputOn || (output == 1);
         c["voltage"] = Number("MEAS:VOLT?");
         c["current"] = Number("MEAS:CURR?");
         c["power"] = c["voltage"].get<double>() * c["current"].get<double>();
@@ -1438,9 +1513,13 @@ void PowerService::Poll() {
                           (c["output"].get<bool>() ? "ON" : "OFF") + "\r\n";
         measurements_.WriteRaw(Bytes(csv.begin(), csv.end()));
     }
+    if (transport_ && !transport_->simulated) {
+        SetThreadExecutionState(anyOutputOn ? (ES_CONTINUOUS | ES_SYSTEM_REQUIRED) : ES_CONTINUOUS);
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     state_["channels"] = channels;
     state_["readbackStale"] = false;
+    state_.erase("pollRetryCount");
     state_["unconfirmedPowerOff"] = false;
     state_.erase("unconfirmedPowerOffChannels");
     SyncEmergencyFlagsLocked();
@@ -1463,6 +1542,8 @@ void PowerService::FailNextOutputOffWriteForTest() {
 }
 #endif
 void PowerService::Run() {
+    int consecutivePollFailures = 0;
+    unsigned pollCycleCount = 0;
     for (;;) {
         Job job;
         {
@@ -1502,8 +1583,11 @@ void PowerService::Run() {
         #ifndef SERIALCTL_POWER_TESTING
         if(!ConnectionAvailable())continue;
 #endif
-        if (!transport_)
+        if (!transport_) {
+            consecutivePollFailures = 0;
+            pollCycleCount = 0;
             continue;
+        }
         try {
             auto now = GetTickCount64();
             if (activeCycle_) {
@@ -1544,11 +1628,30 @@ void PowerService::Run() {
                 AdvanceTask();
             }
             if (now >= pollAt_) {
-                Poll();
+                Poll((pollCycleCount++ % 5) == 0);
+                consecutivePollFailures = 0;
                 pollAt_ = GetTickCount64() + pollInterval_;
             }
         } catch (const std::exception &e) {
             std::string error = e.what();
+            const bool canRetry = transport_ && !stopping_ && !lockRequested_ &&
+                                  (!task_.is_object() || task_.value("type", std::string()) != "recover") &&
+                                  consecutivePollFailures < 5;
+            if (canRetry) {
+                ++consecutivePollFailures;
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    state_["readbackStale"] = true;
+                    state_["pollRetryCount"] = consecutivePollFailures;
+                }
+                const ULONGLONG retryDelayMs = transport_->simulated ? 20ULL : 3000ULL;
+                log_.WriteStatus(
+                    L"电源状态轮询失败，3秒后重试（" + std::to_wstring(consecutivePollFailures) + L"/5）：" +
+                    MultiByteToWide(reinterpret_cast<const std::uint8_t *>(error.data()), error.size(), CP_UTF8));
+                pollAt_ = GetTickCount64() + retryDelayMs;
+                continue;
+            }
+            consecutivePollFailures = 0;
             const auto recoveryId = task_.is_object() && task_.value("type", std::string()) == "recover" ?
                 task_.value("actionId", std::string()) : std::string();
             log_.WriteStatus(

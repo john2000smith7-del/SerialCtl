@@ -288,6 +288,7 @@ add_executable(serialctl WIN32
     src/connections/SerialConnection.cpp
     src/connections/SerialDevice.cpp
     src/connections/SharedSerialConnection.cpp
+    src/connections/TestHelperSerial.cpp
     src/connections/UdpSerialConnection.cpp
     src/connections/SerialPorts.cpp
     src/connections/TcpConnection.cpp
@@ -436,6 +437,8 @@ if(BUILD_TESTING)
     serialctl_configure_native_target(gateway_ai_client_test CONSOLE)
     target_link_libraries(gateway_ai_client_test PRIVATE winhttp ws2_32 advapi32 ole32)
     add_test(NAME gateway_ai_client COMMAND gateway_ai_client_test)
+    add_test(NAME gateway_sse_unicode COMMAND gateway_ai_client_test --sse-unicode)
+    set_tests_properties(gateway_sse_unicode PROPERTIES TIMEOUT 20 LABELS "tier:fast;mod:ai")
     set_tests_properties(gateway_ai_client PROPERTIES TIMEOUT 45)
     add_executable(connection_profile_test tests/unit/ConnectionProfileTest.cpp)
     serialctl_configure_native_target(connection_profile_test CONSOLE)
@@ -463,6 +466,12 @@ if(BUILD_TESTING)
     add_test(NAME ai_pane COMMAND ai_pane_test)
     add_test(NAME ai_composer COMMAND ai_pane_test --composer)
     add_test(NAME ai_reply_format COMMAND ai_pane_test --reply-format)
+    add_test(NAME ai_chat_transcript COMMAND ai_pane_test --chat-transcript)
+    set_tests_properties(ai_chat_transcript PROPERTIES TIMEOUT 20 RUN_SERIAL TRUE LABELS "tier:integration;mod:ai")
+    add_test(NAME ai_history_rename COMMAND ai_pane_test --history-rename)
+    set_tests_properties(ai_history_rename PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE LABELS "tier:integration;mod:ai")
+    add_test(NAME ai_history_rename_restart COMMAND ai_pane_test --history-rename-restart)
+    set_tests_properties(ai_history_rename_restart PROPERTIES TIMEOUT 40 RUN_SERIAL TRUE LABELS "tier:integration;mod:ai")
     add_test(NAME ai_voice_composer COMMAND ai_pane_test --voice-composer)
     add_executable(ai_voice_input_test tests/integration/AiVoiceInputTest.cpp src/ai/AiVoiceInput.cpp)
     serialctl_configure_native_target(ai_voice_input_test CONSOLE)
@@ -491,8 +500,16 @@ if(BUILD_TESTING)
     add_test(NAME serial_card_title COMMAND ai_device_test --serial-card-title)
     add_test(NAME transfer_pane_layout COMMAND ai_device_test --transfer-layout)
     add_test(NAME board_smoke_layout COMMAND ai_device_test --board-smoke-layout)
+    add_test(NAME serial_echo COMMAND ai_device_test --serial-echo)
+    add_test(NAME connection_card_menu COMMAND ai_device_test --connection-menu)
+    set_tests_properties(connection_card_menu PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE LABELS "tier:integration;mod:ui;mod:serial")
+    set_tests_properties(serial_echo PROPERTIES TIMEOUT 45 LABELS "tier:integration;mod:serial;mod:terminal")
+    add_test(NAME ai_exec_navigation COMMAND ai_device_test --ai-exec-navigation)
+    set_tests_properties(ai_exec_navigation PROPERTIES TIMEOUT 20 RUN_SERIAL TRUE LABELS "tier:integration;mod:ai")
     set_tests_properties(board_smoke_layout PROPERTIES TIMEOUT 15 RUN_SERIAL TRUE LABELS "tier:integration;mod:ui")
     add_test(NAME ssh_save_layout COMMAND ai_device_test --ssh-save-layout)
+    add_test(NAME serial_selector_layout COMMAND ai_device_test --serial-selector-layout)
+    set_tests_properties(serial_selector_layout PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE LABELS "tier:integration;mod:serial;mod:ui")
     add_test(NAME log_command_ui COMMAND ai_device_test --log-command-ui)
     add_test(NAME settings_shortcuts_ui COMMAND ai_device_test --settings-shortcuts)
     add_test(NAME terminal_async_paint COMMAND ai_device_test --terminal-async-paint)
@@ -576,7 +593,7 @@ if(BUILD_TESTING)
     add_test(NAME cmd_connection COMMAND cmd_connection_test)
     set(GATEWAY_TEST_SOURCES src/network/ApiServer.cpp src/network/WebSocket.cpp
         src/network/GatewayClient.cpp src/network/SessionService.cpp
-        src/connections/QueuedConnection.cpp src/connections/SharedSerialConnection.cpp
+        src/connections/QueuedConnection.cpp src/connections/SharedSerialConnection.cpp src/connections/TestHelperSerial.cpp
         src/connections/NetworkConnect.cpp src/connections/ChildProcess.cpp)
     add_executable(transfer_controller_test tests/integration/TransferControllerTest.cpp
         src/xfer/TransferController.cpp src/xfer/TransferProtocol.cpp src/xfer/XferEngine.cpp ${GATEWAY_TEST_SOURCES})
@@ -605,6 +622,11 @@ if(BUILD_TESTING)
     target_link_libraries(shared_serial_protocol_test PRIVATE ws2_32 advapi32)
     add_test(NAME shared_serial_protocol COMMAND shared_serial_protocol_test)
 
+    add_executable(test_helper_serial_test tests/integration/TestHelperSerialTest.cpp ${GATEWAY_TEST_SOURCES})
+    serialctl_configure_native_target(test_helper_serial_test CONSOLE)
+    target_link_libraries(test_helper_serial_test PRIVATE ws2_32 advapi32)
+    add_test(NAME test_helper_serial COMMAND test_helper_serial_test)
+
     add_executable(udp_serial_test tests/integration/UdpSerialConnectionTest.cpp src/connections/UdpSerialConnection.cpp)
     serialctl_configure_native_target(udp_serial_test CONSOLE)
     target_link_libraries(udp_serial_test PRIVATE ws2_32)
@@ -614,11 +636,14 @@ if(BUILD_TESTING)
         tests/integration/TcpConnectionTest.cpp
         src/connections/QueuedConnection.cpp
         src/connections/TcpConnection.cpp
+        src/connections/PlinkConnection.cpp
+        src/connections/PuttyHostKey.cpp
+        src/connections/PasswordPipe.cpp
         src/connections/NetworkConnect.cpp
         src/connections/ChildProcess.cpp
     )
     serialctl_configure_native_target(tcp_connection_test CONSOLE)
-    target_link_libraries(tcp_connection_test PRIVATE ws2_32)
+    target_link_libraries(tcp_connection_test PRIVATE ws2_32 crypt32)
     add_test(NAME tcp_connection COMMAND tcp_connection_test)
 
     add_executable(network_connect_test tests/integration/NetworkConnectTest.cpp

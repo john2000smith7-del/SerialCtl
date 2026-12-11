@@ -40,6 +40,18 @@ enum class TftpRootMode {
     Local
 };
 
+enum class TftpActivityState {
+    Stopped,
+    Active,
+    Idle,
+    Unknown
+};
+
+struct TftpActivitySnapshot {
+    TftpActivityState state = TftpActivityState::Stopped;
+    std::vector<TftpTransferStatus> transfers;
+};
+
 struct TftpRootConfig {
     TftpRootMode mode = TftpRootMode::None;
     std::wstring localDirectory;
@@ -77,15 +89,24 @@ public:
     size_t PublishedCount() const;
 
     // Legacy transfer query methods kept for MCP compatibility
+    TftpActivitySnapshot QueryActivity() const;
     std::vector<TftpTransferStatus> ListTransfers() const;
     bool CancelTransfer(uint64_t transferId);
     size_t ActiveTransferCount() const;
+    void SetForceUnknownStateForTest(bool force) { forceUnknownForTest_ = force; }
+    static bool ParseProgressTexts(const wchar_t* sizeText, const wchar_t* statsText,
+                                   uint64_t& totalBytes, uint64_t& sentBytes);
 
     // Static helpers to query local IPv4 addresses via runtime-loaded IPHLPAPI with WS2_32 fallback (no static IPHLPAPI import)
     static std::vector<std::string> EnumerateLocalIps();
     static std::string DefaultLocalIp();
 
 private:
+#ifdef SERIALCTL_AI_TESTING
+    friend struct AiDeviceTestAccess;
+    inline static bool fixtureOffline_ = false;
+#endif
+    std::atomic_bool forceUnknownForTest_{false};
     bool IsProcessAliveLocked() const;
     bool StartLocked(const std::string& bindIp, uint16_t port, std::wstring& error);
     void StopLocked();

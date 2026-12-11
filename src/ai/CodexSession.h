@@ -310,6 +310,7 @@ class CodexSession {
             case Operation::NewConversation: {
                 const auto cwd = data.value("cwd", std::string());
                 const auto convId = gateway_.NewConversation(cwd, data.value("defaultModel", std::string()));
+                if (convId.empty()) return false;
                 if (cb) cb({{"event", "response"}, {"token", token}, {"result", {
                     {"conversationId", convId},
                     {"cwd", cwd},
@@ -320,6 +321,7 @@ class CodexSession {
             case Operation::RestoreConversation: {
                 const auto convId = gateway_.RestoreConversation(data.value("conversationId", std::string()),
                                                                  data.value("defaultModel", std::string()));
+                if (convId.empty()) return false;
                 if (cb) cb({{"event", "response"}, {"token", token}, {"result", {
                     {"conversationId", convId},
                     {"messages", Json::array()},

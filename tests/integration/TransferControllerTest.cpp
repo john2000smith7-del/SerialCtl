@@ -274,6 +274,165 @@ int RunCrashEngineFixture() {
     ExitProcess(77);
 }
 
+int RunHangEngineFixture() {
+    using namespace serialctl::xfer;
+    const HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    EngineMsgType type{};
+    Bytes payload;
+    if (!ReadEngineFrame(in, type, payload) || type != EngineMsgType::Start) return 2;
+    Sleep(5000);
+    return 0;
+}
+
+void ReadyStartupTimeoutAndRecovery(const std::wstring& folder) {
+    wchar_t exePath[MAX_PATH]{};
+    Check(GetModuleFileNameW(nullptr, exePath, MAX_PATH) > 0, "locate test executable");
+    auto owned = std::make_unique<ManualWire>();
+    auto queue = std::make_shared<QueuedConnection>(std::move(owned));
+    std::wstring error;
+    Check(queue->Start({}, {}, error), "start manual wire for Ready timeout test");
+
+    const std::wstring dst = folder + L"\\ready-timeout.bin";
+    xfer::TransferController controller;
+    xfer::TransferController::Request req;
+    req.session = 101;
+    req.source = L"timeout wire";
+    req.path = dst;
+    req.connection = queue;
+    req.options.protocol = xfer::Protocol::Raw;
+    req.options.direction = xfer::Direction::Receive;
+    req.enginePath = exePath;
+    req.engineArguments = L"--test-hang-engine";
+    req.startupTimeoutMs = 200;
+
+    Check(controller.Start(std::move(req), error), "start hanging engine");
+    const auto deadline = GetTickCount64() + 3000;
+    while (controller.Busy() && GetTickCount64() < deadline) Sleep(10);
+    Check(!controller.Busy(), "controller must exit busy after Ready startup timeout");
+    const auto state = controller.State();
+    Check(!state.success && !state.cancelled &&
+              state.note.find(L"timed out") != std::wstring::npos,
+          "Ready timeout must report timeout reason");
+    Check(!queue->TransferActive(), "Ready timeout must not hold serial lease");
+    Check(GetFileAttributesW(dst.c_str()) == INVALID_FILE_ATTRIBUTES, "Ready timeout must not leave empty target");
+    controller.Shutdown();
+
+    // Verify a normal transfer succeeds immediately after startup timeout.
+    xfer::TransferController::Request next;
+    next.session = 101;
+    next.source = L"timeout wire";
+    next.path = dst;
+    next.connection = queue;
+    next.options.protocol = xfer::Protocol::Raw;
+    next.options.direction = xfer::Direction::Receive;
+    Check(controller.Start(std::move(next), error), "subsequent transfer must start after timeout");
+    controller.Cancel();
+    WaitDone(controller);
+    DeleteFileW(dst.c_str());
+    queue->Stop();
+    std::cout << "PASS Ready startup timeout cleanup and immediate recovery\n";
+}
+
+void ImmediateHandshakeBytesNoRace(const std::wstring& folder) {
+    struct ImmediateWire final : IConnection {
+        std::atomic_bool connected{false};
+        DataCallback incoming;
+        Bytes initialBytes;
+        Bytes sent;
+        std::mutex m;
+        bool SupportsTransfer() const override { return true; }
+        bool Start(DataCallback callback, StatusCallback, std::wstring&) override {
+            incoming = std::move(callback);
+            connected = true;
+            return true;
+        }
+        void Stop() override { connected = false; }
+        bool IsConnected() const override { return connected; }
+        bool Send(const Bytes& data, std::wstring&) override {
+            std::lock_guard<std::mutex> lock(m);
+            sent.insert(sent.end(), data.begin(), data.end());
+            return connected;
+        }
+        bool BeginTransferWire(const std::string&, std::wstring&) override {
+            if (incoming && !initialBytes.empty()) incoming(initialBytes);
+            return true;
+        }
+        bool EndTransferWire(const std::string&, std::wstring&) override { return true; }
+        void CancelTransferWire(const std::string&) override {}
+    };
+
+    const Bytes payload{'H', 'E', 'L', 'L', 'O', '_', 'F', 'I', 'R', 'S', 'T', '_', 'B', 'Y', 'T', 'E', 'S', '!'};
+    for (int round = 0; round < 5; ++round) {
+        auto owned = std::make_unique<ImmediateWire>();
+        owned->initialBytes = payload;
+        auto queue = std::make_shared<QueuedConnection>(std::move(owned));
+        std::wstring error;
+        Check(queue->Start({}, {}, error), "start immediate handshake wire");
+
+        const std::wstring dst = folder + L"\\immediate-raw-" + std::to_wstring(round) + L".bin";
+        xfer::TransferController controller;
+        xfer::TransferController::Request req;
+        req.session = 102;
+        req.source = L"immediate wire";
+        req.path = dst;
+        req.connection = queue;
+        req.options.protocol = xfer::Protocol::Raw;
+        req.options.direction = xfer::Direction::Receive;
+        req.options.expectedReceiveBytes = payload.size();
+        req.options.timeoutMs = 1500;
+        Check(controller.Start(std::move(req), error), "start immediate raw receive");
+        const auto deadline = GetTickCount64() + 5000;
+        while (controller.Busy() && GetTickCount64() < deadline) Sleep(10);
+        Check(!controller.Busy(), "immediate raw receive finished");
+        const auto state = controller.State();
+        Check(state.success && state.bytes == payload.size(), "immediate handshake bytes must not be lost");
+        std::ifstream in(std::filesystem::path(dst), std::ios::binary);
+        Bytes actual((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        Check(actual == payload, "immediate first bytes must match byte-for-byte");
+        controller.Shutdown();
+        queue->Stop();
+        DeleteFileW(dst.c_str());
+    }
+    std::cout << "PASS immediate handshake bytes buffered before BeginWire (5 rounds)\n";
+}
+
+void PreexistingEmptyReceiveTargetPreserved(const std::wstring& folder) {
+    const std::wstring dst = folder + L"\\preexisting-empty-target.bin";
+    Write(dst, {});
+    Check(std::filesystem::exists(dst) && std::filesystem::file_size(dst) == 0,
+          "pre-existing empty target must exist before transfer");
+
+    wchar_t exe[MAX_PATH]{};
+    Check(GetModuleFileNameW(nullptr, exe, MAX_PATH) > 0, "locate test executable");
+    auto queue = std::make_shared<QueuedConnection>(std::make_unique<ManualWire>());
+    std::wstring error;
+    Check(queue->Start({}, {}, error), "start dummy queue");
+
+    xfer::TransferController controller;
+    xfer::TransferController::Request req;
+    req.session = 103;
+    req.source = L"preexisting empty target";
+    req.path = dst;
+    req.connection = queue;
+    req.options.protocol = xfer::Protocol::Raw;
+    req.options.direction = xfer::Direction::Receive;
+    req.enginePath = exe;
+    req.engineArguments = L"--test-hang-engine";
+    req.startupTimeoutMs = 150;
+    Check(controller.Start(std::move(req), error), "start receive against failing engine");
+    const auto deadline = GetTickCount64() + 4000;
+    while (controller.Busy() && GetTickCount64() < deadline) Sleep(10);
+    Check(!controller.Busy(), "failing receive must finish");
+    const auto state = controller.State();
+    Check(!state.success, "receive must report failure when engine fails before Ready");
+    Check(std::filesystem::exists(dst) && std::filesystem::file_size(dst) == 0,
+          "pre-existing empty target file must not be deleted on pre-Ready failure");
+    controller.Shutdown();
+    queue->Stop();
+    DeleteFileW(dst.c_str());
+    std::cout << "PASS pre-existing empty receive target preserved on pre-Ready failure\n";
+}
+
 }
 int wmain(int argc, wchar_t** argv) {
     if (argc >= 2 && std::wstring(argv[1]) == L"--test-external-engine") {
@@ -281,6 +440,9 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (argc >= 2 && std::wstring(argv[1]) == L"--test-crash-engine") {
         return RunCrashEngineFixture();
+    }
+    if (argc >= 2 && std::wstring(argv[1]) == L"--test-hang-engine") {
+        return RunHangEngineFixture();
     }
     if (argc >= 2 && std::wstring(argv[1]) == L"--test-autodetect-child") {
         xfer::TransferController controller;
@@ -338,6 +500,9 @@ int wmain(int argc, wchar_t** argv) {
         DisconnectedRemoteLease();
         ExternalCliEngineExtension(folder);
         AbnormalEngineExitAndShutdownCleanup(folder);
+        ReadyStartupTimeoutAndRecovery(folder);
+        ImmediateHandshakeBytesNoRace(folder);
+        PreexistingEmptyReceiveTargetPreserved(folder);
         RemoveDirectoryW(folder.c_str());
         std::cout<<"PASS: actual native controller, managed subprocess engine, external CLI extension, crash/shutdown cleanup, private WebSocket transfer, saved binary files and ordinary input restoration; no physical serial device\n";
         return 0;

@@ -10,6 +10,7 @@ class UiDialogViewport {
     HWND window_;
     int dpi_, offset_ = 0, maximum_ = 0, top_ = 0, viewport_ = 0, content_ = 0, grab_ = 0;
     bool dragging_ = false;
+    bool laidOut_ = false;
     SIZE naturalSize_{};
     std::vector<Item> items_;
     static bool Attached(HWND window, const UiDialogViewport *expected) {
@@ -37,8 +38,11 @@ class UiDialogViewport {
         UiDrawScrollbarThumb(dc, thumb, dpi_, UiTheme(dark));
     }
     void Scroll(int position) {
+        const int clamped = std::clamp(position, 0, maximum_);
+        if (laidOut_ && clamped == offset_) return;
+        laidOut_ = true;
         const HWND window = window_;
-        offset_ = std::clamp(position, 0, maximum_);
+        offset_ = clamped;
         UiRedrawScope redraw(window);
         if (!Attached(window, this)) return;
         RECT client{}; GetClientRect(window, &client);

@@ -142,9 +142,15 @@ void TestRemotePowerGateway() {
             return {{"powerState", {{"connected", true}, {"backend", "serial"}, {"mode", "independent"},
                      {"connectionId", connection}, {"task", {{"running", false}}},
                      {"channels", {{{"output", output.load()}}, Json::object(), Json::object()}}}}};
+        if (op == RemotePowerPairOp) {
+            const bool ok = params.value("connectionId", "") == connection &&
+                            params.value("pairingCode", "") == "A7K9M2";
+            return ok ? Json{{"paired", true}} : Json{{"paired", false}, {"error", "Invalid pairing code"}};
+        }
         if (op == RemotePowerSubmitOp) {
             const auto &command = params.at("command");
-            if (params.at("connectionId") != connection || command.at("type") != "output")
+            if (params.at("connectionId") != connection || params.value("pairingCode", "") != "A7K9M2" ||
+                command.at("type") != "output")
                 return {{"action", {{"error", "Unexpected device or command"}}}};
             output = command.at("enabled").get<bool>();
             return {{"action", {{"id", "device-action"}}}};
@@ -158,21 +164,18 @@ void TestRemotePowerGateway() {
         return {{"error", "Unexpected operation"}};
     }, error, 7000, 7015, "127.0.0.1"), "Start remote power fixture");
 
-    GatewayClient unlisted;
-    unlisted.Connect(L"127.0.0.1", server.Port());
-    bool denied = false;
-    try {
-        unlisted.Request(RemotePowerStateOp, "power-1");
-    } catch (const std::exception &e) {
-        denied = std::string(e.what()).find("POWER_SOURCE_DENIED") != std::string::npos;
-    }
-    Require(denied, "Unlisted clients cannot access the remote power panel");
-    unlisted.Close();
-    server.SetAllowedClients({"127.0.0.1"});
-
     std::atomic_bool cancel{false};
     auto target = RemotePowerClient::Discover(L"127.0.0.1", cancel);
     Require(target.port == server.Port() && target.connectionId == "original", "Discover bound local power device");
+    bool badPairRejected = false;
+    try {
+        RemotePowerClient::VerifyPairing(target, "WRONG1", cancel);
+    } catch (...) {
+        badPairRejected = true;
+    }
+    Require(badPairRejected, "Wrong pairing code is rejected");
+    RemotePowerClient::VerifyPairing(target, "A7K9M2", cancel);
+    target.pairingCode = "A7K9M2";
     RemotePowerClient client;
     client.Attach(target);
     auto until = [](auto predicate) {

@@ -21,6 +21,7 @@ CTestTestfile.cmake
 # Local configuration and secrets
 /config/local/
 /secrets/
+/local-pet-assets/
 .env
 .env.*
 !.env.example

@@ -28,6 +28,7 @@ class PowerService {
                            int channel, std::atomic_bool& cancel);
     void ReleaseBoardSmoke(const std::string& owner);
     void LogKeywordEvent(const std::wstring &event) { log_.WriteStatus(event); }
+    void LogTestEvent(const std::wstring &event) { log_.WriteStatus(event); }
     Json Action(const std::string &id);
     void CancelRemotePending(const std::string &source);
     static Json UsbResources();
@@ -55,7 +56,7 @@ class PowerService {
     struct Transport;
     void Run();
     void Execute(const std::string &id, const Json &command, const std::shared_ptr<PowerCycleObserver> &cycle = {});
-    void Poll();
+    void Poll(bool fullSettings = true);
     void ReadMode();
     void ZeroAllChannels(std::string *stage = nullptr);
     void ChangeMode(const std::string &mode);
@@ -89,7 +90,7 @@ class PowerService {
     std::unique_ptr<Transport> transport_;
     SessionLogger log_, measurements_;
     std::thread thread_;
-    bool stopping_ = false, lockRequested_ = false;
+    bool stopping_ = false, lockRequested_ = false, polling_ = false;
     static std::atomic<bool> testEnabled_;
     std::uint64_t next_ = 1;
     std::uint64_t pollAt_ = 0, taskAt_ = 0, cyclePausedRemaining_ = 0;

@@ -3,6 +3,7 @@
 #include "SerialShortcut.h"
 #include "GatewayFixture.h"
 #include "UiTestEvidence.h"
+#include "AiTestRegistry.h"
 #include "UiMetrics.h"
 #include "Win32Helpers.h"
 #include "resource.h"
@@ -16,6 +17,7 @@
 #include <fstream>
 #include <future>
 #include <chrono>
+#include <cstring>
 
 namespace serialctl {
 struct ApiServerTestAccess {
@@ -68,8 +70,598 @@ Json Wait(PowerService& power, Json action) {
 }
 struct AiPaneTestAccess {
     static void SetBusy(AiPane& pane, bool busy) { pane.busy_ = busy; }
+    static void Inject(AiPane& pane, const ai::Json& event) { pane.Event(event); }
 };
 struct AiDeviceTestAccess {
+    static void IsolateLogs(const std::filesystem::path& directory) {
+        SessionLogger::fixtureLogDirectory_ = directory.wstring();
+    }
+    static void PrepareWindowFixture() {
+        // Set process-local inputs once, before constructing MainWindow or PowerService.
+        const auto root = std::filesystem::temp_directory_path() /
+            (L"SerialCtlWindowFixture-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+        Require(std::filesystem::create_directory(root), "Create unique window fixture directory");
+        const auto logs = root / L"logs";
+        Require(std::filesystem::create_directory(logs), "Create window fixture log directory");
+        const auto settings = root / L"settings.ini";
+        Require(WritePrivateProfileStringW(L"Pet", L"Enabled", L"0", settings.c_str()) &&
+                WritePrivateProfileStringW(L"Mcp", L"Enabled", L"0", settings.c_str()), "Seed isolated window settings");
+        IsolateLogs(logs);
+        TftpServer::fixtureOffline_ = true;
+        std::wcout << L"Window fixture directory: " << root.wstring() << std::endl;
+    }
+    static bool CreateFixtureWindow(MainWindow& main) {
+        Require(!SessionLogger::fixtureLogDirectory_.empty() && TftpServer::fixtureOffline_,
+                "Window fixture isolation was configured before construction");
+        const auto root = std::filesystem::path(SessionLogger::fixtureLogDirectory_).parent_path();
+        main.fixtureConfigDirectory_ = root.wstring();
+        main.powerPane_.fixtureTaskPath_ = (root / L"power-task.ini").wstring();
+        if (!main.Create(GetModuleHandleW(nullptr), SW_SHOWNOACTIVATE)) return false;
+        Require(main.uiSettingsPath_ == (root / L"settings.ini").wstring() &&
+                std::filesystem::is_regular_file(root / L"command-notebook.txt"), "Window loads settings and creates notebook in fixture directory");
+        Require(!main.apiServer_.Running() && !main.mcpIpcServer_ && !main.mcpEmbeddedServer_ &&
+                !main.tftpServer_->IsListening() && !main.updateThread_.joinable(), "Window fixture starts no production services");
+        return true;
+    }
+    struct MenuProbe {
+        HMENU menu = nullptr;
+        std::array<UINT, 4> states{};
+        std::array<std::wstring, 4> labels{};
+        int count = 0;
+        UINT key = VK_ESCAPE;
+        unsigned steps = 1;
+        std::function<void()> duringMenu;
+        static LRESULT CALLBACK Observe(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR ref) {
+            auto& probe = *reinterpret_cast<MenuProbe*>(ref);
+            if (m == WM_INITMENUPOPUP) {
+                probe.menu = reinterpret_cast<HMENU>(w);
+                probe.count = GetMenuItemCount(probe.menu);
+                for (UINT i = 0; i < 4; ++i) {
+                    wchar_t text[32]{};
+                    GetMenuStringW(probe.menu, i, text, 32, MF_BYPOSITION);
+                    probe.labels[i] = text;
+                    probe.states[i] = GetMenuState(probe.menu, i, MF_BYPOSITION);
+                }
+                if (probe.duringMenu) probe.duringMenu();
+                if (probe.key != VK_ESCAPE) {
+                    for (unsigned i = 0; i < probe.steps; ++i) PostMessageW(h, WM_KEYDOWN, probe.key, 0);
+                    PostMessageW(h, WM_KEYDOWN, VK_RETURN, 0);
+                } else PostMessageW(h, WM_KEYDOWN, VK_ESCAPE, 0);
+            }
+            return DefSubclassProc(h, m, w, l);
+        }
+    };
+    static void RunConnectionMenu(HWND parent) {
+        using Kind = MainWindow::NavItemKind;
+        using Action = MainWindow::CardAction;
+        wchar_t root[32768]{};
+        const auto length = GetEnvironmentVariableW(L"SERIALCTL_EVIDENCE_DIR", root, 32768);
+        const auto directory = (length && length < 32768 ? std::filesystem::path(root) : std::filesystem::temp_directory_path()) /
+            (L"connection-card-menu-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+        Require(std::filesystem::create_directories(directory), "isolate menu fixture logs");
+        IsolateLogs(directory);
+        MainWindow main;
+        test::Wsa winsock;
+        SessionService shared;
+        ApiServer loopback;
+        main.window_ = parent;
+        main.instance_ = GetModuleHandleW(nullptr);
+        main.connectionList_ = CreateWindowExW(0, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | LBS_NOTIFY,
+            0, 0, 300, 300, parent, nullptr, main.instance_, nullptr);
+        Require(main.connectionList_ && SetWindowSubclass(main.connectionList_, MainWindow::OverlayListSubclassProc,
+                2, reinterpret_cast<DWORD_PTR>(&main)), "create native connection list fixture");
+        Require(SetWindowSubclass(parent, FixtureParent, 9207, reinterpret_cast<DWORD_PTR>(&main)), "relay app messages");
+        main.uiFont_ = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+        main.uiSettingsPath_ = (directory / L"settings.ini").wstring();
+        Require(WritePrivateProfileStringW(L"Fixture", L"Retain", L"saved", main.uiSettingsPath_.c_str()), "seed independent settings");
+        auto add = [&](std::uint64_t id, const wchar_t* port) {
+            auto row = std::make_unique<MainWindow::SessionState>();
+            row->id = id;
+            row->mode = 1;
+            row->name = L"Controlled serial";
+            row->serialSettings.portName = port;
+            row->serialSettings.friendlyName = L"Fixture adapter";
+            row->connection = std::make_shared<Transport>();
+            auto* ptr = row.get();
+            main.sessions_.push_back(std::move(row));
+            return ptr;
+        };
+        auto* active = add(700, L"COM70");
+        auto* target = add(701, L"COM71");
+        main.activeSession_ = active;
+        auto board = std::make_unique<MainWindow::AiCardState>();
+        board->id = 10; board->boardSmoke = true;
+        main.aiCards_.push_back(std::move(board));
+        auto builder = std::make_unique<MainWindow::AiCardState>();
+        builder->id = 11;
+        main.aiCards_.push_back(std::move(builder));
+        main.boardSmokeAiId_ = 11;
+        main.boardSmokeSerialId_ = 701;
+        main.boardSmokeVisible_ = true;
+        main.RefreshConnectionList();
+        ShowWindow(parent, SW_SHOWNOACTIVATE);
+        auto menu = [&](int row, bool keyboard, std::array<bool, 4> expected, UINT key = VK_ESCAPE,
+                        std::function<void()> changed = {}, unsigned steps = 1) {
+            MenuProbe probe;
+            probe.key = key;
+            probe.steps = steps;
+            probe.duringMenu = std::move(changed);
+            Require(SetWindowSubclass(parent, MenuProbe::Observe, 9208, reinterpret_cast<DWORD_PTR>(&probe)) != FALSE,
+                    "install native menu observation");
+            LPARAM position = -1;
+            if (!keyboard) {
+                RECT rect{};
+                SendMessageW(main.connectionList_, LB_GETITEMRECT, row, reinterpret_cast<LPARAM>(&rect));
+                POINT pt{rect.left + 5, rect.top + 3};
+                ClientToScreen(main.connectionList_, &pt);
+                position = MAKELPARAM(pt.x, pt.y);
+            } else {
+                Require(SendMessageW(main.connectionList_, LB_GETCURSEL, 0, 0) == row, "keyboard uses selected row");
+            }
+            SendMessageW(main.connectionList_, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(main.connectionList_), position);
+            RemoveWindowSubclass(parent, MenuProbe::Observe, 9208);
+            Require(probe.count == 4 && probe.labels == std::array<std::wstring, 4>{L"关闭", L"重连", L"断开", L"重命名"},
+                    "actual native popup contains the four exact labels in order");
+            for (size_t i = 0; i < expected.size(); ++i)
+                Require(expected[i] == !(probe.states[i] & (MF_GRAYED | MF_DISABLED)), "native popup enablement");
+        };
+        menu(2, true, {true, false, false, true});
+        menu(1, false, {true, false, true, true}, VK_DOWN, [&] {
+            main.boardSmokeTest_.reservedSerialId_ = target->id;
+            main.boardSmokeTest_.running_ = true;
+        });
+        Require(!target->disconnecting && main.boardSmokeVisible_, "stale close cannot interrupt newly reserved serial");
+        menu(1, false, {false, false, false, false});
+        menu(3, false, {false, false, false, false});
+        menu(0, false, {true, false, true, true});
+        main.boardSmokeTest_.running_ = false;
+        const auto targetKey = main.SessionAliasKey(*target);
+        const auto activeKey = main.SessionAliasKey(*active);
+        const auto dialogHook = SetWindowsHookExW(WH_CBT, [](int code, WPARAM w, LPARAM l) -> LRESULT {
+            if (code == HCBT_ACTIVATE) {
+                const auto dialog = reinterpret_cast<HWND>(w);
+                if (GetDlgItem(dialog, IDC_SFTP_INPUT)) {
+                    SetDlgItemTextW(dialog, IDC_SFTP_INPUT, L"测试台 \"B\"");
+                    PostMessageW(dialog, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+                }
+            }
+            return CallNextHookEx(nullptr, code, w, l);
+        }, nullptr, GetCurrentThreadId());
+        Require(dialogHook != nullptr, "observe native rename dialog");
+        menu(1, false, {true, false, true, true}, VK_UP);
+        UnhookWindowsHookEx(dialogHook);
+        Require(main.ConnectionCardTitle(*target) == L"测试台 \"B\"" &&
+                main.ConnectionCardTitle(*active) == L"COM70 · Fixture adapter", "COM display alias is independent");
+        main.RunCardAction({Kind::Session, target->id}, Action::Disconnect);
+        Require(target->disconnecting && main.activeSession_ == active && main.boardSmokeVisible_,
+                "background disconnect preserves the page and active session");
+        const auto deadline = GetTickCount64() + 5000;
+        while (!target->disconnected && GetTickCount64() < deadline) { main.PollSessionCleanup(); Sleep(1); }
+        Require(target->disconnected && main.FindSession(701) == target, "async disconnect retains target card");
+        menu(1, false, {true, true, false, true}, VK_DOWN);
+        Require(!main.FindSession(701) && main.FindSession(700) == active && main.boardSmokeVisible_, "menu closes only targeted card");
+        main.uiSettingsWriter_.Stop();
+        Require(!main.uiSettingsWriter_.TakeFailure(), "settings writer flushed without errors");
+        MainWindow reopened;
+        reopened.uiSettingsPath_ = main.uiSettingsPath_;
+        reopened.LoadUiState();
+        wchar_t saved[16]{};
+        GetPrivateProfileStringW(L"Fixture", L"Retain", L"", saved, 16, reopened.uiSettingsPath_.c_str());
+        Require(reopened.ReadCardAlias(targetKey) == L"测试台 \"B\"" && reopened.ReadCardAlias(activeKey).empty() &&
+                std::wstring(saved) == L"saved", "disk reload keeps the alias and leaves neighbor/config alone");
+        auto serial = add(702, L"COM72");
+        serial->mode = 3;
+        serial->host = L"127.0.0.1";
+        serial->remoteCom = L"COM72";
+        serial->disconnected = true;
+        auto peer = std::make_shared<Transport>();
+        shared.Register({{"id", "session-72"}, {"kind", "serial"}, {"com", "COM72"}, {"name", "COM72"}}, peer);
+        std::wstring error;
+        Require(loopback.Start([&](const std::string& op, const std::string& id, const Json&) -> Json {
+            if (op == "resources") return {{"resources", shared.Resources()}};
+            if (op == "session.get") return shared.State(id);
+            return {{"error", {{"code", "OPERATION_DENIED"}}}};
+        }, error, 17720, 17735, "127.0.0.1"), "start isolated loopback share");
+        loopback.SetSessions(shared.Ids());
+        serial->port = static_cast<std::uint16_t>(loopback.Port());
+        serial->remoteInstance = loopback.Instance();
+        serial->cardAlias = L"Remote fixture";
+        main.nextSessionId_ = 703;
+        main.RefreshConnectionList();
+        menu(1, false, {true, true, false, true}, VK_DOWN, {}, 2);
+        Require(main.pendingSession_ && main.pendingSession_->remoteInstance == loopback.Instance() &&
+                main.pendingSession_->remoteCom == L"COM72" && main.pendingSession_->port == loopback.Port(),
+                "menu reconnect retains exact shared endpoint and instance");
+        const auto connectedBy = GetTickCount64() + 5000;
+        while (main.pendingSession_ && GetTickCount64() < connectedBy) {
+            MSG msg{};
+            while (PeekMessageW(&msg, parent, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+            Sleep(1);
+        }
+        const auto* connected = main.FindSession(703);
+        Require(connected && connected->connection->IsConnected() && connected->cardAlias == L"Remote fixture" &&
+                !main.FindSession(702) && main.activeSession_ == active && main.boardSmokeVisible_ &&
+                main.boardSmokeAiId_ == 11 && main.boardSmokeSerialId_ == 701,
+                "shared reconnect replaces only the target generation without switching view or board bindings");
+        main.powerPageOpened_ = true;
+        main.RefreshConnectionList();
+        menu(2, false, {true, false, false, true}, VK_DOWN);
+        Require(!main.powerPageOpened_ && main.boardSmokeVisible_, "close the offline power page without changing views");
+        std::cout << "[PASS] Native keyboard and hit-row context menu, ordering, disabled rows, board run recheck, "
+                     "background disconnect/close/reconnect and card alias settings reload\n";
+        RunConnectionHeader(loopback);
+    }
+    static void RunConnectionHeader(ApiServer& loopback) {
+        PrepareWindowFixture();
+        MainWindow main;
+        Require(CreateFixtureWindow(main), "Create isolated native header window");
+        auto add = [&](std::uint64_t id, bool offline) {
+            auto row = std::make_unique<MainWindow::SessionState>();
+            row->id = id;
+            row->mode = 3;
+            row->name = offline ? L"Stopped loopback" : L"Live controlled transport";
+            row->host = L"127.0.0.1";
+            row->port = loopback.Port();
+            row->remoteCom = offline ? L"COM72" : L"COM73";
+            row->remoteInstance = loopback.Instance();
+            row->disconnected = offline;
+            row->logger = std::make_shared<SessionLogger>();
+            if (!offline) row->connection = std::make_shared<Transport>();
+            main.sessions_.push_back(std::move(row));
+        };
+        add(800, false);
+        add(801, true);
+        const auto savedKey = main.SessionAliasKey(*main.FindSession(800));
+        main.cardAliases_[savedKey] = L"Saved fixture connection";
+        main.SaveUiState();
+        main.nextSessionId_ = 802;
+        const auto live = main.FindSession(800)->connection;
+        auto select = [&](int index) {
+            SendMessageW(main.connectionList_, LB_SETCURSEL, index, 0);
+            SendMessageW(main.window_, WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(main.connectionList_), LBN_SELCHANGE),
+                         reinterpret_cast<LPARAM>(main.connectionList_));
+        };
+        auto click = [&](HWND button) {
+            Require(IsWindowVisible(button), "Header control is visible");
+            SendMessageW(main.window_, WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(button), BN_CLICKED),
+                         reinterpret_cast<LPARAM>(button));
+        };
+        auto until = [&](auto ready, const char* why) {
+            const auto deadline = GetTickCount64() + 5000;
+            while (!ready() && GetTickCount64() < deadline) {
+                MSG msg{};
+                while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+                Sleep(1);
+            }
+            Require(ready(), why);
+        };
+        const auto feedSession = [&](std::uint64_t id, const std::wstring& text) {
+            const auto bytes = WideToMultiByte(text, CP_UTF8);
+            main.PostData(id, Bytes(bytes.begin(), bytes.end()), CP_UTF8);
+            until([&] {
+                const auto* session = main.FindSession(id);
+                return session && session->terminal.PlainText(false).find(text) != std::wstring::npos;
+            }, "controlled output reaches terminal model through the receive parser");
+        };
+        auto state = [&](bool close, bool disconnectEnabled, bool reconnectEnabled) {
+            Require(MainWindow::ControlText(main.disconnectButton_) == (close ? L"关闭卡片" : L"断开连接") &&
+                reinterpret_cast<UINT_PTR>(GetPropW(main.disconnectButton_, UiButtonGlyphProperty)) ==
+                    static_cast<UINT_PTR>(close ? UiGlyph::Close : UiGlyph::Disconnect) + 1 &&
+                (IsWindowEnabled(main.disconnectButton_) != FALSE) == disconnectEnabled &&
+                (IsWindowEnabled(main.reconnectButton_) != FALSE) == reconnectEnabled, "Header caption, glyph and enablement follow selected card");
+        };
+        main.RefreshConnectionList();
+        select(0);
+        state(false, true, false);
+        main.boardSmokeSerialId_ = 801;
+        main.boardSmokeTest_.reservedSerialId_ = 801;
+        main.boardSmokeTest_.running_ = true;
+        select(1);
+        state(true, false, false);
+        click(main.disconnectButton_);
+        click(main.reconnectButton_);
+        Require(main.FindSession(801) && !main.pendingSession_ && live->IsConnected(), "Reserved card rejects both header messages");
+        select(0);
+        state(false, true, false);
+        main.boardSmokeVisible_ = true;
+        main.RefreshConnectionList();
+        state(false, false, false);
+        click(main.disconnectButton_);
+        Require(live->IsConnected(), "Board page cannot act on its preview or the previous selection");
+        select(0);
+        const auto disconnectedAt = GetTickCount64();
+        click(main.disconnectButton_);
+        Require(main.FindSession(800)->disconnecting && !main.FindSession(801)->disconnecting &&
+                main.boardSmokeTest_.Running() && main.boardSmokeSerialId_ == 801,
+                "An unreserved selected card disconnects without disturbing the reserved card or test");
+        until([&] { return main.FindSession(800)->disconnected && !main.connectionCleanup_.Busy(); }, "Selected card stops asynchronously");
+        state(true, true, true);
+        until([&] { return GetTickCount64() - disconnectedAt >= 260; }, "Allow the close cooldown to expire");
+        click(main.disconnectButton_);
+        Require(!main.FindSession(800) && main.FindSession(801) && !live->IsConnected(), "Close removes only the stopped card");
+        main.uiSettingsWriter_.Stop();
+        Require(!main.uiSettingsWriter_.TakeFailure(), "Flush isolated saved alias");
+        MainWindow reopened;
+        reopened.uiSettingsPath_ = main.uiSettingsPath_;
+        reopened.LoadUiState();
+        Require(reopened.ReadCardAlias(savedKey) == L"Saved fixture connection", "Header close does not delete the saved connection alias");
+        main.boardSmokeTest_.running_ = false;
+        add(803, false);
+        main.nextSessionId_ = 804;
+        main.RefreshConnectionList();
+        select(1);
+        state(false, true, false);
+        select(0);
+        state(true, true, true);
+        const auto peer = main.FindSession(803)->connection;
+        click(main.reconnectButton_);
+        Require(main.pendingSession_ && main.pendingReconnectId_ == 801 && main.pendingSession_->host == L"127.0.0.1" &&
+                main.pendingSession_->port == loopback.Port() && main.pendingSession_->remoteCom == L"COM72" &&
+                main.pendingSession_->remoteInstance == loopback.Instance(), "Header reconnect reuses the selected card's exact endpoint");
+        until([&] { return !main.pendingSession_; }, "Selected card reconnects through the existing worker");
+        const auto* restored = main.FindSession(804);
+        Require(restored && restored == main.activeSession_ && restored == main.sessions_.front().get() &&
+                restored->connection->IsConnected() && !main.FindSession(801) && peer->IsConnected() && !main.reconnectAllActive_,
+                "Reconnect restores only the selected card in place and does not start a batch");
+        state(false, true, false);
+        const auto boardId = 50u;
+        const auto builderId = 51u;
+        auto addCard = [&](std::uint64_t id, bool board) {
+            auto card = std::make_unique<MainWindow::AiCardState>();
+            card->id = id;
+            card->boardSmoke = board;
+            main.aiCards_.push_back(std::move(card));
+        };
+        addCard(boardId, true);
+        addCard(builderId, false);
+        RECT normal{};
+        GetWindowRect(main.terminal_, &normal);
+        feedSession(804, L"ORDINARY-ONLY");
+        main.boardSmokeAiId_ = builderId;
+        main.boardSmokeSerialId_ = 803;
+        main.ShowBoardSmokePage(false);
+        main.boardSmokePane_.SelectTab(0);
+        feedSession(803, L"BOARD-ONLY");
+        Require(main.ActiveTerminalViewState() == main.FindSession(803) &&
+                main.TerminalSelectionText(true).find(L"BOARD-ONLY") != std::wstring::npos &&
+                GetParent(main.terminal_) == main.boardSmokePane_.Handle(), "Board hosts its own distinct live model");
+        main.boardSmokeTest_.running_ = true;
+        main.RefreshConnectionActions();
+        state(true, false, false);
+        click(main.disconnectButton_);
+        Require(main.boardSmokeVisible_ && main.FindAiCard(boardId), "Header cannot close a running Board card");
+        main.boardSmokeTest_.running_ = false;
+        main.RunCardAction({MainWindow::NavItemKind::AiCard, builderId}, MainWindow::CardAction::Close);
+        Require(!main.FindAiCard(builderId) && main.boardSmokeVisible_ && main.ActiveTerminalViewState() == main.FindSession(803),
+                "Closing the build AI leaves the Board terminal alone");
+        main.RunCardAction({MainWindow::NavItemKind::Session, 803}, MainWindow::CardAction::Disconnect);
+        Require(main.boardSmokeVisible_ && !main.ActiveTerminalViewState() && main.TerminalSelectionText(true).empty(),
+                "Losing the Board serial clears its monitor without changing page");
+        SetFocus(main.boardSmokePane_.splitter_);
+        Require(GetFocus() == main.boardSmokePane_.splitter_, "Native Board control owns focus before closing");
+        state(true, true, false);
+        click(main.disconnectButton_);
+        RECT restoredRect{};
+        GetWindowRect(main.terminal_, &restoredRect);
+        const auto restoredText = main.TerminalSelectionText(true);
+        Require(!main.FindAiCard(boardId) && !main.boardSmokeVisible_ && !IsWindowVisible(main.boardSmokePane_.Handle()) &&
+                GetParent(main.terminal_) == main.window_ && IsWindowVisible(main.terminal_) && EqualRect(&normal, &restoredRect) &&
+                GetFocus() == main.terminal_ && main.ActiveTerminalViewState() == main.FindSession(804) &&
+                restoredText.find(L"ORDINARY-ONLY") != std::wstring::npos && restoredText.find(L"BOARD-ONLY") == std::wstring::npos,
+                "Header close restores ordinary terminal parent, bounds, focus and output");
+        ui_test::SaveUiEvidence(main.window_, L"board-header-restored-terminal.png");
+        addCard(boardId + 2, true);
+        main.RunCardAction({MainWindow::NavItemKind::Board, boardId + 2}, MainWindow::CardAction::Close);
+        Require(!main.FindAiCard(boardId + 2) && main.ActiveTerminalViewState() == main.FindSession(804) && GetFocus() == main.terminal_,
+                "Closing a background Board card preserves the ordinary view");
+        until([&] { return main.FindSession(803)->disconnected; }, "Controlled Board transport stops");
+        addCard(boardId + 3, true);
+        main.ShowBoardSmokePage(false);
+        main.CloseSession(803, true);
+        main.CloseSession(804, true);
+        until([&] { return main.sessions_.empty(); }, "Close controlled ordinary sessions");
+        main.RunCardAction({MainWindow::NavItemKind::Board, boardId + 3}, MainWindow::CardAction::Close);
+        Require(!main.boardSmokeVisible_ && !main.ActiveTerminalViewState() && IsWindowVisible(main.terminal_) &&
+                GetParent(main.terminal_) == main.window_, "Board close with no sessions restores the normal empty terminal");
+        std::cout << "[PASS] Native Board exit: protected and background cards, target loss, restored model/geometry/focus, empty state\n";
+        main.RequestShutdown(); main.WaitForShutdown(); main.FinishShutdown();
+        std::cout << "[PASS] Native header BN_CLICKED: selection, board protection, retained disconnect/close, exact loopback reconnect\n";
+    }
+    static void RunSerialEcho() {
+        TerminalModel plain, echoed;
+        const auto plainFirst = plain.Feed(L"first", L"RX1");
+        const auto echoFirst = echoed.Feed(L"first", L"RX1");
+        const auto interleaved = echoed.FeedLocalEcho(L"\r\n> echo\r\n", L"TX");
+        const auto plainLast = plain.Feed(L"-second\nthird", L"RX2");
+        const auto echoLast = echoed.Feed(L"-second\nthird", L"RX2");
+        Require(interleaved.logText.empty() && plainFirst.logText == L"[RX1] first" &&
+                plainLast.logText == L"-second\n[RX2] third" &&
+                echoFirst.logText + echoLast.logText == plainFirst.logText + plainLast.logText,
+                "local newline must not change RX text or its timestamp boundaries");
+        // Relay only the application's queued messages; skip WM_CREATE and all
+        // product config/startup, including listeners and hardware enumeration.
+        const auto fixture = GetModuleHandleW(nullptr);
+        WNDCLASSW cls{};
+        cls.hInstance = fixture;
+        cls.lpszClassName = L"SerialCtlSerialEchoFixture";
+        cls.lpfnWndProc = [](HWND hwnd, UINT message, WPARAM wp, LPARAM lp) -> LRESULT {
+            auto* app = reinterpret_cast<MainWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+            return app && message >= WM_APP ? app->HandleMessage(message, wp, lp)
+                                            : DefWindowProcW(hwnd, message, wp, lp);
+        };
+        Require(RegisterClassW(&cls) != 0, "register serial echo fixture");
+        const HWND hwnd = CreateWindowExW(0, cls.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE,
+                                           nullptr, fixture, nullptr);
+        Require(hwnd != nullptr, "create message-only serial fixture");
+        wchar_t evidence[32768]{};
+        const auto n = GetEnvironmentVariableW(L"SERIALCTL_EVIDENCE_DIR", evidence, 32768);
+        const auto directory = (n && n < 32768 ? std::filesystem::path(evidence) : std::filesystem::temp_directory_path()) /
+            (L"serial-echo-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+        Require(std::filesystem::create_directories(directory), "isolate fixture logs");
+        IsolateLogs(directory);
+        MainWindow main;
+        struct Relay {
+            MainWindow& main;
+            HWND hwnd;
+            ~Relay() {
+                main.receiveWindow_ = nullptr;
+                main.terminalParser_.Stop();
+                MSG msg{};
+                while (PeekMessageW(&msg, hwnd, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+                DestroyWindow(hwnd);
+            }
+        } relay{main, hwnd};
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&main));
+        main.receiveWindow_ = hwnd;
+        main.timestampEnabled_ = false;
+        auto until = [&](auto ready, const char* why) {
+            const auto deadline = GetTickCount64() + 5000;
+            while (!ready() && GetTickCount64() < deadline) {
+                MSG msg{};
+                while (PeekMessageW(&msg, hwnd, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+                Sleep(1);
+            }
+            Require(ready(), why);
+        };
+        main.apiServer_.SetSessions({"session-810", "session-811", "session-812", "session-813", "session-814", "session-815"});
+        main.sessions_.push_back(std::make_unique<MainWindow::SessionState>());
+        auto* other = main.sessions_.back().get();
+        other->id = 899;
+        auto check = [&](std::uint64_t id, const char* name, unsigned page, const std::vector<Bytes>& chunks,
+                         const std::wstring& expected, bool echo) {
+            auto state = std::make_unique<MainWindow::SessionState>();
+            auto& session = *state;
+            auto wire = std::make_shared<Transport>();
+            session.id = id;
+            session.mode = 1;
+            session.codePage = page;
+            session.rawTrace = true;
+            session.connection = wire;
+            session.logger = std::make_shared<SessionLogger>();
+            std::wstring error;
+            Require(SessionLogger::DefaultLogDirectory() == directory.wstring() &&
+                    session.logger->Start(MultiByteToWide(reinterpret_cast<const std::uint8_t*>(name),
+                        std::strlen(name), CP_UTF8), error), "start isolated native RX log");
+            const auto path = session.logger->Path();
+            main.sessions_.push_back(std::move(state));
+            main.boardSmokeTest_.ResetCapture();
+            main.boardSmokeTest_.serialId_ = echo ? id : 0;
+            Bytes expectedRaw;
+            std::uint64_t sequence = 0;
+            for (auto& bytes : chunks) {
+                if (echo) main.boardSmokeTest_.Observe(id, bytes); // Controlled exclusive-capture callback input.
+                main.PostData(id, bytes, page);
+                expectedRaw.insert(expectedRaw.end(), bytes.begin(), bytes.end());
+                ++sequence;
+                until([&] { return session.terminalSnapshotSequence == sequence; }, "receive slice reached model");
+                if (echo && sequence == 1) {
+                    // Another tab is active; echo and first/last RX still belong to this ID.
+                    main.activeSession_ = other;
+                    main.PostBoardSerialEcho(id, {'\r','\n','>',' ','A',0x1b,'[','6','n','\r','\n'});
+                    ++sequence;
+                    until([&] { return session.terminalSnapshotSequence == sequence; }, "echo slice reached model");
+                    Require(session.aiOutput.empty() && wire->writes == 0, "echo alone cannot reach AI or write a DSR response");
+                    main.activeSession_ = nullptr;
+                }
+            }
+            const auto text = session.terminal.PlainText(false);
+            const auto cells = expected.back() == L'\n' ? expected.substr(0, expected.size() - 1) : expected;
+            Require(text.find(cells) != std::wstring::npos, "expected scalar in terminal model");
+            if (page == 936) Require(text.find(L'\ufffd') == std::wstring::npos, "split GBK must not turn into replacement characters");
+            if (echo) {
+                const auto local = text.find(L"> A[6n");
+                Require(local != std::wstring::npos && local < text.find(cells) &&
+                        other->terminal.PlainText(false).find(L"> A") == std::wstring::npos, "echo visible in order on target only");
+                Require(main.boardSmokeTest_.rx_ == std::string(expectedRaw.begin(), expectedRaw.end()), "board capture remains device-only");
+            }
+            std::string observed;
+            for (const auto& entry : session.aiOutput) observed += entry.text;
+            Require(observed == WideToMultiByte(expected, CP_UTF8), "AI sees exact decoded device text only");
+            Require(wire->writes == 0, "local echo made no transport writes");
+            const auto target = "session-" + std::to_string(id);
+            until([&] { return main.apiServer_.Events(target, 0).at("events").size() >= chunks.size(); }, "device API events published");
+            const auto events = main.apiServer_.Events(target, 0).at("events");
+            Bytes published;
+            for (const auto& event : events) {
+                Require(event.at("kind") == "output" && event.at("source") == "device", "API history is device output only");
+                const auto bytes = Decode64(event.at("data").get<std::string>());
+                published.insert(published.end(), bytes.begin(), bytes.end());
+            }
+            Require(published == expectedRaw, "API raw output matches original bytes");
+            session.logger->Stop();
+            Require(session.logger->Error().empty(), "RX log flush completed");
+            std::ifstream log(std::filesystem::path(path), std::ios::binary);
+            std::string line;
+            Bytes raw;
+            while (std::getline(log, line)) {
+                constexpr std::string_view prefix = "RX Base64 ";
+                Require(line.find("TX Base64 ") == std::string::npos && line.find("> A") == std::string::npos,
+                        "echo not in TX or decoded RX log");
+                const auto start = line.find(prefix);
+                if (start == std::string::npos) continue;
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                const auto bytes = Decode64(line.substr(start + prefix.size()));
+                raw.insert(raw.end(), bytes.begin(), bytes.end());
+            }
+            Require(!log.bad() && raw == expectedRaw, "RX Base64 log preserves exact raw device bytes");
+            std::cout << "[PASS] " << name << " model/AI:";
+            for (wchar_t c : expected) std::cout << " U+" << std::hex << static_cast<unsigned>(c);
+            std::cout << "; raw log/API matched" << (echo ? "; board capture matched" : "")
+                      << "; no writes; log=" << std::filesystem::path(path).u8string() << '\n';
+        };
+        check(810, "gbk-plain", 936, {{0xd6},{0xd0}}, L"\u4e2d", false);
+        check(811, "gbk-echo", 936, {{0xd6},{0xd0}}, L"\u4e2d", true);
+        check(812, "ascii-question", CP_UTF8, {{0x3f}}, L"?", false);
+        check(813, "literal-replacement", CP_UTF8, {{0xef,0xbf,0xbd}}, L"\ufffd", false);
+        check(814, "invalid-utf8", CP_UTF8, {{0xff}}, L"\ufffd", false);
+        check(815, "misdeclared-gbk", CP_UTF8, {{0xd6,0xd0,0x0a}}, L"\ufffd\ufffd\n", false);
+        main.boardSmokeTest_.serialId_ = 0;
+    }
+    static void RunAiExecNavigation() {
+        test::Wsa sockets;
+        MainWindow main;
+        Require(CreateFixtureWindow(main), "Create native AI window");
+        main.ShowAiPage(false);
+        auto* card = main.ActiveAiCard();
+        Require(card && card->pane, "Expected native conversation card");
+        for (bool collapsed : {false, true}) {
+            main.SetRightPanelCollapsed(collapsed);
+            main.HandleAiTurnStarted(card->id, collapsed ? 2 : 1);
+            const auto oldTab = main.aiSidebarTab_;
+            const auto oldCardTab = card->sidebarTab;
+            const std::string id = collapsed ? "fixture-collapsed" : "fixture-open";
+            AiPaneTestAccess::SetBusy(*card->pane, true);
+            ai::Json event = {{"event", "serverTool"}, {"messageId", id}, {"execId", id},
+                              {"execKind", "codex"}, {"command", "fixture-not-executed"}};
+            const auto assertView = [&] {
+                Require(main.aiVisible_ && main.aiMonitorCollapsed_ == collapsed &&
+                        main.aiSidebarTab_ == oldTab && card->sidebarTab == oldCardTab,
+                        "Command progress changed the active view");
+            };
+            AiPaneTestAccess::Inject(*card->pane, event);
+            assertView();
+            Require(!card->execHistory.empty() && card->execHistory.back().execId == id &&
+                    card->execHistory.back().running, "Command start did not reach native activity history");
+            auto delta = event;
+            delta["event"] = "serverToolDelta";
+            delta["execDelta"] = true;
+            delta["text"] = "synthetic output\n";
+            AiPaneTestAccess::Inject(*card->pane, delta);
+            assertView();
+            event["completed"] = true;
+            event["exitCode"] = 0;
+            AiPaneTestAccess::Inject(*card->pane, event);
+            assertView();
+            Require(!card->execHistory.back().running && card->execHistory.back().rawLog == "synthetic output\n",
+                    "Output and completion did not reach the recorded command");
+            ui_test::SaveUiEvidence(main.window_, collapsed ? L"chat-command-collapsed.png" : L"chat-command-open.png");
+        }
+        AiPaneTestAccess::SetBusy(*card->pane, false);
+        main.FocusAiExecInSidebar("fixture-collapsed");
+        Require(main.ShowingAiExecTerminal() && !main.aiMonitorCollapsed_, "Explicit command output must still open");
+        ui_test::SaveUiEvidence(main.window_, L"chat-command-manual.png");
+        std::cout << "[PASS] Real command events record start/output/end without changing either view; explicit focus opens output\n";
+    }
     static void RunSerialRecovery() {
         SerialSettings settings;
         settings.portName = L"NUL"; // OS null device, never a COM port.
@@ -112,7 +704,7 @@ struct AiDeviceTestAccess {
         std::cout << "[PASS] SerialConnection/QueuedConnection: delayed open cancellation, no late callback, handle released, fresh configuration failure\n";
 
         MainWindow main;
-        Require(main.Create(GetModuleHandleW(nullptr), SW_SHOWNOACTIVATE), "Create serial recovery window");
+        Require(CreateFixtureWindow(main), "Create serial recovery window");
         auto held = std::make_shared<HeldTransport>();
         Release allowStop{held->release};
         auto other = std::make_shared<Transport>();
@@ -198,19 +790,45 @@ struct AiDeviceTestAccess {
         main.SwitchSession(1);
         Require(main.SendBytesToActive(Bytes{'O','K'}, false) && other->sent == Bytes{'O','K'},
                 "Other session can still send while serial cleanup is blocked");
-        main.Disconnect();
-        until([&] { return main.sessions_[1]->disconnected; }, "Other card cleans up independently");
-        Require(main.sessions_[0]->disconnecting && !IsWindowEnabled(main.reconnectButton_),
-                "Batch reconnect waits while another card is still releasing resources");
-        SetEvent(held->release);
-        until([&] { return main.sessions_[0]->disconnected; }, "Failed card becomes reconnectable after cleanup");
+        auto clickHeader = [&](HWND button) {
+            SendMessageW(main.window_, WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(button), BN_CLICKED),
+                         reinterpret_cast<LPARAM>(button));
+        };
+        Require(IsWindowEnabled(main.disconnectButton_), "Live card 701 can disconnect while card 700 is cleaning up");
+        clickHeader(main.disconnectButton_);
+        until([&] { const auto* card = main.FindSession(701); return card && card->disconnected; },
+              "Card 701 is retained and cleans up independently");
+        const auto* failed = main.FindSession(700);
+        const auto* stopped = main.FindSession(701);
+        Require(failed && failed->disconnecting && !failed->disconnected && failed->serialCleanup &&
+                failed->cleanupDone && !failed->cleanupDone->load() &&
+                stopped && stopped->disconnected && !stopped->disconnecting && !stopped->serialCleanup,
+                "Only card 700 still owns an unfinished cleanup");
+        Require(main.activeSession_ == stopped && IsWindowEnabled(main.reconnectButton_) &&
+                IsWindowEnabled(main.disconnectButton_) && MainWindow::ControlText(main.disconnectButton_) == L"关闭卡片",
+                "Stopped card 701 offers its own reconnect and close while card 700 is cleaning up");
         main.SwitchSession(0);
-        Require(IsWindowEnabled(main.reconnectButton_) && main.statusIsError_ &&
+        Require(main.activeSession_ == failed && !IsWindowEnabled(main.reconnectButton_) &&
+                !IsWindowEnabled(main.disconnectButton_), "Cleaning card 700 offers neither reconnect nor disconnect/close");
+        clickHeader(main.reconnectButton_);
+        clickHeader(main.disconnectButton_);
+        Require(main.FindSession(700) == failed && failed->disconnecting && !failed->closeAfterStop &&
+                !main.pendingSession_ && !main.pendingReconnectId_ && main.FindSession(701) == stopped,
+                "Disabled header commands do not queue work or remove either card");
+        SetEvent(held->release);
+        until([&] { const auto* card = main.FindSession(700); return card && card->disconnected; },
+              "Failed card remains in place and finishes cleanup");
+        Require(main.activeSession_ == failed && main.FindSession(700) == failed &&
+                !failed->disconnecting && !failed->serialCleanup && !failed->cleanupDone &&
+                main.FindSession(701) == stopped && stopped->disconnected &&
+                IsWindowEnabled(main.reconnectButton_) && IsWindowEnabled(main.disconnectButton_) &&
+                MainWindow::ControlText(main.disconnectButton_) == L"关闭卡片" && main.statusIsError_ &&
                 main.statusText_.find(L"数据缺口") != std::wstring::npos,
-                "Failed card preserves its diagnostic and offers reconnect in place");
+                "Cleanup refreshes the selected card in place and preserves its data-gap diagnostic");
         main.RequestShutdown(); main.WaitForShutdown(); main.FinishShutdown();
         std::cout << "[PASS] Parser overflow -> retained serial card: UI return=" << elapsed
-                  << " ms; another card sent and cleaned up independently\n";
+                  << " ms; card 701 sent, cleaned up and offered reconnect independently; "
+                     "card 700 stayed disabled until cleanup and retained its diagnostic\n";
     }
 
     static void RunSettingsShortcuts(HWND parent) {
@@ -925,11 +1543,13 @@ struct AiDeviceTestAccess {
             serial->Stop();
         }
         MainWindow main;
-        Require(main.Create(GetModuleHandleW(nullptr), SW_SHOWNOACTIVATE), "Create real workstation window");
+        Require(CreateFixtureWindow(main), "Create real workstation window");
         main.ShowBoardSmokePage(false);
-        const auto* testCard = main.FindAiCard(main.boardSmokeAiId_);
-        Require(testCard && testCard->boardSmoke && main.AiCardTitle(*testCard) == L"板卡测试",
-                "Test entry creates a dedicated navigation card");
+        const auto entry = std::find_if(main.aiCards_.begin(), main.aiCards_.end(),
+            [](const auto& card) { return card && card->boardSmoke; });
+        Require(entry != main.aiCards_.end() && main.AiCardTitle(**entry) == L"板卡测试" && !main.boardSmokeAiId_,
+                "Test entry creates a dedicated navigation card without binding a build server");
+        const auto* testCard = entry->get();
         const auto testCardId = testCard->id;
         main.ShowAiPage(false);
         Require(main.aiVisible_ && !main.boardSmokeVisible_ && main.activeAiCardId_ != testCardId,
@@ -947,7 +1567,9 @@ struct AiDeviceTestAccess {
         session->id = 900;
         session->mode = 1;
         session->name = L"受控串口 COM4";
-        session->connection = std::make_shared<Transport>();
+        const auto local = std::make_shared<Transport>();
+        session->connection = local;
+        main.sessionService_.Register({{"id", "session-900"}, {"kind", "serial"}}, local);
         session->logger = std::make_shared<SessionLogger>();
         main.sessions_.push_back(std::move(session));
         main.SwitchSession(0);
@@ -1041,6 +1663,126 @@ struct AiDeviceTestAccess {
         main.boardSmokeSerialId_ = 900;
         main.ShowBoardSmokePage(false);
 
+        const auto list = main.connectionList_;
+        const auto clickRow = [&](MainWindow::NavItemKind kind, std::uint64_t id) {
+            const auto row = std::find_if(main.connectionListItems_.begin(), main.connectionListItems_.end(),
+                [&](const auto& item) { return item.kind == kind && item.id == id; });
+            Require(row != main.connectionListItems_.end(), "Sidebar fixture card exists");
+            RECT bounds{};
+            Require(SendMessageW(list, LB_GETITEMRECT, row - main.connectionListItems_.begin(),
+                                reinterpret_cast<LPARAM>(&bounds)) != LB_ERR, "Read native list row bounds");
+            const auto point = MAKELPARAM(bounds.left + 20, (bounds.top + bounds.bottom) / 2);
+            SendMessageW(list, WM_LBUTTONDOWN, MK_LBUTTON, point);
+            SendMessageW(list, WM_LBUTTONUP, 0, point);
+        };
+        clickRow(MainWindow::NavItemKind::Session, 900);
+        Require(!main.boardSmokeVisible_ && main.ActiveTerminalViewState() == main.FindSession(900) &&
+                GetParent(main.terminal_) == main.window_ && IsWindowVisible(main.terminal_) &&
+                GetFocus() == main.terminal_, "Clicking the already active serial card leaves Board Test");
+        clickRow(MainWindow::NavItemKind::Board, testCardId);
+        Require(main.boardSmokeVisible_ && main.boardSmokeSerialId_ == 900 &&
+                GetParent(main.terminal_) == main.boardSmokePane_.Handle(), "Test card restores the bound board terminal");
+
+        using Kind = MainWindow::NavItemKind;
+        const auto normalAiId = main.activeAiCardId_;
+        Require(normalAiId != testCardId && main.FindAiCard(normalAiId), "Ordinary AI card exists");
+        const auto selectTarget = [&](size_t field, LRESULT index) {
+            const auto combo = main.boardSmokePane_.selectors_[field];
+            Require(IsWindowVisible(combo) && SendMessageW(combo, CB_SETCURSEL, index, 0) == index,
+                    "In-page target combo is visible and selectable");
+            SendMessageW(main.boardSmokePane_.Handle(), WM_COMMAND,
+                         MAKEWPARAM(GetDlgCtrlID(combo), CBN_SELCHANGE), reinterpret_cast<LPARAM>(combo));
+        };
+        main.boardSmokePane_.Choices(0, {{normalAiId, L"fixture SSH AI"}}, testCardId);
+        selectTarget(0, 1);
+        Require(main.boardSmokeAiId_ == normalAiId && main.boardSmokeVisible_,
+                "Explicit server selection does not turn the normal AI card into Test navigation");
+        selectTarget(1, 2); // The second connected serial is the remote fixture (901).
+        Require(main.boardSmokeSerialId_ == 901 && main.activeSession_->id == 900,
+                "In-page serial selection changes the board view, not the ordinary session");
+
+        // Reserve the board's actual queue using a fake wire. Mark the test running
+        // without starting any board workflow, power service or remote operation.
+        struct TransferWire final : Transport {
+            bool BeginTransferWire(const std::string&, std::wstring&) override { return true; }
+        };
+        auto lockedWire = std::make_unique<TransferWire>();
+        auto* wire = lockedWire.get();
+        auto locked = std::make_shared<QueuedConnection>(std::move(lockedWire));
+        std::wstring lockError;
+        Require(locked->Start({}, {}, lockError) && locked->BeginTransfer("navigation-fixture", {}, lockError),
+                "Acquire the production serial transfer lock on a fake wire");
+        main.FindSession(901)->connection = locked;
+        main.boardSmokePowerId_ = "fixture-power";
+        main.boardSmokeChannel_ = 2;
+        main.boardSmokeTest_.running_ = true;
+        main.boardSmokeTest_.serialId_ = 901;
+        main.SyncTerminalVisibility();
+        const auto verifyBinding = [&] {
+            Require(main.boardSmokeSerialId_ == 901 && main.boardSmokeAiId_ == normalAiId &&
+                    main.boardSmokePowerId_ == "fixture-power" && main.boardSmokeChannel_ == 2 &&
+                    main.boardSmokeTest_.Running() && main.boardSmokeTest_.serialId_ == 901 &&
+                    !main.boardSmokeTest_.canceled_ && locked->IsConnected() && locked->TransferActive(),
+                    "Page navigation preserves test bindings, worker state and serial ownership");
+        };
+        for (int repeat = 0; repeat < 2; ++repeat) {
+            clickRow(Kind::Session, 901);
+            Require(!main.boardSmokeVisible_ && main.ActiveTerminalViewState() == main.FindSession(901) &&
+                    GetFocus() == main.terminal_, "Occupied remote serial still opens its ordinary page");
+            SendMessageW(main.terminal_, WM_CHAR, L'X', 0);
+            Require(main.statusIsError_ && main.statusText_.find(L"其他输入暂时禁用") != std::wstring::npos,
+                    "Ordinary keyboard input receives the existing transfer-lock rejection");
+            clickRow(Kind::Board, testCardId);
+            verifyBinding();
+            Require(main.ActiveTerminalViewState() == main.FindSession(901) && wire->writes == 0,
+                    "Return restores board display without any manual bytes reaching its wire");
+        }
+        SetFocus(list);
+        SendMessageW(list, WM_KEYDOWN, VK_HOME, 0);
+        Require(!main.boardSmokeVisible_ && main.activeSession_->id == 900 && GetFocus() == list,
+                "Keyboard navigation leaves Board Test without stealing sidebar focus");
+        SendMessageW(main.terminal_, WM_CHAR, L'L', 0);
+        Require(local->writes == 1 && local->sent == Bytes{'L'}, "Independent local serial still accepts input");
+        clickRow(Kind::Board, testCardId);
+        clickRow(Kind::AiCard, normalAiId);
+        Require(main.aiVisible_ && !main.boardSmokeVisible_ && main.activeAiCardId_ == normalAiId &&
+                GetParent(main.terminal_) == main.window_, "Ordinary AI card opens AI even when it is the build server");
+        verifyBinding();
+        main.ShowPowerPage(); // Expose the regular power card; do not connect it.
+        clickRow(Kind::Board, testCardId);
+        main.boardSmokePane_.SelectTab(1);
+        clickRow(Kind::Power, 0);
+        Require(main.powerVisible_ && !main.boardSmokeVisible_ && GetParent(main.terminal_) == main.window_,
+                "Power card opens the ordinary power page from a hidden board terminal");
+        verifyBinding();
+        for (const int mode : {0, 4}) {
+            auto card = std::make_unique<MainWindow::SessionState>();
+            card->id = 910 + mode;
+            card->mode = mode;
+            card->name = mode == 0 ? L"Fixture SSH" : L"Fixture CMD";
+            card->disconnected = true; // No SSH connection, CMD process, or SFTP operation.
+            main.sessions_.push_back(std::move(card));
+            main.RefreshConnectionList();
+            clickRow(Kind::Board, testCardId);
+            Require(!IsWindowVisible(main.terminal_), "Board cases remain selected on return");
+            clickRow(Kind::Session, 910 + mode);
+            Require(!main.boardSmokeVisible_ && main.selectedMode_ == mode && IsWindowVisible(main.terminal_) &&
+                    GetParent(main.terminal_) == main.window_, "Ordinary SSH/CMD cards restore the normal terminal host");
+            verifyBinding();
+        }
+        Require(locked->EndTransfer("navigation-fixture", lockError) && wire->writes == 0,
+                "Only the original owner can release the fixture lock; board wire stayed untouched");
+        main.ShowBoardSmokePage(false);
+        main.RunCardAction({Kind::Board, testCardId}, MainWindow::CardAction::Close);
+        Require(main.FindAiCard(testCardId) && main.boardSmokeVisible_, "Running Board card cannot close");
+        main.boardSmokeTest_.serialId_ = 0;
+        main.boardSmokeTest_.running_ = false;
+        main.boardSmokePowerId_.clear();
+        main.boardSmokeChannel_ = 0;
+        main.ShowBoardSmokePage(false);
+        main.boardSmokePane_.SelectTab(0);
+        selectTarget(1, 1);
+
         auto& boardPane = main.boardSmokePane_;
         const auto content = boardPane.ContentBounds();
         RECT terminalBounds{};
@@ -1075,6 +1817,63 @@ struct AiDeviceTestAccess {
         main.SwitchSession(0);
         Require(GetParent(main.terminal_) == main.window_ && IsWindowVisible(main.terminal_),
                 "Normal serial page restores the shared terminal parent and visibility");
+        RECT ordinaryBounds{};
+        GetWindowRect(main.terminal_, &ordinaryBounds);
+        main.boardSmokeSerialId_ = 901;
+        main.ShowBoardSmokePage(false);
+        const auto boardOutput = WideToMultiByte(L"BOARD-ONLY", CP_UTF8);
+        main.PostData(901, Bytes(boardOutput.begin(), boardOutput.end()), CP_UTF8);
+        const auto boardOutputReady = GetTickCount64() + 5000;
+        while (GetTickCount64() < boardOutputReady &&
+               main.FindSession(901)->terminal.PlainText(false).find(L"BOARD-ONLY") == std::wstring::npos) {
+            pump();
+            Sleep(1);
+        }
+        Require(main.FindSession(901)->terminal.PlainText(false).find(L"BOARD-ONLY") != std::wstring::npos,
+                "Controlled board output reaches the terminal model through the receive parser");
+        Require(main.ActiveTerminalViewState() == main.FindSession(901) &&
+                main.TerminalSelectionText(true).find(L"BOARD-ONLY") != std::wstring::npos,
+                "Different controlled contents are visible in the Board terminal");
+        main.RunCardAction({Kind::AiCard, normalAiId}, MainWindow::CardAction::Close);
+        Require(!main.FindAiCard(normalAiId) && main.boardSmokeVisible_ &&
+                GetParent(main.terminal_) == boardPane.Handle(), "Closing the build card keeps the Board page open");
+        main.FindSession(901)->disconnected = true;
+        main.RefreshConnectionList();
+        Require(main.boardSmokeVisible_ && !main.ActiveTerminalViewState() &&
+                main.TerminalSelectionText(true).empty(), "Unavailable Board target leaves an empty monitor");
+        SetFocus(boardPane.splitter_);
+        Require(GetFocus() == boardPane.splitter_ && IsWindowEnabled(main.disconnectButton_),
+                "Board focus and enabled close action belong to the selected Board card");
+        SendMessageW(main.window_, WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(main.disconnectButton_), BN_CLICKED),
+                     reinterpret_cast<LPARAM>(main.disconnectButton_));
+        RECT restoredBounds{};
+        GetWindowRect(main.terminal_, &restoredBounds);
+        Require(!main.FindAiCard(testCardId) && !main.boardSmokeVisible_ && !IsWindowVisible(boardPane.Handle()) &&
+                GetParent(main.terminal_) == main.window_ && IsWindowVisible(main.terminal_) &&
+                EqualRect(&ordinaryBounds, &restoredBounds) && GetFocus() == main.terminal_ &&
+                main.ActiveTerminalViewState() == main.FindSession(900) &&
+                main.TerminalSelectionText(true).find(L"Booting application") != std::wstring::npos &&
+                main.TerminalSelectionText(true).find(L"BOARD-ONLY") == std::wstring::npos,
+                "Header close restores ordinary bounds, focus and only ordinary output");
+        ui_test::SaveUiEvidence(main.window_, L"board-close-restored-terminal.png");
+        main.ShowBoardSmokePage(false);
+        const auto backgroundId = main.aiCards_.back()->id;
+        main.SwitchSession(1);
+        main.RunCardAction({Kind::Board, backgroundId}, MainWindow::CardAction::Close);
+        Require(!main.FindAiCard(backgroundId) && !main.boardSmokeVisible_ &&
+                main.ActiveTerminalViewState() == main.FindSession(901) && GetFocus() == main.terminal_,
+                "Closing an unselected Board card leaves the ordinary session and focus alone");
+        main.ShowBoardSmokePage(false);
+        const auto emptyId = main.aiCards_.back()->id;
+        for (const auto id : {900u, 901u, 902u, 910u, 914u}) {
+            auto* row = main.FindSession(id);
+            row->disconnected = true;
+            main.CloseSession(id, true);
+        }
+        main.RunCardAction({Kind::Board, emptyId}, MainWindow::CardAction::Close);
+        Require(main.sessions_.empty() && !main.boardSmokeVisible_ && !main.ActiveTerminalViewState() &&
+                GetParent(main.terminal_) == main.window_ && IsWindowVisible(main.terminal_),
+                "Closing Board without ordinary sessions restores the normal empty terminal");
         SendMessageW(main.window_, WM_CLOSE, 0, 0);
         const auto closed = GetTickCount64() + 4000;
         while (IsWindow(main.window_) && GetTickCount64() < closed) { pump(); Sleep(1); }
@@ -1083,7 +1882,7 @@ struct AiDeviceTestAccess {
                 !BoardSmokeTest::ValidSource("https://token@gitlab.example.invalid/board/test", "main") &&
                 !BoardSmokeTest::ValidSource("https://gitlab.example.invalid/board/test", "--upload-pack"),
                 "Board smoke rejects embedded credentials and argument-like revisions");
-        std::cout << "[PASS] Board smoke native inputs and layout at 96 and 144 DPI.\n";
+        std::cout << "[PASS] Board smoke native inputs and layout at 96 and 144 DPI; protected, active and background card closure.\n";
     }
 
     static void RunTransferPaneLayout(HWND parent) {
@@ -1224,6 +2023,106 @@ struct AiDeviceTestAccess {
             SendMessageW(tftpBody, WM_MOUSEWHEEL, MAKEWPARAM(0, 4 * WHEEL_DELTA), 0);
         }
         std::cout << "[PASS] Native TFTP/Xfer layout at narrow and normal widths, both themes, and source switching\n";
+    }
+
+    static void RunSerialSelectorLayout(HWND parent) {
+        MainWindow main;
+        main.instance_ = GetModuleHandleW(nullptr);
+        main.window_ = parent;
+        const int oldDpi = Ui::Dpi;
+        const std::wstring description = L"多通道工业隔离串口转换器：车间控制器维护接口与采集模块";
+        for (const int dpi : {96, 120, 144, 192}) {
+            Ui::Dpi = dpi;
+            main.uiFont_ = CreateFontW(-Ui::Scale(15), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft YaHei UI");
+            main.dialogFieldStyle_ = {&main.darkMode_, main.uiFont_, dpi};
+            for (const int mode : {1, 3}) {
+                main.pendingMode_ = mode;
+                const auto dialog = CreateDialogParamW(main.instance_, MAKEINTRESOURCEW(IDD_CONNECTION), parent,
+                    MainWindow::ConnectionDialogProc, reinterpret_cast<LPARAM>(&main));
+                Require(dialog, "Create native serial connection dialog");
+                const auto combo = GetDlgItem(dialog, IDC_SERIAL);
+                const std::wstring first = L"COM101 · " + description + (mode == 3 ? L" · 115200" : L"");
+                const std::wstring second = L"COM102 · " + description + (mode == 3 ? L" · 9600" : L"");
+                if (mode == 1) {
+                    main.serialPortScan_ = std::make_shared<MainWindow::SerialPortScan>();
+                    main.serialPortScan_->ports = {{L"COM101", description + L" (COM101)"},
+                                                   {L"COM102", description + L" (COM102)"}, {L"COM7", L""}};
+                    main.serialPortScan_->done = true;
+                    main.CompleteSerialPortScan(dialog);
+                } else {
+                    // Populate exactly the COM-first labels returned by controlled remote discovery.
+                    SetDlgItemTextW(dialog, IDC_REMOTE_SERIAL_IP, L"192.0.2.10");
+                    main.discoveredSerialPort_ = 19090;
+                    main.pendingRemoteInstance_ = "selector-fixture";
+                    main.discoveredRemoteSerialCount_ = 3;
+                    EnableWindow(GetDlgItem(dialog, IDOK), TRUE);
+                    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+                    for (const auto* label : {first.c_str(), second.c_str(), L"COM7"})
+                        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+                    SendMessageW(combo, CB_SETCURSEL, 0, 0);
+                    main.UpdateSerialPortSelector(dialog, true);
+                }
+                RECT field{}, location{}, peer{}, footer{};
+                GetWindowRect(combo, &field);
+                GetWindowRect(GetDlgItem(dialog, IDC_SERIAL_LOCATION), &location);
+                GetWindowRect(GetDlgItem(dialog, mode == 1 ? IDC_BAUD : IDC_REMOTE_SERIAL_IP), &peer);
+                GetWindowRect(GetDlgItem(dialog, IDOK), &footer);
+                Require(field.bottom - field.top == Ui::Scale(28) && field.right - field.left > location.right - location.left &&
+                        field.bottom < footer.top && (mode == 1 ? location.right < field.left && field.bottom < peer.top
+                                                               : field.left == location.left && peer.bottom < field.top),
+                        "Wider collapsed port field retains shared height and clears neighboring controls");
+                Require(MainWindow::ControlText(combo) == first, "Selected label starts with the exact COM identity");
+                const auto dc = GetDC(combo);
+                const auto font = SelectObject(dc, main.uiFont_);
+                SIZE prefix{}, full{};
+                GetTextExtentPoint32W(dc, L"COM101", 6, &prefix);
+                GetTextExtentPoint32W(dc, first.c_str(), static_cast<int>(first.size()), &full);
+                SelectObject(dc, font);
+                ReleaseDC(combo, dc);
+                Require(field.right - field.left - Ui::Scale(36) > prefix.cx,
+                        "COM prefix fits inside the owner-drawn text area before the chevron");
+                const auto dropWidth = SendMessageW(combo, CB_GETDROPPEDWIDTH, 0, 0);
+                Require(dropWidth >= full.cx + Ui::Scale(32), "Expanded list leaves room for the full fixture name and scrollbar");
+                for (const bool dark : {false, true}) {
+                    main.darkMode_ = dark;
+                    ShowWindow(dialog, SW_SHOWNOACTIVATE); // Do not dispatch first-paint scan or discovery timers.
+                    const auto evidence = L"serial-selector-" + std::to_wstring(mode) + L"-" + std::to_wstring(dpi) +
+                                          (dark ? L"-dark" : L"-light");
+                    ui_test::SaveUiEvidence(combo, (evidence + L"-field.png").c_str());
+                    COMBOBOXINFO info{sizeof(info)};
+                    SendMessageW(combo, CB_SHOWDROPDOWN, TRUE, 0);
+                    RECT list{};
+                    Require(GetComboBoxInfo(combo, &info) && IsWindowVisible(info.hwndList) && GetClientRect(info.hwndList, &list) &&
+                            list.right >= full.cx + Ui::Scale(24), "Opened native popup honors measured text width");
+                    ui_test::SaveUiEvidence(info.hwndList, (evidence + L"-list.png").c_str());
+                    SendMessageW(combo, CB_SHOWDROPDOWN, FALSE, 0);
+                }
+                for (const auto& sample : {second, std::wstring(L"COM7")}) {
+                    const auto index = sample == second ? 1 : 2;
+                    SendMessageW(combo, CB_SETCURSEL, index, 0);
+                    SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(IDC_SERIAL, CBN_SELCHANGE), reinterpret_cast<LPARAM>(combo));
+                    Require(MainWindow::ControlText(combo) == sample, "Similar and short labels retain their exact selection");
+                    std::wstring error;
+                    const auto raw = index == 1 ? L"COM102" : L"COM7";
+                    Require(main.ReadConnectionDialog(dialog, error) &&
+                            (mode == 1 ? main.pendingSerial_.portName == raw :
+                             main.pendingRemoteSerial_ == raw && main.pendingRemoteLabel_ == sample),
+                            "Local and remote submit retain the raw COM identifier");
+                }
+                if (mode == 3) {
+                    std::wstring error;
+                    Require(main.ReadConnectionDialog(dialog, error, true) && main.remoteSerialBatch_ ==
+                            std::vector<std::wstring>{first, second, L"COM7"}, "Connect All retains all remote labels in order");
+                }
+                DestroyWindow(dialog);
+            }
+            DeleteObject(main.uiFont_);
+            main.uiFont_ = nullptr;
+        }
+        main.window_ = nullptr;
+        Ui::Dpi = oldDpi;
+        std::cout << "[PASS] Local/remote native port fields and opened lists; 96/120/144/192 renderer DPI, both palettes.\n";
     }
 
     static void RunSshSaveLayout(HWND parent) {
@@ -1849,8 +2748,8 @@ struct AiDeviceTestAccess {
         Require(remoteLocation.top == hostField.top && remoteLocation.right < hostField.left,
                 "Remote connection mode and IP field share the first row");
         Require(hostField.bottom - hostField.top == compactHeight && remotePort.left == remoteLocation.left &&
-                    remotePort.right == remoteLocation.right && remotePort.top > hostField.bottom,
-                "Remote fields use a two-column grid with equal dropdown widths");
+                    remotePort.right == hostField.right && remotePort.top > hostField.bottom,
+                "Remote port spans both columns below the location and IP fields");
         ShowWindow(remote, SW_SHOW);
         for (const bool dark : {false, true}) {
             main.darkMode_ = dark;
@@ -1946,8 +2845,8 @@ struct AiDeviceTestAccess {
             GetWindowRect(GetDlgItem(dialog, IDC_SERIAL), &selector);
             GetWindowRect(GetDlgItem(dialog, IDC_SERIAL_LOCATION), &location);
             Require(selector.top == location.top && location.right < selector.left &&
-                        std::abs((selector.right - selector.left) - (location.right - location.left)) <= 1,
-                    "Local mode and serial selectors share one row with equal field widths");
+                        selector.right - selector.left > location.right - location.left,
+                    "Local mode and serial selectors share one row, favoring port display width");
             for (const int id : {IDC_SERIAL_LOCATION, IDC_SERIAL, IDC_BAUD, IDC_DATABITS, IDC_PARITY, IDC_STOPBITS, IDC_FLOW}) {
                 RECT field{};
                 GetWindowRect(GetDlgItem(dialog, id), &field);
@@ -2436,11 +3335,11 @@ struct AiDeviceTestAccess {
         Require(IsWindowVisible(main.aiPet_.Handle()), "AI desktop companion is not visible");
         RECT dock{}, connectionRows{}, footer{};
         GetWindowRect(main.aiPet_.Handle(), &dock); GetWindowRect(main.connectionList_, &connectionRows);
-        GetWindowRect(main.disconnectAllButton_, &footer);
+        GetWindowRect(main.disconnectButton_, &footer);
         Require(!(GetWindowLongPtrW(main.aiPet_.Handle(), GWL_STYLE) & WS_CHILD) &&
                 GetWindow(main.aiPet_.Handle(), GW_OWNER) == nullptr,
                 "Desktop companion must be unowned so main-window minimization cannot hide it");
-        Require(footer.bottom <= connectionRows.top, "Batch icons remain above the connection list");
+        Require(footer.bottom <= connectionRows.top, "Single-card icons remain above the connection list");
         for (const bool dark : {false, true}) {
             main.darkMode_ = dark; main.ApplyTheme();
             ui_test::SaveUiEvidence(parent, dark ? L"v208-ai-pet-main-dark.png" : L"v208-ai-pet-main-light.png");
@@ -2500,10 +3399,12 @@ struct AiDeviceTestAccess {
         execStart.command = "cmake --build build";
         execStart.cwd = "D:/repo";
         main.HandleAiExecEvent(execStart);
+        Require(!main.ShowingAiExecTerminal(), "AI command start must not switch sidebar tabs");
+        main.FocusAiExecInSidebar("exec-dev-1");
         Require(main.ShowingAiExecTerminal() && main.ActiveTerminalViewState() == &main.aiExecTerminalState_ &&
                     IsWindowVisible(main.terminal_) && IsWindowVisible(main.aiExecCombo_) &&
                     IsWindowVisible(main.aiExecCopyButton_),
-                "AI command start did not switch sidebar to Compile live terminal view");
+                "Explicit command focus must open the Compile live terminal view");
         ai::ExecProgressEvent execDelta{};
         execDelta.phase = ai::ExecProgressEvent::Phase::OutputDelta;
         execDelta.execId = "exec-dev-1";
@@ -3148,8 +4049,7 @@ struct AiDeviceTestAccess {
                     "Pause controlled power backend for fault injection");
         }
         power.FailNextOutputReadbackForTest();
-        main.HandleMessage(WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(main.disconnectAllButton_), BN_CLICKED),
-                           reinterpret_cast<LPARAM>(main.disconnectAllButton_));
+        main.HandleMessage(WM_COMMAND, MAKEWPARAM(MainWindow::IdDisconnectAll, BN_CLICKED), 0);
         const auto actionId = main.powerDisconnectActionId_;
         {
             std::lock_guard<std::mutex> lock(power.mutex_);
@@ -3161,13 +4061,12 @@ struct AiDeviceTestAccess {
               "Power pane must notify the main window when the actual disconnect action finishes");
         const auto action = power.Action(actionId);
         Require(action["state"] == "failed" && action["unconfirmedChannels"] == Json::array({1}) &&
-                main.powerPageOpened_ && IsWindowEnabled(main.disconnectAllButton_),
+                main.powerPageOpened_ && !main.powerPane_.HasConnection(),
                 "Failed OFF releases transport and retains the disconnected card");
         const auto warning = MainWindow::ControlText(main.status_);
         Require(warning.find(L"输出未知 CH1") != std::wstring::npos, "Main window displays the unknown channel");
         ui_test::SaveUiEvidence(main.window_, L"power-disconnect-card-warning.png");
-        main.HandleMessage(WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(main.disconnectAllButton_), BN_CLICKED),
-                           reinterpret_cast<LPARAM>(main.disconnectAllButton_));
+        main.HandleMessage(WM_COMMAND, MAKEWPARAM(MainWindow::IdDisconnectAll, BN_CLICKED), 0);
         Require(!main.powerPageOpened_ && MainWindow::ControlText(main.status_).find(L"输出未知 CH1") != std::wstring::npos,
                 "Second batch action closes the power card but retains its warning");
         main.AppendStatus(L"", false);
@@ -3200,6 +4099,7 @@ struct AiDeviceTestAccess {
         auto row=std::make_unique<MainWindow::SessionState>();
         row->id=700;row->mode=3;row->host=L"127.0.0.1";row->port=gateway.server.Port();
         row->remoteCom=L"COM3";row->name=L"controlled remote COM3";
+        row->remoteInstance = gateway.server.Instance();
         row->connection=held;row->logger=std::make_shared<SessionLogger>();
         row->terminal.Feed(L"KEEP_HISTORY\r\n\x1b[",L"");
         main.nextSessionId_=701;main.sessions_.push_back(std::move(row));main.SwitchSession(0);
@@ -3218,7 +4118,7 @@ struct AiDeviceTestAccess {
                 main.statusText_.find(L"执行状态未知")!=std::wstring::npos,
                 "Explicit disconnect cleanup preserves accepted-count and unknown-execution warning");
         main.RefreshConnectionActions();
-        Require(IsWindowEnabled(main.reconnectButton_)&&IsWindowEnabled(main.disconnectButton_),"Stopped card enables batch reconnect and close");
+        Require(IsWindowEnabled(main.reconnectButton_)&&IsWindowEnabled(main.disconnectButton_),"Stopped card enables reconnect and close");
         ui_test::SaveUiEvidence(main.window_,L"connection-retained-native.png");
         const auto oldId=main.sessions_[0]->id;
         // A canceled startup must leave the same disconnected card intact.
@@ -3250,26 +4150,30 @@ struct AiDeviceTestAccess {
         main.Disconnect();Require(main.sessions_.empty(),"Second disconnect action closes a stopped card");
         // Three independent cards: first click releases resources, second closes cards.
         for(unsigned i=0;i<3;++i){auto item=std::make_unique<MainWindow::SessionState>();item->id=800+i;item->mode=3;item->name=L"batch";
+            item->host = L"127.0.0.1";
+            item->port = static_cast<std::uint16_t>(gateway.server.Port());
+            item->remoteCom = L"COM" + std::to_wstring(3 + i);
+            item->remoteInstance = gateway.server.Instance();
             item->connection=std::make_shared<Transport>();item->logger=std::make_shared<SessionLogger>();main.sessions_.push_back(std::move(item));}
         main.SwitchSession(0);main.RunNotebook({L"first-before-all-disconnect",L"must-not-follow-all-disconnect"});
         Require(main.macro_.Running()&&main.macro_.Accepted()==1,"All-disconnect starts after one accepted step");
         const auto* retainedAi = main.CreateAiCard();
-        Require(retainedAi != nullptr, "Create AI card for batch exclusion");
+        Require(retainedAi != nullptr, "Create AI card for batch disconnect/close");
         const auto retainedAiId = retainedAi->id;
         AiPaneTestAccess::SetBusy(*retainedAi->pane, true);
-        main.HandleMessage(WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(main.disconnectAllButton_), BN_CLICKED),
-                           reinterpret_cast<LPARAM>(main.disconnectAllButton_));
+        const auto batchDisconnectedAt = GetTickCount64();
+        main.HandleMessage(WM_COMMAND, MAKEWPARAM(MainWindow::IdDisconnectAll, BN_CLICKED), 0);
         Require(main.sessions_.size()==3,"All-disconnect retains every terminal card");
-        Require(main.FindAiCard(retainedAiId) && main.FindAiCard(retainedAiId)->pane->TaskRunning(),
-                "Batch disconnect leaves the AI card and its task untouched");
+        Require(main.FindAiCard(retainedAiId) && !main.FindAiCard(retainedAiId)->pane->TaskRunning(),
+                "Batch disconnect stops AI task and retains card until second click");
         until([&]{return !main.connectionCleanup_.Busy()&&std::all_of(main.sessions_.begin(),main.sessions_.end(),[](const auto& item){return item->disconnected;});},"All resources finish cleanup");
         Require(main.statusIsError_&&main.statusText_.find(L"后续提交已中断（1/2）")!=std::wstring::npos,
                 "All-disconnect cleanup preserves macro interruption instead of generic success");
-        main.RefreshConnectionActions();Require(IsWindowEnabled(main.disconnectAllButton_) && IsWindowEnabled(main.reconnectButton_),"Batch controls reflect completed cleanup");
-        AiPaneTestAccess::SetBusy(*main.FindAiCard(retainedAiId)->pane, false);
-        main.HandleMessage(WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(main.disconnectAllButton_), BN_CLICKED),
-                           reinterpret_cast<LPARAM>(main.disconnectAllButton_));
-        Require(main.sessions_.empty() && main.FindAiCard(retainedAiId), "Second batch action closes stopped cards but retains AI");
+        main.RefreshConnectionActions();Require(IsWindowEnabled(main.disconnectButton_) && IsWindowEnabled(main.reconnectButton_),"Selected card controls reflect completed batch cleanup");
+        until([&]{return GetTickCount64() - batchDisconnectedAt >= 260;},"Allow batch close cooldown to expire");
+        main.HandleMessage(WM_COMMAND, MAKEWPARAM(MainWindow::IdDisconnectAll, BN_CLICKED), 0);
+        Require(main.sessions_.empty() && !main.FindAiCard(retainedAiId) && main.aiCards_.empty(),
+                "Second batch action closes all stopped cards including AI");
         auto exited=std::make_shared<Transport>();
         auto processRow=std::make_unique<MainWindow::SessionState>();
         processRow->id=900;processRow->mode=4;processRow->name=L"natural exit";
@@ -3404,12 +4308,21 @@ int main(int argc, char **argv) {
     int result = 0;
     try {
         const std::string_view mode = argc < 2 ? "" : argv[1];
-        if (mode == "--log-command-ui") serialctl::AiDeviceTestAccess::RunLogCommandUi(parent);
+        std::unique_ptr<serialctl::ui_test::AiTestRegistry> registry;
+        if (mode == "--ai-exec-navigation" || mode == "--board-smoke-layout" || mode == "--serial-recovery") {
+            registry = std::make_unique<serialctl::ui_test::AiTestRegistry>();
+            serialctl::AiDeviceTestAccess::PrepareWindowFixture();
+        }
+        if (mode == "--serial-echo") serialctl::AiDeviceTestAccess::RunSerialEcho();
+        else if (mode == "--connection-menu") serialctl::AiDeviceTestAccess::RunConnectionMenu(parent);
+        else if (mode == "--log-command-ui") serialctl::AiDeviceTestAccess::RunLogCommandUi(parent);
         else if (mode == "--command-notebook-ui") serialctl::AiDeviceTestAccess::RunCommandNotebookUi(parent);
         else if (mode == "--settings-shortcuts") serialctl::AiDeviceTestAccess::RunSettingsShortcuts(parent);
         else if (mode == "--transfer-layout") serialctl::AiDeviceTestAccess::RunTransferPaneLayout(parent);
         else if (mode == "--board-smoke-layout") serialctl::AiDeviceTestAccess::RunBoardSmokeLayout(parent);
+        else if (mode == "--ai-exec-navigation") serialctl::AiDeviceTestAccess::RunAiExecNavigation();
         else if (mode == "--ssh-save-layout") serialctl::AiDeviceTestAccess::RunSshSaveLayout(parent);
+        else if (mode == "--serial-selector-layout") serialctl::AiDeviceTestAccess::RunSerialSelectorLayout(parent);
         else if (mode == "--serial-card-title") serialctl::AiDeviceTestAccess::RunSerialCardTitle();
         else if (mode == "--terminal-register") serialctl::AiDeviceTestAccess::RunTerminalRegisterUi(parent);
         else if (mode == "--terminal-async-paint") serialctl::AiDeviceTestAccess::RunTerminalAsyncPaint(parent);

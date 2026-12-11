@@ -200,6 +200,7 @@ bool BoardSmokeTest::Start(Input input, PowerService& power) {
     canceled_ = false;
     control_ = Control::Running;
     deadline_ = GetTickCount64() + RunLimit;
+    reservedSerialId_ = input.singlePhase == Phase::Count ? input.serialId : 0;
     running_ = true;
     try {
         worker_ = std::thread([this, input = std::move(input), &power]() mutable { Run(std::move(input), power); });

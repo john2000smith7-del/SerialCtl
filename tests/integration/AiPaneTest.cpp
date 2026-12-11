@@ -1,20 +1,339 @@
 #include "AiPane.h"
+#include "AiTestRegistry.h"
 #include "HostKeyDialog.h"
 #include "LocalWorkspace.h"
 #include "Workspace.h"
 #include "UiTestEvidence.h"
 #include "UiMetrics.h"
+#include "Win32Helpers.h"
 #include <shlobj.h>
+#include <objbase.h>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <gdiplus.h>
 #include <iostream>
 #include <fstream>
 #include <filesystem>
+#include <exception>
 #include <stdexcept>
+#include <string_view>
 
 
 namespace {
+void HistoryTrace(const char *phase, const char *step) noexcept {
+    std::fprintf(stderr, "[history-rename %llu ms] %s: %s\n",
+                 static_cast<unsigned long long>(GetTickCount64()), phase, step);
+    std::fflush(stderr);
+}
+
+void RequireHistory(bool ok, const char *why) {
+    if (!ok) {
+        HistoryTrace("assertion", why);
+        throw std::runtime_error(why);
+    }
+}
+
+// Never switch the input desktop, so native modal activation cannot take user focus.
+class HistoryTestDesktop {
+  public:
+    explicit HistoryTestDesktop(const std::wstring &runToken = {})
+        : original_(GetThreadDesktop(GetCurrentThreadId())) {
+        auto name = L"SerialCtlHistory-" + std::to_wstring(GetCurrentProcessId());
+        if (!runToken.empty()) name += L"-" + runToken;
+        desktop_ = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
+        if (!desktop_)
+            throw std::runtime_error("CreateDesktopW failed: " + std::to_string(GetLastError()));
+        if (!runToken.empty()) {
+            BOOL receivesInput = TRUE;
+            const bool queried = GetUserObjectInformationW(desktop_, UOI_IO, &receivesInput, sizeof(receivesInput), nullptr);
+            const auto error = queried ? ERROR_SUCCESS : GetLastError();
+            if (!queried || receivesInput) {
+                CloseDesktop(desktop_);
+                throw std::runtime_error("Cannot verify non-input desktop (UOI_IO=" + std::to_string(error) + ")");
+            }
+        }
+        if (!SetThreadDesktop(desktop_)) {
+            const auto error = GetLastError();
+            CloseDesktop(desktop_);
+            throw std::runtime_error("SetThreadDesktop failed: " + std::to_string(error));
+        }
+    }
+    ~HistoryTestDesktop() {
+        SetThreadDesktop(original_);
+        CloseDesktop(desktop_);
+    }
+    HistoryTestDesktop(const HistoryTestDesktop &) = delete;
+    HistoryTestDesktop &operator=(const HistoryTestDesktop &) = delete;
+  private:
+    HDESK original_, desktop_;
+};
+
+enum class HistoryRun { SameProcess, Save, ReadBack };
+constexpr auto RestartRootPrefix = L"SerialCtlHistoryRestartTest-";
+constexpr auto RestartMarker = L"SerialCtlHistoryRestartTestMarker";
+
+bool ValidHistoryRunToken(std::wstring_view token) {
+    if (token.size() != 36) return false;
+    for (size_t i = 0; i < token.size(); ++i) {
+        const wchar_t c = token[i];
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (c != L'-') return false;
+        } else if (!(c >= L'0' && c <= L'9') && !(c >= L'A' && c <= L'F')) return false;
+    }
+    return true;
+}
+
+bool HasHistoryRunMarker(HKEY key, const std::wstring &token) {
+    wchar_t value[37]{};
+    DWORD type = 0, size = sizeof(value);
+    return RegQueryValueExW(key, RestartMarker, nullptr, &type, reinterpret_cast<BYTE *>(value), &size) ==
+               ERROR_SUCCESS && type == REG_SZ && size == sizeof(value) &&
+           std::wstring_view(value, std::size(value)) == std::wstring_view(token.c_str(), token.size() + 1);
+}
+
+struct HistoryRegistryHandle {
+    HKEY key = nullptr;
+    ~HistoryRegistryHandle() { if (key) RegCloseKey(key); }
+};
+
+void AttachHistoryRunRegistry(HistoryRegistryHandle &root, const std::wstring &token) {
+    RequireHistory(ValidHistoryRunToken(token), "Invalid history restart GUID token");
+    const auto name = RestartRootPrefix + token;
+    const auto open = RegOpenKeyExW(HKEY_CURRENT_USER, name.c_str(), 0, KEY_ALL_ACCESS, &root.key);
+    if (open != ERROR_SUCCESS)
+        throw std::runtime_error("Cannot open isolated history restart root: " + std::to_string(open));
+    RequireHistory(HasHistoryRunMarker(root.key, token), "Isolated history restart marker mismatch");
+    const auto status = RegOverridePredefKey(HKEY_CURRENT_USER, root.key);
+    if (status != ERROR_SUCCESS)
+        throw std::runtime_error("Cannot override history restart child HKCU: " + std::to_string(status));
+    RequireHistory(HasHistoryRunMarker(HKEY_CURRENT_USER, token), "Overridden child HKCU marker mismatch");
+    // Keep the mapping until process exit, including while CRT/global destructors run.
+}
+
+struct HistoryChildProcess {
+    PROCESS_INFORMATION process{};
+    bool exited = false;
+    ~HistoryChildProcess() {
+        if (process.hThread) CloseHandle(process.hThread);
+        if (process.hProcess) CloseHandle(process.hProcess);
+    }
+    bool SafeToClean() const { return !process.hProcess || exited; }
+};
+
+void RunHistoryChild(HistoryChildProcess &child, const std::wstring &exe, const std::wstring &token,
+                     const wchar_t *mode, const char *phase, DWORD previousPid) {
+    std::wstring command = L"\"" + exe + L"\" " + mode + L" " + token;
+    STARTUPINFOW startup{sizeof(startup)};
+    if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr,
+                        &startup, &child.process))
+        throw std::runtime_error("CreateProcessW failed: " + std::to_string(GetLastError()));
+    const DWORD pid = child.process.dwProcessId;
+    std::fprintf(stderr, "[history-restart] %s started pid=%lu\n", phase, pid);
+    std::fflush(stderr);
+    const auto wait = WaitForSingleObject(child.process.hProcess, 12000);
+    if (wait != WAIT_OBJECT_0) {
+        const auto waitError = wait == WAIT_FAILED ? GetLastError() : ERROR_SUCCESS;
+        const auto terminated = TerminateProcess(child.process.hProcess, 1);
+        const auto terminateError = terminated ? ERROR_SUCCESS : GetLastError();
+        child.exited = WaitForSingleObject(child.process.hProcess, 3000) == WAIT_OBJECT_0;
+        std::fprintf(stderr, "[history-restart] %s wait=%lu error=%lu terminateError=%lu exitConfirmed=%d\n",
+                     phase, wait, waitError, terminateError, child.exited);
+        throw std::runtime_error("History restart child did not finish within its wait budget");
+    }
+    child.exited = true;
+    DWORD code = 0;
+    RequireHistory(GetExitCodeProcess(child.process.hProcess, &code) != FALSE, "Cannot verify history child exit code");
+    std::fprintf(stderr, "[history-restart] %s exited pid=%lu code=%lu\n", phase, pid, code);
+    RequireHistory(pid && pid != previousPid && pid != GetCurrentProcessId(), "Expected distinct history restart PIDs");
+    RequireHistory(code == 0, "History restart child failed; see stage trace");
+}
+
+int RunHistoryRestart() {
+    HistoryRegistryHandle root;
+    HistoryChildProcess writer, reader;
+    std::wstring token, name;
+    bool created = false, verified = false;
+    int result = 1;
+    try {
+        GUID guid{};
+        wchar_t guidText[39]{};
+        RequireHistory(SUCCEEDED(CoCreateGuid(&guid)) && StringFromGUID2(guid, guidText, 39) == 39,
+                       "Cannot generate history restart GUID");
+        token.assign(guidText + 1, 36);
+        for (auto &c : token) if (c >= L'a' && c <= L'f') c -= L'a' - L'A';
+        RequireHistory(ValidHistoryRunToken(token), "Generated history restart GUID is invalid");
+        name = RestartRootPrefix + token;
+        HistoryTrace("restart preflight", "create unique volatile HKCU root (no product UI)");
+        DWORD disposition = 0;
+        const auto create = RegCreateKeyExW(HKEY_CURRENT_USER, name.c_str(), 0, nullptr, REG_OPTION_VOLATILE,
+                                            KEY_ALL_ACCESS, nullptr, &root.key, &disposition);
+        created = create == ERROR_SUCCESS && disposition == REG_CREATED_NEW_KEY;
+        if (!created)
+            throw std::runtime_error("RegCreateKeyExW=" + std::to_string(create) +
+                                     ", disposition=" + std::to_string(disposition));
+        const auto mark = RegSetValueExW(root.key, RestartMarker, 0, REG_SZ,
+                                         reinterpret_cast<const BYTE *>(token.c_str()), 37 * sizeof(wchar_t));
+        verified = mark == ERROR_SUCCESS && HasHistoryRunMarker(root.key, token);
+        RequireHistory(verified, "Cannot write and read back isolated history restart marker");
+        wchar_t exe[32768]{};
+        const auto len = GetModuleFileNameW(nullptr, exe, static_cast<DWORD>(std::size(exe)));
+        RequireHistory(len && len < std::size(exe), "Cannot resolve exact test executable path");
+        HistoryTrace("restart preflight", "volatile root created and marker verified");
+        RunHistoryChild(writer, exe, token, L"--history-restart-save", "save", 0);
+        // Retain the exited writer's handle while starting the reader, preventing PID reuse.
+        RunHistoryChild(reader, exe, token, L"--history-restart-read", "read", writer.process.dwProcessId);
+        result = 0;
+    } catch (const std::exception &e) {
+        std::cerr << "ai_history_rename_restart: " << e.what() << '\n';
+    }
+    if (created) {
+        if (verified && writer.SafeToClean() && reader.SafeToClean() && HasHistoryRunMarker(root.key, token)) {
+            const auto clear = RegDeleteTreeW(root.key, nullptr);
+            const auto remove = clear == ERROR_SUCCESS ? RegDeleteKeyW(HKEY_CURRENT_USER, name.c_str()) : clear;
+            if (remove != ERROR_SUCCESS) {
+                std::cerr << "History restart root cleanup failed: " << remove << '\n';
+                result = 1;
+            } else HistoryTrace("restart teardown", "owned volatile root deleted after children exited");
+        } else {
+            HistoryTrace("restart teardown", "ownership or child exit not confirmed; left volatile root untouched");
+            result = 1;
+        }
+    } else HistoryTrace("restart teardown", "no owned root; no cleanup or child launch");
+    if (!result) std::cout << "[PASS] History rename persisted across two distinct test processes" << std::endl;
+    return result;
+}
+
+enum HistoryControlId { HistoryButtonId = 17, HistorySearchId = 300, HistoryRenameId = 302,
+                        RenameNoteId = 205, RenameEditId = 207 };
+
+std::wstring HistoryControlText(HWND control) {
+    wchar_t text[256]{};
+    GetWindowTextW(control, text, static_cast<int>(std::size(text)));
+    return text;
+}
+
+void NotifyHistoryButton(HWND button) {
+    RequireHistory(button && IsWindowEnabled(button), "Expected enabled history dialog button");
+    const auto id = GetDlgCtrlID(button);
+    const auto step = id == IDOK ? "Save" : id == IDCANCEL ? "Cancel" : "Rename";
+    HistoryTrace(step, "WM_COMMAND begin");
+    SendMessageW(GetParent(button), WM_COMMAND, MAKEWPARAM(id, BN_CLICKED),
+                 reinterpret_cast<LPARAM>(button));
+    HistoryTrace(step, "WM_COMMAND returned");
+}
+
+struct HistoryModalProbe {
+    const char *phase;
+    HWND owner;
+    const wchar_t *title;
+    std::function<void(HWND)> drive;
+    bool dispatched = false, timedOut = false, inTick = false;
+    UINT_PTR timer = 0;
+    ULONGLONG deadline = 0;
+    std::exception_ptr failure{};
+    static inline thread_local HistoryModalProbe *active = nullptr;
+
+    struct DialogSearch {
+        HWND owner;
+        const wchar_t *title;
+        HWND match = nullptr, unexpected = nullptr;
+        static BOOL CALLBACK Find(HWND h, LPARAM data) noexcept {
+            auto &search = *reinterpret_cast<DialogSearch *>(data);
+            if (GetWindow(h, GW_OWNER) != search.owner || !IsWindowVisible(h)) return TRUE;
+            wchar_t cls[16]{};
+            GetClassNameW(h, cls, static_cast<int>(std::size(cls)));
+            if (wcscmp(cls, L"#32770") != 0) return TRUE;
+            wchar_t text[256]{};
+            GetWindowTextW(h, text, static_cast<int>(std::size(text)));
+            if (wcscmp(text, search.title) == 0) {
+                search.match = h;
+                return FALSE;
+            }
+            if (!search.unexpected) search.unexpected = h;
+            return TRUE;
+        }
+    };
+
+    void OnTick() {
+        DialogSearch search{owner, title};
+        EnumThreadWindows(GetCurrentThreadId(), DialogSearch::Find, reinterpret_cast<LPARAM>(&search));
+        if (!timedOut && GetTickCount64() >= deadline) {
+            timedOut = true;
+            HistoryTrace(phase, search.unexpected && !search.match ? "timeout: unexpected owned dialog"
+                                                                   : "timeout: expected dialog not driven");
+        }
+        const auto modal = search.match ? search.match : timedOut ? search.unexpected : nullptr;
+        if (!modal) return;
+        dispatched = true; // Also blocks reentry while drive() opens a nested modal.
+        try {
+            if (!timedOut) {
+                HistoryTrace(phase, "expected native dialog found; drive begin");
+                drive(modal);
+                RequireHistory(!IsWindow(modal) || !IsWindowVisible(modal),
+                               "Native dialog remained visible after expected Save/Cancel");
+                HistoryTrace(phase, "drive complete; expected action dismissed dialog");
+            }
+        } catch (const std::exception &e) {
+            failure = std::current_exception();
+            HistoryTrace(phase, e.what());
+        } catch (...) {
+            failure = std::current_exception();
+            HistoryTrace(phase, "non-standard C++ exception in drive");
+        }
+        if (IsWindow(modal) && IsWindowVisible(modal)) {
+            HistoryTrace(phase, "failure cleanup: WM_CLOSE begin");
+            SendMessageW(modal, WM_CLOSE, 0, 0);
+            HistoryTrace(phase, IsWindow(modal) && IsWindowVisible(modal)
+                                   ? "failure cleanup: still visible; CTest timeout is backstop"
+                                   : "failure cleanup: dialog dismissed");
+        }
+    }
+
+    static void CALLBACK Tick(HWND, UINT, UINT_PTR id, DWORD) noexcept {
+        auto *probe = active;
+        if (!probe || probe->timer != id || probe->dispatched || probe->inTick) return;
+        probe->inTick = true;
+        try {
+            probe->OnTick();
+        } catch (...) {
+            if (!probe->failure) probe->failure = std::current_exception();
+            probe->dispatched = true;
+            HistoryTrace(probe->phase, "exception at timer boundary; CTest timeout is backstop if modal cannot return");
+        }
+        probe->inTick = false;
+    }
+
+    void Run(const std::function<void()> &open) {
+        bool stopped = false;
+        {
+            // Keep the outer timer allocated while nested, so live IDs cannot alias.
+            // Ignore all ticks except those for the active probe on this UI thread.
+            struct Scope {
+                HistoryModalProbe *previous;
+                UINT_PTR &timer;
+                bool &stopped;
+                ~Scope() {
+                    stopped = timer && KillTimer(nullptr, timer);
+                    active = previous;
+                }
+            } scope{active, timer, stopped};
+            active = this;
+            deadline = GetTickCount64() + 2000;
+            timer = SetTimer(nullptr, 0, 15, Tick);
+            RequireHistory(timer != 0, "Cannot arm native history dialog probe");
+            HistoryTrace(phase, "native modal invocation begin");
+            open();
+            HistoryTrace(phase, "native modal invocation returned");
+        }
+        if (!stopped) HistoryTrace(phase, "KillTimer failed");
+        if (failure) std::rethrow_exception(failure);
+        RequireHistory(stopped, "Cannot disarm native history dialog probe");
+        RequireHistory(!timedOut, "Timed out waiting for expected native history/rename dialog");
+        RequireHistory(dispatched, "Expected native history/rename dialog did not open");
+    }
+};
+
 struct HostDialogProbe {
     bool accept = false, dark = false;
     int dpi = 96;
@@ -104,6 +423,378 @@ void CheckHostKeyDialogs(HWND parent, HFONT font) {
 
 namespace serialctl {
 struct AiPaneTestAccess {
+    static void RunHistoryRename(HWND parent, HFONT font, HistoryRun runMode = HistoryRun::SameProcess,
+                                 const std::wstring &runToken = {}) {
+        using ai::Json;
+        const std::wstring url = L"http://127.0.0.1:1/serialctl-history-fixture-" +
+            (runMode == HistoryRun::SameProcess ?
+                 std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) : runToken);
+        const auto profile = "gw:" + WideToMultiByte(url, CP_UTF8);
+        constexpr auto workspace = L"/serialctl-fixture/active";
+        constexpr auto confirmed = L"串口联调记录";
+        constexpr auto settingsKey = L"Software\\SerialCtl\\AI";
+        constexpr auto workspaceKey = L"Software\\SerialCtl\\AI\\Workspace";
+        const auto write = [](const wchar_t *path, const wchar_t *name, DWORD type, const void *data, DWORD size) {
+            HKEY key = nullptr;
+            auto status = RegCreateKeyExW(HKEY_CURRENT_USER, path, 0, nullptr, REG_OPTION_VOLATILE,
+                                          KEY_SET_VALUE, nullptr, &key, nullptr);
+            if (status == ERROR_SUCCESS) {
+                status = RegSetValueExW(key, name, 0, type, static_cast<const BYTE *>(data), size);
+                RegCloseKey(key);
+            }
+            if (status != ERROR_SUCCESS)
+                throw std::runtime_error("Cannot seed isolated AI history fixture: " + std::to_string(status));
+        };
+        const auto writeString = [&](const wchar_t *path, const wchar_t *name, const std::wstring &value) {
+            write(path, name, REG_SZ, value.c_str(), static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
+        };
+        const auto seed = [&](const Json &rows) {
+            const auto bytes = rows.dump();
+            RequireHistory(bytes.size() <= 65536, "Cannot seed history larger than the product read limit");
+            write(settingsKey, L"Threads", REG_BINARY, bytes.data(), static_cast<DWORD>(bytes.size()));
+        };
+        Json expected = Json::array({
+            {{"id", "other-thread"}, {"profile", profile}, {"title", "Original title"},
+             {"cwd", "/serialctl-fixture/other"}, {"workspaceIsLocal", false}},
+            {{"id", "shared-id"}, {"profile", profile}, {"title", "Original title"},
+             {"cwd", "/serialctl-fixture/active"}, {"workspaceIsLocal", false},
+             {"remoteWorkspace", "/serialctl-fixture/active"}, {"remoteSshSessionId", "fixture-ssh"}},
+            {{"id", "shared-id"}, {"profile", "local"}, {"title", "Local mode title"},
+             {"cwd", "C:\\serialctl-fixture-other"}, {"workspaceIsLocal", true}, {"localReadOnly", true}}
+        });
+        if (runMode != HistoryRun::SameProcess) expected[0]["title"] = "Sibling workspace title";
+        if (runMode != HistoryRun::ReadBack) {
+            HistoryTrace("setup", "seed synthetic settings and history");
+            const DWORD connectionMode = static_cast<DWORD>(ai::AiConnectionMode::Gateway);
+            write(settingsKey, L"ConnectionMode", REG_DWORD, &connectionMode, sizeof(connectionMode));
+            writeString(settingsKey, L"GatewayBaseUrl", url);
+            writeString(workspaceKey, L"LocalDirectory", L"C:\\serialctl-fixture-not-a-real-workspace");
+            writeString(workspaceKey, L"RemoteDirectory", workspace);
+            const DWORD isLocal = 0;
+            write(workspaceKey, L"IsLocal", REG_DWORD, &isLocal, sizeof(isLocal));
+            seed(expected);
+        }
+        if (runMode != HistoryRun::SameProcess) {
+            // Before AiPane::Create can look up a credential, require our run-specific loopback URL and no SSH host.
+            wchar_t stored[256]{};
+            DWORD size = sizeof(stored);
+            DWORD hostSize = 0;
+            RequireHistory(RegGetValueW(HKEY_CURRENT_USER, settingsKey, L"GatewayBaseUrl", RRF_RT_REG_SZ,
+                                        nullptr, stored, &size) == ERROR_SUCCESS &&
+                               size == (url.size() + 1) * sizeof(wchar_t) &&
+                               std::wstring_view(stored, url.size()) == url && stored[url.size()] == L'\0' &&
+                               RegGetValueW(HKEY_CURRENT_USER, settingsKey, L"Host", RRF_RT_ANY,
+                                            nullptr, nullptr, &hostSize) == ERROR_FILE_NOT_FOUND,
+                           "History restart requires only its own synthetic loopback settings");
+        }
+
+        enum class DevicePhase { Active, CompletingTurn, DestroyingPane };
+        const auto withPane = [&](const char *phase, bool expectContinuation,
+                                  const std::function<void(AiPane &, DevicePhase &)> &run) {
+            DevicePhase devicePhase = DevicePhase::Active;
+            bool unexpectedCall = false, completedRelease = false, shutdownRelease = false;
+            bool windowDestroyed = false;
+            const Json releaseArgs = {{"sessionId", ""}}; // Neither pane has a device target.
+            std::exception_ptr scenarioFailure;
+            try {
+                HistoryTrace(phase, "construct pane");
+                AiPane pane;
+                struct PaneWindow {
+                    AiPane &pane;
+                    const char *phase;
+                    DevicePhase &devicePhase;
+                    bool &destroyed;
+                    ~PaneWindow() {
+                        devicePhase = DevicePhase::DestroyingPane;
+                        HistoryTrace(phase, "destroy pane window begin");
+                        if (pane.Handle()) destroyed = DestroyWindow(pane.Handle()) && !pane.Handle();
+                        HistoryTrace(phase, "destroy pane window returned; pane destructor next");
+                    }
+                } window{pane, phase, devicePhase, windowDestroyed};
+                const auto devices = [&](const std::string &method, const Json &args) noexcept -> Json {
+                    // This stub cannot dispatch device work. Defer failures until Win32 returns.
+                    try {
+                        if (method == "sessions" && args.is_object() && args.empty() &&
+                            devicePhase != DevicePhase::DestroyingPane)
+                            return Json::array();
+                        if (method == "release" && args == releaseArgs) {
+                            if (devicePhase == DevicePhase::CompletingTurn && expectContinuation && !completedRelease) {
+                                completedRelease = true;
+                                HistoryTrace(phase, "device stub: accepted synthetic turn release");
+                                return nullptr;
+                            }
+                            if (devicePhase == DevicePhase::DestroyingPane && !shutdownRelease) {
+                                shutdownRelease = true;
+                                HistoryTrace(phase, "device stub: accepted pane shutdown release");
+                                return nullptr;
+                            }
+                        }
+                        HistoryTrace(phase, "device stub: rejected unexpected method, arguments or timing");
+                        HistoryTrace("rejected device method", method.c_str());
+                    } catch (...) {
+                        HistoryTrace(phase, "device stub: failed to construct or validate inert response");
+                    }
+                    unexpectedCall = true;
+                    return nullptr;
+                };
+                HistoryTrace(phase, "create native pane begin");
+                RequireHistory(pane.Create(parent, font, false, devices), "Cannot create native AI history pane");
+                HistoryTrace(phase, "create native pane returned; show and verify offline settings");
+                SetWindowPos(pane.Handle(), nullptr, 0, 0, 1000, 650, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                RequireHistory(!pane.client_.Running() && pane.ActiveWorkspaceDirectory() == workspace &&
+                                   pane.settings_.gatewayBaseUrl == url &&
+                                   ai::EffectiveConnectionMode(pane.settings_) == ai::AiConnectionMode::Gateway,
+                               "History pane did not load offline synthetic settings");
+                run(pane, devicePhase);
+            } catch (...) {
+                scenarioFailure = std::current_exception();
+            }
+            RequireHistory(!unexpectedCall, "Offline history test attempted an unexpected device call");
+            if (scenarioFailure) std::rethrow_exception(scenarioFailure);
+            RequireHistory(windowDestroyed && shutdownRelease, "Pane did not destroy its window and release exactly once");
+            RequireHistory(completedRelease == expectContinuation, "Synthetic continuation release did not match expectations");
+            HistoryTrace(phase, "device stub: release and isolation checks passed after pane destruction");
+        };
+        const auto history = [&](AiPane &pane, const char *phase, const std::function<void(HWND)> &drive) {
+            HistoryModalProbe probe{phase, parent, L"历史会话", [&](HWND h) {
+                drive(h);
+                NotifyHistoryButton(GetDlgItem(h, IDCANCEL));
+            }};
+            // History's header is disabled offline; exercise the real dialog without connecting a client.
+            RequireHistory(pane.Control(HistoryButtonId) != nullptr, "Missing History header control");
+            probe.Run([&] { pane.ShowHistory(); });
+        };
+        const auto filter = [](HWND h, const wchar_t *query, bool matched) {
+            const auto label = WideToMultiByte(query, CP_UTF8); // Only synthetic fixture queries.
+            HistoryTrace("filter begin", label.c_str());
+            const auto rename = GetDlgItem(h, HistoryRenameId);
+            RequireHistory(rename && SetDlgItemTextW(h, HistorySearchId, query), "Missing History search/rename control");
+            if ((IsWindowEnabled(rename) != FALSE) != matched ||
+                (IsWindowEnabled(GetDlgItem(h, IDOK)) != FALSE) != matched)
+                throw std::runtime_error("Unexpected History filter result for: " + label);
+            HistoryTrace("filter passed", label.c_str());
+        };
+        const auto rename = [](HWND h, const char *phase, bool f2, const std::function<void(HWND)> &drive) {
+            HistoryModalProbe probe{phase, h, L"重命名历史会话", drive};
+            probe.Run([&] {
+                if (f2) {
+                    const auto list = FindWindowExW(h, nullptr, L"SerialCtlHistoryList", nullptr);
+                    RequireHistory(list != nullptr, "Missing native History list for F2");
+                    HistoryTrace(phase, "F2 WM_KEYDOWN begin");
+                    SendMessageW(list, WM_KEYDOWN, VK_F2, 0);
+                    HistoryTrace(phase, "F2 WM_KEYDOWN returned");
+                } else NotifyHistoryButton(GetDlgItem(h, HistoryRenameId));
+            });
+        };
+        const auto setTitle = [](HWND h, const wchar_t *title) {
+            HistoryTrace("rename edit", "SetDlgItemTextW begin");
+            RequireHistory(SetDlgItemTextW(h, RenameEditId, title) != FALSE, "Cannot set native rename edit text");
+            HistoryTrace("rename edit", "SetDlgItemTextW returned");
+        };
+
+        if (runMode == HistoryRun::Save) {
+            withPane("writer pane", false, [&](AiPane &pane, DevicePhase &) {
+                RequireHistory(pane.History(true) == expected, "Writer did not load exactly the seeded records");
+                history(pane, "writer history", [&](HWND h) {
+                    filter(h, L"Original title", true);
+                    rename(h, "writer rename", false, [&](HWND prompt) {
+                        RequireHistory(HistoryControlText(GetDlgItem(prompt, RenameEditId)) == L"Original title",
+                                       "Writer rename did not prefill the original title");
+                        setTitle(prompt, confirmed);
+                        NotifyHistoryButton(GetDlgItem(prompt, IDOK));
+                    });
+                    filter(h, L"Original title", false);
+                    filter(h, confirmed, true);
+                });
+                expected[1]["title"] = u8"串口联调记录";
+                RequireHistory(pane.History(true) == expected, "Save did not change exactly the target title");
+            });
+            std::cout << "[PASS] Writer saved the Unicode title through the native rename prompt" << std::endl;
+            return;
+        }
+        if (runMode == HistoryRun::ReadBack) {
+            HistoryTrace("reader", "read existing history without seeding settings or Threads");
+            withPane("reader pane", false, [&](AiPane &pane, DevicePhase &) {
+                expected[1]["title"] = u8"串口联调记录";
+                RequireHistory(pane.History(true) == expected, "Reader did not load the saved title and unchanged siblings");
+                history(pane, "reader gateway history", [&](HWND h) {
+                    filter(h, L"Original title", false);
+                    filter(h, confirmed, true);
+                    filter(h, L"Sibling workspace title", true);
+                    filter(h, L"Local mode title", false);
+                });
+                pane.settings_.connectionMode = ai::AiConnectionMode::LocalCli;
+                history(pane, "reader local history", [&](HWND h) {
+                    filter(h, L"Local mode title", true);
+                    filter(h, confirmed, false);
+                });
+                RequireHistory(pane.History(true) == expected, "Read-only history checks changed the persisted rows");
+            });
+            std::cout << "[PASS] Reader native history omitted the original title and found the new title and both siblings"
+                      << std::endl;
+            return;
+        }
+
+        withPane("first pane", false, [&](AiPane &pane, DevicePhase &) {
+            history(pane, "gateway history", [&](HWND h) {
+                filter(h, L"Local mode title", false);
+                filter(h, L"Original title", true);
+                // Both gateway rows match; the active workspace was seeded second but must be selected first.
+                rename(h, "button rename", false, [&](HWND prompt) {
+                    RequireHistory(HistoryControlText(GetDlgItem(prompt, RenameEditId)) == L"Original title",
+                                   "Rename button did not prefill the selected title");
+                    setTitle(prompt, confirmed);
+                    NotifyHistoryButton(GetDlgItem(prompt, IDOK));
+                });
+                HistoryTrace("button rename", "verify persisted record and sibling scope");
+                expected[1]["title"] = u8"串口联调记录";
+                RequireHistory(pane.History(true) == expected, "Button rename changed a sibling, profile or workspace binding");
+                filter(h, L"Original title /serialctl-fixture/active", false);
+                filter(h, L"Original title /serialctl-fixture/other", true);
+                filter(h, L"串口联调记录 /serialctl-fixture/active", true);
+                rename(h, "F2 rename", true, [&](HWND prompt) {
+                    RequireHistory(HistoryControlText(GetDlgItem(prompt, RenameEditId)) == confirmed,
+                                   "F2 did not prefill the saved Unicode title");
+                    for (const auto *blank : {L"", L" \u3000\u00a0"}) {
+                        HistoryTrace("F2 rename", *blank ? "verify Unicode whitespace rejection" : "verify empty title rejection");
+                        setTitle(prompt, blank);
+                        NotifyHistoryButton(GetDlgItem(prompt, IDOK));
+                        RequireHistory(IsWindowVisible(prompt) &&
+                                           HistoryControlText(GetDlgItem(prompt, RenameNoteId)) == L"名称不能为空或全为空白。",
+                                       "Empty/Unicode-whitespace title was not rejected inline");
+                        RequireHistory(pane.History(true) == expected, "Blank rename changed stored history");
+                    }
+                    setTitle(prompt, L"discard this edit");
+                    NotifyHistoryButton(GetDlgItem(prompt, IDCANCEL));
+                });
+                RequireHistory(pane.History(true) == expected, "Cancelled F2 rename changed stored history");
+                filter(h, L"discard this edit", false);
+                filter(h, confirmed, true);
+            });
+            pane.settings_.connectionMode = ai::AiConnectionMode::LocalCli;
+            history(pane, "local-mode history", [&](HWND h) {
+                filter(h, L"Local mode title", true);
+                filter(h, confirmed, false);
+            });
+            pane.settings_.connectionMode = ai::AiConnectionMode::Gateway;
+            std::cout << "[PASS] History button, Unicode title, F2, blank/Cancel, mode and workspace scope" << std::endl;
+        });
+
+        withPane("rebuilt pane", true, [&](AiPane &pane, DevicePhase &devicePhase) {
+            HistoryTrace("rebuild", "verify registry readback");
+            RequireHistory(pane.History(true) == expected, "Rebuilt pane did not read the persisted history");
+            const auto showsPersistedTitle = [&](HWND h) {
+                filter(h, confirmed, true);
+                filter(h, L"Original title /serialctl-fixture/active", false);
+            };
+            history(pane, "rebuilt history", showsPersistedTitle);
+            pane.thread_ = "shared-id";
+            pane.remoteSshSessionId_ = "fixture-ssh";
+            pane.busy_ = true;
+            pane.turn_ = "history-continuation";
+            pane.awaitingPromptAcceptance_ = true;
+            pane.submittedDraft_ = pane.submittedInput_ = L"Follow-up prompt must not become the title";
+            SetWindowTextW(pane.Control(10), pane.submittedInput_.c_str());
+            HistoryTrace("continuation", "synthetic gatewayPromptAccepted begin");
+            pane.Event({{"event", "gatewayPromptAccepted"}, {"taskId", pane.turn_}});
+            RequireHistory(!pane.awaitingPromptAcceptance_ && !pane.messages_.empty() &&
+                               pane.messages_.back().text == pane.submittedDraft_, "Continuation prompt was not accepted");
+            HistoryTrace("continuation", "synthetic textDelta begin");
+            pane.Event({{"event", "textDelta"}, {"taskId", pane.turn_}, {"messageId", "fixture-reply"}, {"text", "OK"}});
+            HistoryTrace("continuation", "synthetic taskFinished begin");
+            devicePhase = DevicePhase::CompletingTurn;
+            pane.Event({{"event", "taskFinished"}, {"taskId", pane.turn_}, {"status", "completed"}});
+            devicePhase = DevicePhase::Active;
+            HistoryTrace("continuation", "verify title, MRU and sibling records");
+            const auto continued = pane.History(true);
+            RequireHistory(!pane.busy_ && continued.is_array() && continued.size() == 3 &&
+                               continued[0].at("id") == "shared-id" && continued[0].at("profile") == profile &&
+                               continued[0].at("title") == expected[1].at("title") &&
+                               continued[0].at("cwd") == expected[1].at("cwd") &&
+                               continued[1] == expected[0] && continued[2] == expected[2],
+                           "Continuation did not update MRU or overwrote the title/sibling records");
+            history(pane, "post-continuation history", showsPersistedTitle);
+            std::cout << "[PASS] Rebuilt pane reloaded registry title; simulated conversation kept it (same process)" << std::endl;
+
+            // A valid 64 KiB registry value is readable but a longer replacement cannot be saved.
+            // This exercises the real save failure without changing registry permissions.
+            auto full = continued;
+            HistoryTrace("oversize", "seed and verify readable 64 KiB precondition");
+            full[1]["fixturePadding"] = "";
+            full[1]["fixturePadding"] = std::string(65536 - full.dump().size(), 'x');
+            seed(full);
+            RequireHistory(pane.History(true) == full, "Precondition: boundary-sized history was not readable");
+            const auto rejected = L"这个更长的名称不会保存";
+            history(pane, "oversize history", [&](HWND h) {
+                filter(h, confirmed, true);
+                rename(h, "oversize rename", false, [&](HWND prompt) {
+                    setTitle(prompt, rejected);
+                    NotifyHistoryButton(GetDlgItem(prompt, IDOK));
+                    RequireHistory(IsWindowVisible(prompt) &&
+                                       HistoryControlText(GetDlgItem(prompt, RenameNoteId)) == L"无法保存历史名称；原记录未更改。",
+                                   "Oversize save did not report a rollback and keep the prompt open");
+                    RequireHistory(pane.History(true) == full, "Failed save changed registry contents");
+                    NotifyHistoryButton(GetDlgItem(prompt, IDCANCEL));
+                });
+                filter(h, rejected, false);
+                filter(h, confirmed, true);
+            });
+            RequireHistory(pane.History(true) == full, "Failed save/cancel changed stored history");
+            std::cout << "[PASS] Oversize save failure: inline error, original visible row and registry records intact" << std::endl;
+        });
+        HistoryTrace("fixture", "all scenarios and pane teardown returned");
+    }
+
+    static void RunChatTranscript(AiPane &pane) {
+        auto require = [](bool ok, const char *why) { if (!ok) throw std::runtime_error(why); };
+        const std::wstring glyphs = L"中文 □ → ✓ ✗ ⚠️ A\u00a0B \U0001F680 �";
+        const std::wstring code = L"echo D:\\fixture\\a.txt " + glyphs;
+        const std::wstring rich = L"正文 " + glyphs + L"\n\n| 类型 | 值 |\n| --- | --- |\n| `D:\\fixture\\a.txt` | " + glyphs +
+                                  L" |\n\n```text\n" + code + L"\nsecond line\n```";
+        pane.Add(L"AI", rich);
+        const auto &msg = pane.messages_.back();
+        require(msg.text == rich && msg.blocks.size() == 2, "Unicode rich message lost source characters or blocks");
+        const auto laidOut = [&](const std::wstring &s) {
+            return std::any_of(msg.paragraphs.begin(), msg.paragraphs.end(), [&](const auto &p) {
+                return p.text.find(s) != std::wstring::npos && !p.lines.empty();
+            });
+        };
+        require(laidOut(L"正文 " + glyphs) && laidOut(glyphs) && laidOut(L"D:\\fixture\\a.txt") &&
+                laidOut(code) && laidOut(L"second line"), "Unicode, literal path or multiline code was altered in layout");
+        for (bool dark : {false, true}) {
+            pane.Theme(dark);
+            ui_test::SaveUiEvidence(pane.transcript_, dark ? L"chat-glyphs-dark.png" : L"chat-glyphs-light.png");
+        }
+        std::wstring longReply;
+        for (int i = 0; i < 100; ++i) longReply += L"fixture row " + std::to_wstring(i) + L"\n\n";
+        pane.Add(L"AI", longReply);
+        SendMessageW(pane.transcript_, WM_KEYDOWN, VK_PRIOR, 0);
+        const int reading = pane.scroll_.offset;
+        require(reading < pane.scroll_.Maximum(), "PageUp did not leave the tail");
+        pane.busy_ = true;
+        pane.settings_.connectionMode = ai::AiConnectionMode::Gateway;
+        pane.turn_ = "failed-fixture";
+        pane.awaitingPromptAcceptance_ = true;
+        pane.submittedDraft_ = pane.submittedInput_ = L"synthetic draft";
+        SetWindowTextW(pane.Control(10), pane.submittedInput_.c_str());
+        pane.Event({{"event", "taskFinished"}, {"taskId", "failed-fixture"}, {"status", "failed"}, {"message", "fixture HTTP rejection"}});
+        require(GetWindowTextLengthW(pane.Control(10)) == 15 && pane.scroll_.offset == reading,
+                "Rejected send lost draft or moved the viewport");
+        pane.busy_ = true;
+        pane.turn_ = "accepted-fixture";
+        pane.awaitingPromptAcceptance_ = true;
+        pane.Event({{"event", "gatewayPromptAccepted"}, {"taskId", "accepted-fixture"}});
+        require(pane.messages_.back().text == L"synthetic draft" && !GetWindowTextLengthW(pane.Control(10)) &&
+                pane.scroll_.offset == pane.scroll_.Maximum(), "Accepted send did not display the draft at the tail");
+        pane.Event({{"event", "textDelta"}, {"taskId", "accepted-fixture"}, {"messageId", "reply"}, {"text", "first"}});
+        require(pane.scroll_.offset == pane.scroll_.Maximum(), "Streaming did not follow an accepted send");
+        SendMessageW(pane.transcript_, WM_KEYDOWN, VK_PRIOR, 0);
+        const int scrolled = pane.scroll_.offset;
+        pane.Event({{"event", "textDelta"}, {"taskId", "accepted-fixture"}, {"messageId", "reply"}, {"text", " second"}});
+        pane.Event({{"event", "taskFinished"}, {"taskId", "accepted-fixture"}, {"status", "completed"}});
+        require(pane.scroll_.offset == scrolled && !pane.scroll_.following, "Reply or completion stole the reading position");
+        std::cout << "[PASS] Native chat transcript: Unicode layout and accepted/rejected send plus reading position\n";
+    }
     static inline bool composerMenuCaptured = false;
     static inline bool composerSettingsOpened = false;
     static inline ULONGLONG composerMenuDeadline = 0;
@@ -378,7 +1069,7 @@ struct AiPaneTestAccess {
             pane.messages_.clear();
             SetWindowPos(pane.Handle(), nullptr, 0, 0, pane.D(740), pane.D(670), SWP_NOZORDER);
             pane.Add(L"AI", gfmDoc, "gfm-render");
-            pane.scroll_.offset = 0;
+            pane.scroll_.Seek(0);
             auto &gfm = pane.messages_.back();
             require(!gfm.headingRules.empty() && gfm.taskChecks.size() == 2 &&
                     gfm.taskChecks[0].checked && !gfm.taskChecks[1].checked,
@@ -680,6 +1371,8 @@ struct AiPaneTestAccess {
         pane.serverDefaultModel_ = model;
         pane.busy_ = true;
         pane.submittedDraft_ = L"附件失败后保留的提问";
+        SetWindowTextW(pane.Control(10), pane.submittedDraft_.c_str());
+        pane.awaitingPromptAcceptance_ = true;
         pane.sendingAttachments_ = pane.attachments_;
         pane.attachmentUploadToken_ = 4242;
         pane.AttachmentResponse({{"token", 4242}, {"result", {{"exitCode", 1}}}});
@@ -1415,6 +2108,7 @@ struct AiPaneTestAccess {
         require(pane.effectiveAccess_ == L"待验证" &&
                     pane.workspaceTooltip_.find(L"请求权限：Full Access\n实际权限：待验证") != std::wstring::npos,
                 "Resume without permission metadata retained a previous Full Access result");
+        pane.busy_ = true;
         pane.requests_[1010] = {"turn", {}};
         pane.Event({{"event", "response"}, {"token", 1010},
                     {"result", {{"taskId", "restricted-turn"}, {"effectiveSandbox", "readOnly"}}}});
@@ -2492,6 +3186,39 @@ struct AiPaneTestAccess {
 } // namespace serialctl
 int main(int argc, char **argv) {
     using namespace serialctl;
+    const std::string_view mode = argc > 1 ? argv[1] : "";
+    const bool chatTranscript = mode == "--chat-transcript";
+    const bool historyRename = mode == "--history-rename";
+    const bool restartSave = mode == "--history-restart-save";
+    const bool restartRead = mode == "--history-restart-read";
+    const bool restartChild = restartSave || restartRead;
+    const bool runHistory = historyRename || restartChild;
+    if (mode == "--history-rename-restart" && argc == 2) return RunHistoryRestart();
+    if (mode.substr(0, 9) == "--history" && !((historyRename && argc == 2) || (restartChild && argc == 3))) {
+        HistoryTrace("isolation", "invalid history test mode or argument count; no UI initialized");
+        return 1;
+    }
+    std::wstring runToken;
+    HistoryRegistryHandle restartRoot;
+    std::unique_ptr<ui_test::AiTestRegistry> registry;
+    std::unique_ptr<HistoryTestDesktop> privateDesktop;
+    if (chatTranscript || runHistory) {
+        try {
+            if (runHistory) HistoryTrace("isolation", "HKCU preflight begin");
+            if (restartChild) {
+                const std::string_view arg(argv[2]);
+                RequireHistory(arg.size() == 36, "Invalid history restart GUID token length");
+                runToken.assign(arg.begin(), arg.end());
+                AttachHistoryRunRegistry(restartRoot, runToken);
+            } else registry = std::make_unique<ui_test::AiTestRegistry>();
+            if (runHistory) {
+                HistoryTrace("isolation", "HKCU override ready; attach non-input desktop");
+                privateDesktop = std::make_unique<HistoryTestDesktop>(runToken);
+                HistoryTrace("isolation", "private desktop attached; initialize native UI");
+            }
+        }
+        catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+    }
     SetProcessDPIAware();
     INITCOMMONCONTROLSEX common{sizeof(common), ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&common);
@@ -2503,14 +3230,25 @@ int main(int argc, char **argv) {
     auto font = CreateFontW(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                             CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
     int result = 0;
-    {
+    if (runHistory) {
+        try {
+            RequireHistory(parent && font, "Cannot create private desktop fixture window/font");
+            AiPaneTestAccess::RunHistoryRename(parent, font,
+                restartSave ? HistoryRun::Save : restartRead ? HistoryRun::ReadBack : HistoryRun::SameProcess, runToken);
+        } catch (const std::exception &e) {
+            std::cerr << "ai_history_rename: " << e.what() << '\n';
+            result = 1;
+        }
+        HistoryTrace("teardown", "destroy private parent window");
+        if (parent) DestroyWindow(parent);
+    } else {
         AiPane pane;
         try {
             const bool layoutAudit=argc>1 && std::string(argv[1])=="--layout-audit";
             const bool composer=argc>1 && std::string(argv[1])=="--composer";
             const bool replyFormat=argc>1 && std::string(argv[1])=="--reply-format";
             const bool voiceComposer=argc>1 && std::string(argv[1])=="--voice-composer";
-            if(!layoutAudit && !composer && !replyFormat && !voiceComposer) CheckHostKeyDialogs(parent, font);
+            if(!layoutAudit && !composer && !replyFormat && !voiceComposer && !chatTranscript) CheckHostKeyDialogs(parent, font);
             if (!pane.Create(parent, font, false, [](const std::string &method, const ai::Json &) {
                     if (method == "sessions")
                         return ai::Json::array({{{"id", "session-7"}, {"name", "192.0.2.20 / COM3"}}});
@@ -2522,8 +3260,9 @@ int main(int argc, char **argv) {
             else if(layoutAudit) AiPaneTestAccess::AuditLayoutLoad(pane);
             else if(replyFormat) AiPaneTestAccess::RunReplyFormat(pane);
             else if(voiceComposer) AiPaneTestAccess::RunVoiceComposer(pane);
+            else if(chatTranscript) AiPaneTestAccess::RunChatTranscript(pane);
             else AiPaneTestAccess::Run(pane);
-            if (!composer && !replyFormat && !voiceComposer) std::cout << "AiPane: explicit remote selection, wheel/key/scrollbar history navigation, streaming scroll "
+            if (!composer && !replyFormat && !voiceComposer && !chatTranscript) std::cout << "AiPane: explicit remote selection, wheel/key/scrollbar history navigation, streaming scroll "
                          "anchoring, fixed composer geometry and both themes passed (Win32 UI smoke test)\n";
         } catch (const std::exception &e) {
             std::cerr << e.what() << '\n';
@@ -2533,5 +3272,12 @@ int main(int argc, char **argv) {
     }
     DeleteObject(font);
     Gdiplus::GdiplusShutdown(token);
+    if (runHistory) {
+        HistoryTrace("teardown", restartChild ? "restore thread desktop; HKCU remains mapped until child exit"
+                                             : "restore thread desktop and HKCU");
+        privateDesktop.reset();
+        registry.reset();
+        HistoryTrace("teardown", result ? "fixture failed" : "fixture complete");
+    }
     return result;
 }

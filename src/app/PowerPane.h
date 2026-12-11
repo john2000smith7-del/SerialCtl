@@ -26,6 +26,8 @@ class PowerPane {
     void SetLogExportHandler(LogExportHandler handler) { logExportHandler_ = std::move(handler); }
     void SetLogExportBusy(bool busy);
     bool HasConnection();
+    bool CardConnectionBusy();
+    std::string CardConnectionIdentity();
     Json ViewState();
     Json DisconnectConnection(bool preserveOutputs);
     Json SelectedChannels() {
@@ -42,8 +44,13 @@ class PowerPane {
     static PowerKeywordConfig DecodeKeywords(const Json &config);
 
   private:
+#ifdef SERIALCTL_AI_TESTING
+    friend struct AiDeviceTestAccess;
+    std::wstring fixtureTaskPath_;
+#endif
     bool closing_ = false; // UI thread only.
     BackgroundCleanup resourceScanWorkers_[3]; // Keep VISA, RS232 and network discovery independent.
+    BackgroundCleanup selfTestWorker_;
     RemotePowerClient remote_;
     static LRESULT CALLBACK Proc(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK BodyProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
@@ -85,11 +92,13 @@ class PowerPane {
     void RefreshKeywords();
     void LayoutKeywords(int width);
     void ThemeKeywords();
+    void RunSelfTest();
     static INT_PTR CALLBACK KeywordConfigProc(HWND, UINT, WPARAM, LPARAM);
     static INT_PTR CALLBACK KeywordRuleProc(HWND, UINT, WPARAM, LPARAM);
     static INT_PTR CALLBACK KeywordCommandProc(HWND, UINT, WPARAM, LPARAM);
     static constexpr int KeywordConfigId = 138, KeywordStatsId = 139, KeywordStatusId = 140,
-                         KeywordEnableId = 141, KeywordResumeId = 142;
+                         KeywordEnableId = 141, KeywordResumeId = 142,
+                         SelfTestId = 250;
     HWND window_ = nullptr;
     HWND body_ = nullptr;
     HWND lastFocus_ = nullptr;
@@ -122,6 +131,10 @@ class PowerPane {
     PowerService *service_ = nullptr;
     LogExportHandler logExportHandler_;
     bool logExportBusy_ = false;
+    std::atomic_bool selfTestRunning_{false};
+    std::atomic_bool selfTestCancel_{false};
+    bool selfTestPassed_ = false;
+    std::wstring selfTestSummary_;
     std::array<HWND, 3> check_{};
     std::array<HWND, 3> editVoltage_{};
     std::array<HWND, 3> editCurrent_{};

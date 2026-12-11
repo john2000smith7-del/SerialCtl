@@ -110,7 +110,6 @@ class GatewayAiClient {
     std::map<std::string, std::vector<HistoryItem>> histories_;
     std::deque<PendingTurn> pendingTurns_;
     std::map<std::string, ToolWaiter> toolWaiters_;
-    std::uint64_t nextConvSeq_ = 1;
     std::uint64_t nextTurnSeq_ = 1;
     std::uint64_t nextToolReqSeq_ = 1;
 };

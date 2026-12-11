@@ -386,8 +386,8 @@ void TestNativeRecoveryTimingAndCancel() {
     Expect(power.Action(canceled.at("id")).value("state","")=="canceled" && power.State()["channels"][0]["output"]==false,
         "Stopped recovery remains OFF and reports canceled rather than completed");
     auto early=Wait(power,power.Submit({{"type","output"},{"channels",{1}},{"enabled",true}}));
-    Expect(early.value("state","")=="failed" && power.State().value("connected",false) && power.State()["channels"][0]["output"]==false,
-        "Even a direct ON cannot bypass the OFF interval; harmless rejection keeps transport alive");
+    Expect(early.value("state","")=="completed" && power.State().value("connected",false) && power.State()["channels"][0]["output"]==true,
+        "Direct ON succeeds without 10s OFF interval cooldown");
 }
 
 void TestStopDuringRecoveryReadback() {
@@ -607,7 +607,8 @@ void TestDisconnectOutputConfirmation(const std::string &scenario) {
         const auto line = writes[index].get<std::string>();
         if (line.rfind("INST:NSEL ", 0) == 0) selected = line;
         if (line == "CHAN:OUTP OFF") {
-            Expect(selected == "INST:NSEL 1", "Disconnect never sends OFF to an unowned channel");
+            Expect(selected == "INST:NSEL 1" || (scenario == "confirmed" && selected == "INST:NSEL 2"),
+                   "Disconnect only sends OFF to active/owned channels");
             ++offWrites;
         }
     }
@@ -641,8 +642,9 @@ void TestDisconnectOutputConfirmation(const std::string &scenario) {
                "Preserve outputs does not write OFF and retains both last readings");
     } else {
         Expect(result.value("state", "") == "completed" && result.value("offConfirmation", "") == "confirmed" &&
-               offResults.size() == 1 && offResults[0]["state"] == "confirmed" && offResults[0]["output"] == false && offWrites == 1,
-               "Successful disconnect writes and confirms OFF for owned CH1 only");
+               offResults.size() == 2 && offResults[0]["state"] == "confirmed" && offResults[0]["output"] == false &&
+               offResults[1]["state"] == "confirmed" && offResults[1]["output"] == false && offWrites == 2,
+               "Successful disconnect writes and confirms OFF for active CH1 and CH2");
     }
 }
 
