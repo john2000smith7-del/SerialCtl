@@ -553,7 +553,7 @@ int main(int argc, char **argv) {
                   "A saved unavailable pet must fall back to the whale");
             if (argc > 1 && std::string(argv[1]) == "--render-only") {
                 AiPetPaneTestAccess::RenderCharacters(pane);
-                std::cout << "AI pet: all 33 actions (48 animated cat frames) rendered in both themes PASS\n";
+                std::cout << "AI pet: whale actions rendered in both themes PASS\n";
             } else {
                 AiPetPaneTestAccess::Run(pane, parent);
                 AiPetPaneTestAccess::RenderCharacters(pane);
