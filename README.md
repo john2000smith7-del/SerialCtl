@@ -2,7 +2,7 @@
 
 SerialCtl 是面向 Windows 的原生 C++17 / Win32 串口与远程终端工具。
 
-当前源码版本：`V2.0.29`（本地开发）。生产程序不依赖 .NET Framework，使用 `/MT` 静态运行库，并以 Windows 7 SP1 为最低系统版本。正式便携包须通过 MSVC 与 Windows 兼容性检查后生成。
+当前源码版本：`V2.0.30`（本地开发）。生产程序不依赖 .NET Framework，使用 `/MT` 静态运行库，并以 Windows 7 SP1 为最低系统版本。正式便携包须通过 MSVC 与 Windows 兼容性检查后生成。
 
 开发者与 AI 接手先读 [AGENTS.md](AGENTS.md)，再读 [架构](docs/architecture/README.md)、[UI 规则](docs/architecture/UI-DESIGN-GUIDE.md)、[构建发布操作](docs/architecture/build-release.md)和[发布包文件范围](docs/architecture/RELEASE-CONTENTS.md)。Windows 7 SP1 与原签名身份下的自动更新兼容均为发布红线；原私钥不随 clone 获取。
 
@@ -11,6 +11,8 @@ PR、main／标签保护配置、Actions权限、发布证据门槛及当前GitH
 V2.0.28 重构电源“连接/清空/设置/保存锁定/上电/下电”闭环并支持远程 1:1 操作，统一设置与各类小弹窗固定尺寸并排查修复文字遮挡，快捷键页增加“修改”按钮，SSH/SFTP 免指纹弹窗直连，Xfer 改为托管子进程引擎方案 A，AI 新增并默认使用 OpenAI 兼容 API 网关直连（含对话内切换与 Function Calling）。详见 [V2.0.28 发布说明](docs/package/RELEASE-NOTES-V2.0.28.md)。正式下载以 [GitHub Releases](https://github.com/john2000smith7-del/SerialCtl/releases) 为准；本地候选不等于正式发布。
 
 ## 主要功能
+
+V2.0.30 将 AI 连接默认设为远程 SSH，修复电源保护与状态查询，以及 TestHelper 串口收发协议。 见 [V2.0.30 发布说明](docs/package/RELEASE-NOTES-V2.0.30.md)。
 
 V2.0.29 修复 Win32 板卡测试的侧栏导航。切到普通连接、AI 或电源页面不会更换板卡测试目标；目标由工位内的下拉框选择。见 [V2.0.29 维护说明](docs/package/RELEASE-NOTES-V2.0.29.md)。
 
@@ -173,7 +175,7 @@ CMake 会从 `third_party/yy-thunks/yy-thunks.1.2.1.nupkg` 临时解出所需兼
 构建流程会重新构建并测试 x64，检查 PE 架构、文件版本、子系统版本 6.01 和禁止依赖，生成固定白名单内容，压缩后重新解压并核对 SHA-256。正式交付格式为（文件名不代表已经发布）：
 
 ```text
-SerialCtl-V2.0.29-Win7-x64.zip
+SerialCtl-V2.0.30-Win7-x64.zip
 update.json
 ```
 

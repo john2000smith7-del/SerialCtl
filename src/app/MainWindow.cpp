@@ -12509,6 +12509,8 @@ Json MainWindow::ExecuteApiRequest(const std::string &op, const std::string &res
         return powerService_.Action(params.at("id"));
     if (op == "power.get" && resource == "power-1") {
         auto state = powerService_.State();
+        for (const char *key : {"logPath", "csvPath", "lastConnectDiagnostic", "lastDisconnectActionId", "pairingCode"})
+            state.erase(key);
         state["selectedChannels"] = powerPane_.SelectedChannels();
         return state;
     }
