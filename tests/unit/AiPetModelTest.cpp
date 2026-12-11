@@ -211,6 +211,46 @@ int main() {
     roamModel.SetActivity(Activity::Working,2);assert(!roamModel.CanRoam());
     roamModel.SetActivity(Activity::Idle,3);roamModel.Play(Action::Wave,3);assert(!roamModel.CanRoam());
     roamModel.Stop(4);walking.roaming=false;roamModel.Configure(walking,4);assert(!roamModel.CanRoam());
+    {
+        Settings kittyPrefs;
+        kittyPrefs.character = Character::HelloKitty;
+        kittyPrefs.Normalize();
+        assert(kittyPrefs.character == Character::HelloKitty);
+        Model kitty;
+        kitty.Configure(kittyPrefs, 1);
+        kitty.Page(true, 100);
+        assert(kitty.At(4100).opening && kitty.CurrentAction() == Action::Wave);
+        kitty.Stop(5000);
+        for (const auto &state : {std::pair{Activity::Connecting, Action::Listen},
+                                  std::pair{Activity::Thinking, Action::Think},
+                                  std::pair{Activity::Working, Action::Work},
+                                  std::pair{Activity::Replying, Action::Reply},
+                                  std::pair{Activity::Done, Action::Cheer},
+                                  std::pair{Activity::Failed, Action::Concern},
+                                  std::pair{Activity::Stopped, Action::Settle}}) {
+            kitty.SetActivity(state.first, 6000);
+            assert(kitty.At(6010).pose == PoseFor(Character::HelloKitty, state.second));
+        }
+        Settings redCatPrefs;
+        redCatPrefs.character = Character::RedScarfCat;
+        redCatPrefs.Normalize();
+        assert(redCatPrefs.character == Character::RedScarfCat);
+        Model redCat;
+        redCat.Configure(redCatPrefs, 1);
+        redCat.Page(true, 100);
+        assert(redCat.At(4100).opening && redCat.CurrentAction() == Action::Treat);
+        redCat.Stop(5000);
+        for (const auto &state : {std::pair{Activity::Connecting, Action::Listen},
+                                  std::pair{Activity::Thinking, Action::Think},
+                                  std::pair{Activity::Working, Action::Work},
+                                  std::pair{Activity::Replying, Action::Reply},
+                                  std::pair{Activity::Done, Action::Treat},
+                                  std::pair{Activity::Failed, Action::Concern},
+                                  std::pair{Activity::Stopped, Action::Settle}}) {
+            redCat.SetActivity(state.first, 6000);
+            assert(redCat.At(6010).pose == PoseFor(Character::RedScarfCat, state.second));
+        }
+    }
     std::cout << "AI pet: delayed entry, three hops before single-hand punches, cancellation, pause and state "
                  "restoration passed\n";
 }

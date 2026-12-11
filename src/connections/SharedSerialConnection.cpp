@@ -123,34 +123,37 @@ bool SharedSerialConnection::DiscoverAuto(const std::wstring &host, std::uint16_
         found.erase(std::remove_if(found.begin(), found.end(), [](const Probe &probe) {
             return !probe.error.empty() || probe.names.empty();
         }), found.end());
-    } else if (found.size() > 1 && std::any_of(found.begin(), found.end(), [](const Probe &probe) {
+    } else if (explicitPort == 0 || explicitPort == testhelper_proto::ControlPort) {
+        std::vector<TestHelperPortInfo> thPorts;
+        std::wstring thError;
+        const std::uint16_t thPort = explicitPort ? explicitPort : testhelper_proto::ControlPort;
+        if (DiscoverTestHelperPorts(host, thPort, thPorts, thError, cancel)) {
+            if (thPorts.empty()) {
+                error = L"TestHelper 服务没有已打开的本地串口";
+                return false;
+            }
+            port = thPort;
+            if (instance)
+                *instance = TestHelperInstanceId;
+            for (const auto& item : thPorts) {
+                names.push_back(item.ComName());
+                if (descriptions)
+                    descriptions->push_back(item.Description());
+            }
+            return true;
+        }
+    }
+    if (found.size() > 1 && std::any_of(found.begin(), found.end(), [](const Probe &probe) {
                    return probe.error.empty();
-               })) {
+               }) &&
+        std::none_of(found.begin(), found.end(), [](const Probe &probe) {
+            return probe.error.empty() && !probe.names.empty();
+        })) {
         error = L"该 IP 上没有已打开的本地串口";
         return false;
     }
     if (found.size() != 1) {
         if (found.empty()) {
-            if (explicitPort == 0 || explicitPort == testhelper_proto::ControlPort) {
-                std::vector<TestHelperPortInfo> thPorts;
-                std::wstring thError;
-                const std::uint16_t thPort = explicitPort ? explicitPort : testhelper_proto::ControlPort;
-                if (DiscoverTestHelperPorts(host, thPort, thPorts, thError, cancel)) {
-                    if (thPorts.empty()) {
-                        error = L"TestHelper 服务没有已打开的本地串口";
-                        return false;
-                    }
-                    port = thPort;
-                    if (instance)
-                        *instance = TestHelperInstanceId;
-                    for (const auto& item : thPorts) {
-                        names.push_back(item.ComName());
-                        if (descriptions)
-                            descriptions->push_back(item.Description());
-                    }
-                    return true;
-                }
-            }
             const auto ports = explicitPort ? std::to_wstring(explicitPort) : L"7000–7015";
             error = L"未发现 SerialCtl WebSocket 服务（" + ports + L"）";
         } else {
