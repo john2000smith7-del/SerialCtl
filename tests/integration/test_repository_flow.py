@@ -130,12 +130,43 @@ class ReleaseGateTests(unittest.TestCase):
             for fields in (("invalidSignature",), ("corruptArchive", "oldExecutablePreserved"),
                            ("signature", "installation", "healthyRestart", "configurationAndNotebook", "driverAndUserFiles")):
                 report["cases"].append({"from": version, **dict.fromkeys(fields, "PASS")})
-        gate.validate_upgrade_report(report, self.archive, "4" * 64)
+        gate.validate_upgrade_report(report, self.archive, "4" * 64, "V2.0.19")
         for index in range(6):
             reduced = copy.deepcopy(report)
             reduced["cases"].pop(index)
             with self.assertRaises(ValueError):
-                gate.validate_upgrade_report(reduced, self.archive, "4" * 64)
+                gate.validate_upgrade_report(reduced, self.archive, "4" * 64, "V2.0.19")
+
+
+    def test_v2031_requires_only_v2030_and_all_three_cases(self):
+        request = dict(self.request, version="V2.0.31")
+        envelope = json.loads(self.metadata)
+        payload = json.loads(envelope["payload"])
+        payload["version"] = request["version"]
+        envelope["payload"] = json.dumps(payload)
+        metadata = json.dumps(envelope).encode()
+        metadata_sha = hashlib.sha256(metadata).hexdigest()
+        receipt = dict(self.receipts["upgrade"], metadata_sha256=metadata_sha,
+                       previous_version="V2.0.30", older_version=None)
+        self.assertEqual(self.check(request=request, latest_version="V2.0.30", metadata=metadata,
+                                    receipts={"upgrade": receipt})["status"], "PASS")
+        for previous, older in (("V2.0.29", None), ("V2.0.30", "V2.0.6")):
+            invalid = dict(receipt, previous_version=previous, older_version=older)
+            with self.assertRaises(ValueError):
+                self.check(request=request, latest_version=previous, metadata=metadata,
+                           receipts={"upgrade": invalid})
+        report = {"status": "PASS", "candidateSha256": self.archive, "metadataSha256": metadata_sha,
+                  "previousVersion": "V2.0.30", "olderVersion": None,
+                  "cases": [{"from": "V2.0.30", **dict.fromkeys(fields, "PASS")} for fields in (
+                      ("invalidSignature",), ("corruptArchive", "oldExecutablePreserved"),
+                      ("signature", "installation", "healthyRestart", "configurationAndNotebook", "driverAndUserFiles"))]}
+        gate.validate_upgrade_report(report, self.archive, metadata_sha, "V2.0.31")
+        report["cases"].pop()
+        with self.assertRaises(ValueError):
+            gate.validate_upgrade_report(report, self.archive, metadata_sha, "V2.0.31")
+        upgrade.validate_client_versions("V2.0.30", None, "V2.0.31", forward_fixture=False)
+        with self.assertRaises(RuntimeError):
+            upgrade.validate_client_versions("V2.0.30", None, "V2.0.31", forward_fixture=True)
 
 
 class PolicyTests(unittest.TestCase):

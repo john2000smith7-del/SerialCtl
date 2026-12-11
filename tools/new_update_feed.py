@@ -28,8 +28,8 @@ ALLOWED_FILES = (
     "serialctl_ws.py", "常用命令示例.txt",
 )
 REQUIRED_FILES = ALLOWED_FILES[:4]
-MAX_FILE_BYTES = 32 * 1024 * 1024
-MAX_TOTAL_BYTES = 64 * 1024 * 1024
+MAX_FILE_BYTES = 128 * 1024 * 1024
+MAX_TOTAL_BYTES = 256 * 1024 * 1024
 
 
 def sha256(path):

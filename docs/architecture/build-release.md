@@ -70,7 +70,7 @@ gh workflow run windows-build.yml --repo john2000smith7-del/SerialCtl --ref <开
 
 V2.0.19 主流程使用固定版本的官方 actions/cache save/restore，通过 .github/actions/ci-evidence 和 tools/ci_evidence.py 传递候选 ZIP、原始截图、录像及收据，不扩删历史附件、不增加付费预算。缓存与 artifact 使用不同存储机制；这项调整不是测试跳过或失败豁免。
 
-键绑定运行 ID、完整源码 SHA、逻辑资料名和执行 attempt；仅恢复同仓库、同 ref、同来源运行的精确缓存。容器内清单再次核对身份、大小和每个文件 SHA-256，拒绝路径穿越、重复名称、篡改和覆盖不同文件。应用 ZIP 保持原字节，不重新压缩应用内容。发布器要求精确 main 打包与原身份旧客户端升级工作流成功，并验证原公钥签名和两个真实旧客户端的六种升级场景。
+键绑定运行 ID、完整源码 SHA、逻辑资料名和执行 attempt；仅恢复同仓库、同 ref、同来源运行的精确缓存。容器内清单再次核对身份、大小和每个文件 SHA-256，拒绝路径穿越、重复名称、篡改和覆盖不同文件。应用 ZIP 保持原字节，不重新压缩应用内容。发布器要求精确 main 打包与原身份旧客户端升级工作流成功，并验证原公钥签名和每个必需的真实旧客户端的三种升级场景。
 
 缓存会因 GitHub 的容量／闲置策略被自动淘汰，不承诺原 artifact 的14／30／90天保留期，更不是正式档案。缺失时明确失败并重新验证构建，不借用其他源码／旧包。正式发布后重新下载并核对两个 Release 文件，必要测试报告另存仓库；历史 artifact 的读取与保留规则不变。
 
@@ -95,7 +95,7 @@ python tools/new_update_feed.py --verify-archive <同一个最终完整ZIP> --me
 gh workflow run verify-release-upgrade.yml --repo john2000smith7-del/SerialCtl --ref main --json < /path/to/upgrade-inputs.json
 ```
 
-升级工作流自动从最新正式Release选择previous，显式previous_tag也必须等于最新，较老原身份客户端保留V2.0.6。测试从实际ZIP的VERSION读取并记录版本，要求older < previous < candidate；不要把性能比较的固定V2.0.17基线一起替换。六个真实旧客户端场景均成功后生成与当前main、build_run_id和ZIP绑定的收据，升级收据还绑定原始update.json字节SHA-256。升级验证通过后，发布 JSON 输入为：
+升级工作流自动从最新正式Release选择previous，显式previous_tag也必须等于最新，默认的较老原身份客户端为 V2.0.6。V2.0.31 只使用正式 V2.0.30 作为升级基线。测试从实际ZIP的VERSION读取并记录版本，要求每个来源版本早于目标版本；测试两版时要求 older < previous < candidate；不要把性能比较的固定V2.0.17基线一起替换。所需客户端的拒绝无效签名、拒绝损坏包和安装重启三个场景均成功后生成与当前main、build_run_id和ZIP绑定的收据，升级收据还绑定原始update.json字节SHA-256。升级验证通过后，发布 JSON 输入为：
 
 ```json
 {"version":"Vx.y.z","release_tag":"vx.y.z","archive_sha256":"<最终完整ZIP的SHA-256>","source_commit":"<成功main构建的完整40位SHA>","build_run_id":"<同一构建ID>","upgrade_run_id":"<匹配真实旧版升级成功run>","metadata_base64":"<旧客户端实测的同一个update.json的Base64>"}

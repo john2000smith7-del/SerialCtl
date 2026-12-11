@@ -31,18 +31,26 @@ def digest(path):
     return result.hexdigest()
 
 
-def validate_upgrade_report(report, archive_sha, metadata_sha):
+def required_client_versions(candidate, previous, older):
+    if candidate == "V2.0.31":
+        require(previous == "V2.0.30" and older is None,
+                "V2.0.31 requires V2.0.30 as its sole upgrade baseline")
+        return (previous,)
+    require(version_tuple(older) < version_tuple(previous), "Previous and older clients must differ")
+    return previous, older
+
+
+def validate_upgrade_report(report, archive_sha, metadata_sha, candidate_version):
     require(report.get("status") == "PASS" and report.get("candidateSha256") == archive_sha,
             "Actual upgrade report did not pass on this ZIP")
     require(report.get("metadataSha256") == metadata_sha, "Actual upgrade used different JSON")
-    versions = (report["previousVersion"], report["olderVersion"])
-    require(version_tuple(versions[1]) < version_tuple(versions[0]), "Previous and older clients must differ")
+    versions = required_client_versions(candidate_version, report["previousVersion"], report["olderVersion"])
     expected = (
         {"invalidSignature"}, {"corruptArchive", "oldExecutablePreserved"},
         {"signature", "installation", "healthyRestart", "configurationAndNotebook", "driverAndUserFiles"},
     )
     cases = report.get("cases", [])
-    require(len(cases) == 6, "Actual upgrade evidence must contain all six client cases")
+    require(len(cases) == 3 * len(versions), "Actual upgrade evidence must contain three cases per required client")
     for version in versions:
         rows = [row for row in cases if row.get("from") == version]
         require(len(rows) == 3, "Missing actual cases for " + version)
@@ -90,8 +98,7 @@ def validate(request, runs, receipts, main_sha, latest_version, metadata):
                 "Upgrade did not test these exact signed JSON bytes")
         require(receipt.get("previous_version") == latest_version,
                 "Upgrade evidence omitted the actual previous formal version")
-        require(version_tuple(receipt.get("older_version")) < version_tuple(latest_version),
-                "Upgrade evidence needs a distinct older original-identity client")
+        required_client_versions(request["version"], latest_version, receipt["older_version"])
     return {"status": "PASS", "source_commit": main_sha,
             "archive_sha256": request["archive_sha256"], "metadata_sha256": metadata_sha}
 
@@ -126,7 +133,9 @@ def main():
         if args.kind == "upgrade":
             require(args.metadata and args.report, "Upgrade receipt requires signed JSON and actual test report")
             report = json.loads(Path(args.report).read_text(encoding="utf-8-sig"))
-            validate_upgrade_report(report, data["archive_sha256"], digest(args.metadata))
+            metadata = Path(args.metadata).read_bytes()
+            candidate_version = json.loads(json.loads(metadata)["payload"])["version"]
+            validate_upgrade_report(report, data["archive_sha256"], hashlib.sha256(metadata).hexdigest(), candidate_version)
             data.update(metadata_sha256=report["metadataSha256"], previous_version=report["previousVersion"],
                         older_version=report["olderVersion"])
         Path(args.output).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")

@@ -2,7 +2,7 @@
 
 SerialCtl 是面向 Windows 的原生 C++17 / Win32 串口与远程终端工具。
 
-当前源码版本：`V2.0.30`（本地开发）。生产程序不依赖 .NET Framework，使用 `/MT` 静态运行库，并以 Windows 7 SP1 为最低系统版本。正式便携包须通过 MSVC 与 Windows 兼容性检查后生成。
+当前源码版本：`V2.0.31`（本地开发）。生产程序不依赖 .NET Framework，使用 `/MT` 静态运行库，并以 Windows 7 SP1 为最低系统版本。正式便携包须通过 MSVC 与 Windows 兼容性检查后生成。
 
 开发者与 AI 接手先读 [AGENTS.md](AGENTS.md)，再读 [架构](docs/architecture/README.md)、[UI 规则](docs/architecture/UI-DESIGN-GUIDE.md)、[构建发布操作](docs/architecture/build-release.md)和[发布包文件范围](docs/architecture/RELEASE-CONTENTS.md)。Windows 7 SP1 与原签名身份下的自动更新兼容均为发布红线；原私钥不随 clone 获取。
 
@@ -11,6 +11,8 @@ PR、main／标签保护配置、Actions权限、发布证据门槛及当前GitH
 V2.0.28 重构电源“连接/清空/设置/保存锁定/上电/下电”闭环并支持远程 1:1 操作，统一设置与各类小弹窗固定尺寸并排查修复文字遮挡，快捷键页增加“修改”按钮，SSH/SFTP 免指纹弹窗直连，Xfer 改为托管子进程引擎方案 A，AI 新增并默认使用 OpenAI 兼容 API 网关直连（含对话内切换与 Function Calling）。详见 [V2.0.28 发布说明](docs/package/RELEASE-NOTES-V2.0.28.md)。正式下载以 [GitHub Releases](https://github.com/john2000smith7-del/SerialCtl/releases) 为准；本地候选不等于正式发布。
 
 ## 主要功能
+
+V2.0.31 补齐鲸鱼娘、水豚噜噜、小猫、Hello Kitty（经典版）和红围巾送花猫的桌宠资源。 见 [V2.0.31 发布说明](docs/package/RELEASE-NOTES-V2.0.31.md)。
 
 V2.0.30 将 AI 连接默认设为远程 SSH，修复电源保护与状态查询，以及 TestHelper 串口收发协议。 见 [V2.0.30 发布说明](docs/package/RELEASE-NOTES-V2.0.30.md)。
 
@@ -87,7 +89,7 @@ SSH 密码认证失败时只清除当前 AI 服务器账号保存的旧密码，
 
 ### SSH 与 SFTP
 
-AI 页提供鲸鱼娘、水豚噜噜和小猫三种宠物，角色可在宠物设置切换。三套角色分别支持 15、12、12 个动作，并跟随 AI 的连接、思考、工具调用、回复、完成、失败和停止状态。默认桌面悬浮，拖动可跨窗口移动，主窗口最小化和切换页面后继续显示；右键可打开主窗口、返回窗口内、播放动作、调整大小、收起或进入设置。设置可关闭开场播放或置顶，位置和偏好保存在现有 `settings.ini` 中。每台 Windows 电脑只运行一个主窗口。同一登录会话重复打开会唤回原窗口，其他登录会话会看到提示。
+AI 页提供鲸鱼娘、水豚噜噜、小猫、Hello Kitty（经典版）和红围巾送花猫，可在宠物设置中切换，并跟随 AI 的连接、思考、工具调用、回复、完成、失败和停止状态。默认桌面悬浮，拖动可跨窗口移动，主窗口最小化和切换页面后继续显示；右键可打开主窗口、返回窗口内、播放动作、调整大小、收起或进入设置。设置可关闭开场播放或置顶，位置和偏好保存在现有 `settings.ini` 中。每台 Windows 电脑只运行一个主窗口。同一登录会话重复打开会唤回原窗口，其他登录会话会看到提示。
 
 首次连接未知 SSH 主机会显示指纹。请通过管理员等独立渠道核对后确认；确认结果持久保存到当前用户注册表。服务器密钥变化时展示旧、新完整指纹；勾选已通过可信渠道核对后才能更新该服务器身份并重新连接。SSH 与 AI 连接弹窗都提供“重新核验主机”，更新同步清除该服务器旧内存缓存，无需重启。取消、未获取到指纹或新指纹再次变化时保留原记录；不自动重发 AI 或终端指令，不清空其他主机及外部 PuTTY 的身份记录。
 
@@ -175,7 +177,7 @@ CMake 会从 `third_party/yy-thunks/yy-thunks.1.2.1.nupkg` 临时解出所需兼
 构建流程会重新构建并测试 x64，检查 PE 架构、文件版本、子系统版本 6.01 和禁止依赖，生成固定白名单内容，压缩后重新解压并核对 SHA-256。正式交付格式为（文件名不代表已经发布）：
 
 ```text
-SerialCtl-V2.0.30-Win7-x64.zip
+SerialCtl-V2.0.31-Win7-x64.zip
 update.json
 ```
 

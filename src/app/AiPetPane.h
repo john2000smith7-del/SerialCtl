@@ -57,7 +57,7 @@ class AiPetPane {
     void SettingsDialog();
     void Changed();
     void LoadExternalPetPacks();
-    Gdiplus::Bitmap *ResolvePackFrame(std::uint64_t now, double &outAnchorY);
+    Gdiplus::Bitmap *ResolvePackFrame(std::uint64_t now, double &outAnchorY, unsigned &outCell);
     int D(int n) const {
         return MulDiv(n, dpi_, 96);
     }
@@ -83,6 +83,7 @@ class AiPetPane {
     pet::Sample sample_;
     RECT sprite_{}, menu_{};
     std::unique_ptr<UiResourceBitmap> image_, actionImage_, catImage_;
+    std::unique_ptr<UiResourceBitmap> whaleV2Image_, luluV2Image_, kittyImage_, redCatImage_;
     ExternalPetPack whalePack_, luluPack_, kittyPack_, redCatPack_;
     std::string activeClipKey_;
     std::uint64_t activeClipStart_ = 0;
