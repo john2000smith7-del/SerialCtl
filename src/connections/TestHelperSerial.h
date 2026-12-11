@@ -30,8 +30,8 @@ inline constexpr std::uint16_t ControlPort = 10000;
 
 inline constexpr std::uint16_t CmdQueryPorts = 1;
 inline constexpr std::uint16_t CmdHandshake = 1000;
-inline constexpr std::uint16_t CmdSerialRx = 1001;
 inline constexpr std::uint16_t CmdSerialTx = 1002;
+inline constexpr std::uint16_t CmdSerialRx = 1002;
 inline constexpr std::uint16_t CmdHandshakeAck = 2000;
 
 inline constexpr std::uint8_t FragMiddle = 0;

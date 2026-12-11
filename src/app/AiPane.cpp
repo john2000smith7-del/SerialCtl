@@ -5854,9 +5854,9 @@ void AiPane::FocusInput() {
 void AiPane::RefreshConnectDialogLayout(HWND h) {
     if (!h) return;
     const auto modeSel = static_cast<int>(SendMessageW(GetDlgItem(h, ConnModeCombo), CB_GETCURSEL, 0, 0));
-    const auto mode = modeSel == 1 ? ai::AiConnectionMode::RemoteSsh
+    const auto mode = modeSel == 1 ? ai::AiConnectionMode::Gateway
                     : modeSel == 2 ? ai::AiConnectionMode::LocalCli
-                                   : ai::AiConnectionMode::Gateway;
+                                   : ai::AiConnectionMode::RemoteSsh;
     const bool isGateway = mode == ai::AiConnectionMode::Gateway;
     const bool isSsh = mode == ai::AiConnectionMode::RemoteSsh;
     auto show = [h](int id, bool visible) {
@@ -5903,11 +5903,11 @@ INT_PTR CALLBACK AiPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         add(L"STATIC", L"连接方式", ConnModeLabel, 16, 14, 196, 22);
         add(L"STATIC", L"AI 服务", ProviderLabel, 224, 14, 196, 22);
         const auto connModeCombo = add(L"COMBOBOX", L"", ConnModeCombo, 16, 36, 196, 120, CBS_DROPDOWNLIST | WS_TABSTOP);
-        SendMessageW(connModeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"API 网关直连（默认）"));
-        SendMessageW(connModeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"远程 SSH"));
+        SendMessageW(connModeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"远程 SSH（默认）"));
+        SendMessageW(connModeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"API 网关直连"));
         SendMessageW(connModeCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"本机直接运行"));
         SendMessageW(connModeCombo, CB_SETCURSEL,
-                     initMode == ai::AiConnectionMode::RemoteSsh ? 1
+                     initMode == ai::AiConnectionMode::Gateway ? 1
                      : initMode == ai::AiConnectionMode::LocalCli ? 2
                                                                   : 0,
                      0);
@@ -5993,8 +5993,8 @@ INT_PTR CALLBACK AiPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         const bool running = self->client_.Running();
         const bool ready = self->client_.Ready();
         const auto modeSel = static_cast<int>(SendMessageW(GetDlgItem(h, ConnModeCombo), CB_GETCURSEL, 0, 0));
-        const bool isGateway = modeSel == 0;
-        const bool isSsh = modeSel == 1;
+        const bool isSsh = modeSel == 0;
+        const bool isGateway = modeSel == 1;
         auto enable = [h](int id, bool enabled) {
             const auto control = GetDlgItem(h, id);
             if (control && (IsWindowEnabled(control) != FALSE) != enabled) EnableWindow(control, enabled);
@@ -6067,9 +6067,9 @@ INT_PTR CALLBACK AiPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         auto readDialogSettings = [h, self]() {
             ai::ServerSettings s = self->settings_;
             const auto modeSel = static_cast<int>(SendMessageW(GetDlgItem(h, ConnModeCombo), CB_GETCURSEL, 0, 0));
-            s.connectionMode = modeSel == 1 ? ai::AiConnectionMode::RemoteSsh
+            s.connectionMode = modeSel == 1 ? ai::AiConnectionMode::Gateway
                              : modeSel == 2 ? ai::AiConnectionMode::LocalCli
-                                            : ai::AiConnectionMode::Gateway;
+                                            : ai::AiConnectionMode::RemoteSsh;
             s.localMode = (s.connectionMode == ai::AiConnectionMode::LocalCli);
             s.provider = SendMessageW(GetDlgItem(h, ProviderCombo), CB_GETCURSEL, 0, 0) == 1
                              ? ai::AiProvider::Antigravity
@@ -6415,8 +6415,8 @@ void AiPane::ShowModelMenu() {
         }
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING | (mode == ai::AiConnectionMode::Gateway ? MF_CHECKED : 0), 6000, L"连接方式 · API 网关直连");
     AppendMenuW(menu, MF_STRING | (mode == ai::AiConnectionMode::RemoteSsh ? MF_CHECKED : 0), 6001, L"连接方式 · 远程 SSH");
+    AppendMenuW(menu, MF_STRING | (mode == ai::AiConnectionMode::Gateway ? MF_CHECKED : 0), 6000, L"连接方式 · API 网关直连");
     AppendMenuW(menu, MF_STRING | (mode == ai::AiConnectionMode::LocalCli ? MF_CHECKED : 0), 6002, L"连接方式 · 本机直接运行");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, 6010, L"打开连接配置…");

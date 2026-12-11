@@ -1,5 +1,9 @@
 # SerialCtl 版本历史
 
+## V2.0.30
+
+- V2.0.30 将 AI 连接默认设为远程 SSH，修复电源保护与状态查询，以及 TestHelper 串口收发协议。 见 [V2.0.30 发布说明](docs/package/RELEASE-NOTES-V2.0.30.md)。
+
 ## V2.0.29
 
 - Win32 板卡测试工位的侧栏恢复普通会话、AI 和电源导航；工位内显式选择测试目标，切页不改变运行中的测试或串口独占锁。见 [维护说明](docs/package/RELEASE-NOTES-V2.0.29.md)。

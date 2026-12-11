@@ -231,6 +231,7 @@ std::string PowerPane::Submit(Json command) {
     const std::string cmdType = command.value("type", std::string());
     const bool emergencyStop = (cmdType == "stop") || (cmdType == "output" && !command.value("enabled", true));
     if (emergencyStop) {
+        selfTestCancel_ = true;
         pendingActions_.clear();
         action_.clear();
         saveParamsActionId_.clear();
@@ -280,6 +281,7 @@ Json PowerPane::ViewState() {
     return remote;
 }
 Json PowerPane::DisconnectConnection(bool preserveOutputs) {
+    selfTestCancel_ = true;
     if (remote_.Active() || state_.contains("remoteHost")) {
         remote_.Detach();
         Refresh();
@@ -490,6 +492,7 @@ void PowerPane::Action(int id) {
                     pendingActions_.push_back(action_);
                 }
         } else if (id == Stop) {
+            selfTestCancel_ = true;
             Submit({{"type", "stop"}});
         } else if (id == Save)
             TaskFile(true);
@@ -2116,6 +2119,7 @@ void PowerPane::RunSelfTest() {
 
         logLine(L"=== 开始电源一键自检（本地硬件指令 + 127.0.0.1 远程控制）===");
         try {
+            if (selfTestCancel_.load()) throw std::runtime_error("Self-test canceled");
             // 1. 设备识别与连接状态检查
             try {
                 const auto st = service->State();
@@ -2125,6 +2129,7 @@ void PowerPane::RunSelfTest() {
             } catch (const std::exception &e) {
                 recordStep(L"1. 设备识别与连接状态", false, Wide(e.what()));
             }
+            if (selfTestCancel_.load()) throw std::runtime_error("Self-test canceled");
 
             // 2. 切换独立模式并回读
             try {
@@ -2134,6 +2139,7 @@ void PowerPane::RunSelfTest() {
             } catch (const std::exception &e) {
                 recordStep(L"2. 独立模式切换与回读", false, Wide(e.what()));
             }
+            if (selfTestCancel_.load()) throw std::runtime_error("Self-test canceled");
 
             // 3. 三通道设压限流 (1.0V / 0.1A) 与回读
             try {
@@ -2156,12 +2162,19 @@ void PowerPane::RunSelfTest() {
             } catch (const std::exception &e) {
                 recordStep(L"3. 三通道设压限流与回读", false, Wide(e.what()));
             }
+            if (selfTestCancel_.load()) throw std::runtime_error("Self-test canceled");
 
             // 4. 本地逐通道上电 -> 空载电压测量(允许0A) -> 下电
             for (int ch : {1, 2, 3}) {
+                if (selfTestCancel_.load()) throw std::runtime_error("Self-test canceled");
                 try {
                     waitLocalAction({{"type", "output"}, {"channels", Json::array({ch})}, {"enabled", true}},
                                     "independent");
+                    if (selfTestCancel_.load()) {
+                        waitLocalAction({{"type", "output"}, {"channels", Json::array({ch})}, {"enabled", false}},
+                                        "independent");
+                        throw std::runtime_error("Self-test canceled");
+                    }
                     Sleep(1100);
                     const auto stOn = service->State();
                     const auto &c = stOn["channels"][ch - 1];
@@ -2180,10 +2193,14 @@ void PowerPane::RunSelfTest() {
                 } catch (const std::exception &e) {
                     recordStep(L"4." + std::to_wstring(ch) + L" CH" + std::to_wstring(ch) + L" 本地上下电", false,
                                Wide(e.what()));
+                    if (selfTestCancel_.load()) throw;
                 }
             }
+            if (selfTestCancel_.load()) throw std::runtime_error("Self-test canceled");
 
-            // 5. 127.0.0.1 远程控制配对与闭环测试
+            // 5. 127.0.0.1 远程控制配对与闭环测试 + 6. 归零 + 7. 安全策略校验
+            bool remoteStateIsolated = false;
+            bool remoteGetIsolated = false;
             try {
                 const auto pairingCode = service->State().value("pairingCode", std::string());
                 const auto target = RemotePowerClient::Discover(L"127.0.0.1", selfTestCancel_);
@@ -2197,6 +2214,7 @@ void PowerPane::RunSelfTest() {
                 gw.ConnectUntil(L"127.0.0.1", target.port, addrs, &selfTestCancel_, deadline);
 
                 auto remoteSubmitAndWait = [&](const Json &cmd) -> Json {
+                    if (selfTestCancel_.load()) throw std::runtime_error("Self-test canceled");
                     const Json reply = gw.RequestUntil(RemotePowerSubmitOp, "power-1",
                                                        {{"connectionId", target.connectionId},
                                                         {"mode", "independent"},
@@ -2219,16 +2237,22 @@ void PowerPane::RunSelfTest() {
                             throw std::runtime_error(act.value("error", std::string("Remote action " + st)));
                         Sleep(40);
                     }
-                    throw std::runtime_error("Remote action timed out");
+                    throw std::runtime_error(selfTestCancel_.load() ? "Self-test canceled" : "Remote action timed out");
                 };
 
                 const Json rState0 = gw.RequestUntil(RemotePowerStateOp, "power-1", Json::object(),
                                                      GetTickCount64() + 3000);
-                const bool rConn = rState0.at("powerState").value("connected", false);
+                const Json &rPower0 = rState0.at("powerState");
+                const bool rConn = rPower0.value("connected", false);
+                remoteStateIsolated = !rPower0.contains("pairingCode");
+                const Json rGet0 = gw.RequestUntil("power.get", "power-1", Json::object(),
+                                                   GetTickCount64() + 3000);
+                remoteGetIsolated = !rGet0.contains("pairingCode");
                 remoteSubmitAndWait({{"type", "parameters"},
                                      {"channels", Json::array({1})},
                                      {"voltage", 2.0},
                                      {"current", 0.15}});
+                if (selfTestCancel_.load()) throw std::runtime_error("Self-test canceled");
                 remoteSubmitAndWait({{"type", "output"}, {"channels", Json::array({1})}, {"enabled", true}});
                 Sleep(1100);
                 const Json rStateOn = gw.RequestUntil(RemotePowerStateOp, "power-1", Json::object(),
@@ -2244,6 +2268,7 @@ void PowerPane::RunSelfTest() {
                 recordStep(L"5. 127.0.0.1 远程控制闭环", ok, buf);
             } catch (const std::exception &e) {
                 recordStep(L"5. 127.0.0.1 远程控制闭环", false, Wide(e.what()));
+                if (selfTestCancel_.load()) throw;
             }
 
             // 6. 归零清理与最终状态校验
@@ -2261,8 +2286,31 @@ void PowerPane::RunSelfTest() {
             } catch (const std::exception &e) {
                 recordStep(L"6. 归零清理与最终状态校验", false, Wide(e.what()));
             }
+
+            // 7. 安全策略校验（停机防复上电 / 不明态先读回 / 配对码隔离）
+            try {
+                const auto localState = service->State();
+                const bool localHasCode = !localState.value("pairingCode", std::string()).empty();
+                bool allConfirmedOff = true;
+                for (int i = 0; i < 3; ++i) {
+                    const auto &out = localState["channels"][i]["output"];
+                    if (!out.is_boolean() || out.get<bool>()) allConfirmedOff = false;
+                }
+                const bool ok = localHasCode && remoteStateIsolated && remoteGetIsolated &&
+                                !selfTestCancel_.load() && allConfirmedOff;
+                wchar_t buf[192]{};
+                swprintf_s(buf, L"本地配对码=%d, 远程state隔离=%d, 远程get隔离=%d, 全通道回读确认OFF=%d",
+                           localHasCode ? 1 : 0, remoteStateIsolated ? 1 : 0, remoteGetIsolated ? 1 : 0,
+                           allConfirmedOff ? 1 : 0);
+                recordStep(L"7. 安全策略校验（配对码隔离/回读确认/停机防复上电）", ok, buf);
+            } catch (const std::exception &e) {
+                recordStep(L"7. 安全策略校验（配对码隔离/回读确认/停机防复上电）", false, Wide(e.what()));
+            }
         } catch (const std::exception &e) {
             recordStep(L"自检异常中止", false, Wide(e.what()));
+            if (selfTestCancel_.load()) {
+                logLine(L"[INFO] 自检已停止，未再下发后续上电指令");
+            }
         }
 
         selfTestPassed_ = (failed == 0 && passed > 0);

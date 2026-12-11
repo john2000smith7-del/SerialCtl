@@ -625,7 +625,9 @@ void TestDisconnectOutputConfirmation(const std::string &scenario) {
                    (scenario == "write" ? "SCPI command 'CHAN:OUTP OFF': Simulated OFF write failure"
                                         : "SCPI query 'CHAN:OUTP?': Simulated output readback timeout"),
                "Disconnect action retains the actual stage and error");
-        Expect(offWrites == 2 && state["channels"][0]["output"].is_null(), "Safety retry writes OFF without claiming readback");
+        const unsigned expectedOffWrites = scenario == "write" ? 2u : 1u;
+        Expect(offWrites == expectedOffWrites && state["channels"][0]["output"].is_null(),
+               "Readback failure does not repeat OFF write; write failure confirms still-ON before retry");
         const auto repeated = Wait(power, power.Submit({{"type", "disconnect"}}));
         Expect(repeated.value("offConfirmation", "") == "not_required" && power.State().value("unconfirmedPowerOff", false),
                "Repeating disconnect cannot clear an unconfirmed OFF");
