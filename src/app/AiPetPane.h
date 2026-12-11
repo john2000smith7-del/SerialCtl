@@ -82,9 +82,9 @@ class AiPetPane {
     pet::Model model_;
     pet::Sample sample_;
     RECT sprite_{}, menu_{};
-    std::unique_ptr<UiResourceBitmap> image_, actionImage_, catImage_;
-    std::unique_ptr<UiResourceBitmap> whaleV2Image_, luluV2Image_, kittyImage_, redCatImage_;
-    ExternalPetPack whalePack_, luluPack_, kittyPack_, redCatPack_;
+    std::unique_ptr<UiResourceBitmap> image_, actionImage_;
+    std::unique_ptr<UiResourceBitmap> whaleV2Image_;
+    ExternalPetPack whalePack_;
     std::string activeClipKey_;
     std::uint64_t activeClipStart_ = 0;
 };

@@ -91,7 +91,8 @@ void CALLBACK ModalTimer(HWND, UINT, UINT_PTR timer, DWORD) {
 namespace serialctl {
 struct AiPetPaneTestAccess {
     static void RenderCharacters(AiPetPane &pane) {
-        for (const auto character : {pet::Character::Whale, pet::Character::Lulu, pet::Character::Cat}) {
+        {
+            constexpr auto character = pet::Character::Whale;
             auto prefs = pane.Preferences();
             prefs.character = character;
             prefs.opening = false;
@@ -104,34 +105,18 @@ struct AiPetPaneTestAccess {
                 for (unsigned i = 0; i < actions.count; ++i) {
                     pane.model_.Play(actions.items[i].action, 100);
                     pane.sample_ = pane.model_.At(400);
-                    if (character == pet::Character::Cat) {
-                        const unsigned basePose = pet::PoseFor(character, actions.items[i].action);
-                        const unsigned tile = pane.catImage_->bitmap->GetWidth() / 8;
-                        for (unsigned f = 0; f < pet::CatFramesPerAction; ++f) {
-                            const unsigned cell = (basePose - pet::CatPoseBase) + f;
-                            Gdiplus::Color pixel;
-                            unsigned opaque = 0;
-                            for (unsigned y = 0; y < tile; y += 5)
-                                for (unsigned x = 0; x < tile; x += 5) {
-                                    pane.catImage_->bitmap->GetPixel((cell % 8) * tile + x, (cell / 8) * tile + y, &pixel);
-                                    if (pixel.GetAlpha() > 128) ++opaque;
-                                }
-                            Check(opaque > 50, "Animated cat action frame is missing embedded sprite pixels");
+                    const unsigned pose = pane.sample_.pose;
+                    const auto &atlas = pose < 36 ? pane.image_ : pane.actionImage_;
+                    const unsigned cell = pose < 36 ? pose : pose - 36;
+                    Gdiplus::Color pixel;
+                    const unsigned tile = atlas->bitmap->GetWidth() / 8;
+                    unsigned opaque = 0;
+                    for (unsigned y = 0; y < tile; y += 5)
+                        for (unsigned x = 0; x < tile; x += 5) {
+                            atlas->bitmap->GetPixel((cell % 8) * tile + x, (cell / 8) * tile + y, &pixel);
+                            if (pixel.GetAlpha() > 128) ++opaque;
                         }
-                    } else {
-                        const unsigned pose = pane.sample_.pose;
-                        const auto &atlas = pose < 36 ? pane.image_ : pane.actionImage_;
-                        const unsigned cell = pose < 36 ? pose : pose - 36;
-                        Gdiplus::Color pixel;
-                        const unsigned tile = atlas->bitmap->GetWidth() / 8;
-                        unsigned opaque = 0;
-                        for (unsigned y = 0; y < tile; y += 5)
-                            for (unsigned x = 0; x < tile; x += 5) {
-                                atlas->bitmap->GetPixel((cell % 8) * tile + x, (cell / 8) * tile + y, &pixel);
-                                if (pixel.GetAlpha() > 128) ++opaque;
-                            }
-                        Check(opaque > 50, "Selected action is missing embedded sprite pixels");
-                    }
+                    Check(opaque > 50, "Selected action is missing embedded sprite pixels");
                     const auto dc = GetDC(pane.Handle());
                     pane.Paint(dc);
                     ReleaseDC(pane.Handle(), dc);
@@ -158,15 +143,15 @@ struct AiPetPaneTestAccess {
             Check(opaqueOld == 0, "Legacy cat sprite must be deleted from ai-pet-actions.png");
         }
         {
-            Check(pane.whaleV2Image_ && pane.whaleV2Image_->bitmap &&
-                  pane.luluV2Image_ && pane.luluV2Image_->bitmap &&
-                  pane.kittyImage_ && pane.kittyImage_->bitmap &&
-                  pane.redCatImage_ && pane.redCatImage_->bitmap,
-                  "Expected embedded 2016..2019 pet sprite sheets to load");
+            Check(pane.whaleV2Image_ && pane.whaleV2Image_->bitmap,
+                  "Expected the whale sprite sheet to load");
+            for (const auto resource : {2015, 2017, 2018, 2019})
+                Check(!FindResourceW(nullptr, MAKEINTRESOURCEW(resource), RT_RCDATA),
+                      "The whale-only build must exclude other pet sheets");
             SetEnvironmentVariableW(L"SERIALCTL_PET_PACKS_DIR", L"C:\\serialctl-no-external-packs");
             pane.LoadExternalPetPacks();
-            for (const auto ch : {pet::Character::Whale, pet::Character::Lulu,
-                                  pet::Character::HelloKitty, pet::Character::RedScarfCat}) {
+            {
+                constexpr auto ch = pet::Character::Whale;
                 auto prefs = pane.Preferences();
                 prefs.character = ch;
                 prefs.opening = false;
@@ -202,22 +187,6 @@ struct AiPetPaneTestAccess {
                 double anchor = 0;
                 unsigned cell = ~0u;
                 Check(pane.ResolvePackFrame(5200, anchor, cell) == nullptr, "Whale Boxing must retain built-in spritesheet");
-            }
-            // Hello Kitty greet bow & Red Scarf Cat gift
-            {
-                auto prefs = pane.Preferences();
-                prefs.character = pet::Character::HelloKitty;
-                prefs.opening = false;
-                pane.model_.Configure(prefs, 900);
-                pane.model_.Play(pet::Action::Wave, 900);
-                pane.sample_ = pane.model_.At(1350);
-                pane.Theme(false);
-                ui_test::SaveUiEvidence(pane.Handle(), L"pack-kitty-greet.png", [&](HDC dc) { pane.Paint(dc); });
-                prefs.character = pet::Character::RedScarfCat;
-                pane.model_.Configure(prefs, 900);
-                pane.model_.Play(pet::Action::Treat, 900);
-                pane.sample_ = pane.model_.At(1350);
-                ui_test::SaveUiEvidence(pane.Handle(), L"pack-redcat-gift.png", [&](HDC dc) { pane.Paint(dc); });
             }
             SetEnvironmentVariableW(L"SERIALCTL_PET_PACKS_DIR", nullptr);
             pane.LoadExternalPetPacks();
@@ -578,7 +547,10 @@ int main(int argc, char **argv) {
         AiPetPane pane;
         try {
             pet::Settings docked; docked.desktop = false;
+            docked.character = pet::Character::Cat;
             Check(pane.Create(parent, font, false, docked), "Cannot decode embedded native pet asset");
+            Check(pane.Preferences().character == pet::Character::Whale,
+                  "A saved unavailable pet must fall back to the whale");
             if (argc > 1 && std::string(argv[1]) == "--render-only") {
                 AiPetPaneTestAccess::RenderCharacters(pane);
                 std::cout << "AI pet: all 33 actions (48 animated cat frames) rendered in both themes PASS\n";
