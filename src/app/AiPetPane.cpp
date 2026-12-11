@@ -417,12 +417,24 @@ bool AiPetPane::Create(HWND parent, HFONT font, bool dark, pet::Settings setting
     image_ = std::make_unique<UiResourceBitmap>(2013);
     actionImage_ = std::make_unique<UiResourceBitmap>(2014);
     catImage_ = std::make_unique<UiResourceBitmap>(2015);
+    whaleV2Image_ = std::make_unique<UiResourceBitmap>(2016);
+    luluV2Image_ = std::make_unique<UiResourceBitmap>(2017);
+    kittyImage_ = std::make_unique<UiResourceBitmap>(2018);
+    redCatImage_ = std::make_unique<UiResourceBitmap>(2019);
     if (!image_->bitmap || image_->bitmap->GetWidth() != 2048 || image_->bitmap->GetHeight() != 1280 ||
         !actionImage_->bitmap || actionImage_->bitmap->GetWidth() != 1280 || actionImage_->bitmap->GetHeight() != 800 ||
-        !catImage_->bitmap || catImage_->bitmap->GetWidth() != 1536 || catImage_->bitmap->GetHeight() != 1152) {
+        !catImage_->bitmap || catImage_->bitmap->GetWidth() != 1536 || catImage_->bitmap->GetHeight() != 1152 ||
+        !whaleV2Image_->bitmap || whaleV2Image_->bitmap->GetWidth() != 2048 || whaleV2Image_->bitmap->GetHeight() != 1792 ||
+        !luluV2Image_->bitmap || luluV2Image_->bitmap->GetWidth() != 2048 || luluV2Image_->bitmap->GetHeight() != 1536 ||
+        !kittyImage_->bitmap || kittyImage_->bitmap->GetWidth() != 2048 || kittyImage_->bitmap->GetHeight() != 1536 ||
+        !redCatImage_->bitmap || redCatImage_->bitmap->GetWidth() != 2048 || redCatImage_->bitmap->GetHeight() != 1280) {
         image_.reset();
         actionImage_.reset();
         catImage_.reset();
+        whaleV2Image_.reset();
+        luluV2Image_.reset();
+        kittyImage_.reset();
+        redCatImage_.reset();
         return false;
     }
     LoadExternalPetPacks();
@@ -482,6 +494,10 @@ void AiPetPane::Shutdown() {
     image_.reset();
     actionImage_.reset();
     catImage_.reset();
+    whaleV2Image_.reset();
+    luluV2Image_.reset();
+    kittyImage_.reset();
+    redCatImage_.reset();
     whalePack_ = {};
     luluPack_ = {};
     kittyPack_ = {};
@@ -520,8 +536,8 @@ void AiPetPane::Tick() {
         } else if (character == pet::Character::HelloKitty || character == pet::Character::RedScarfCat) {
             sample_.pose = pet::PoseFor(character, pet::Action::Walk);
             sample_.lift = 0;
-        } else if ((character == pet::Character::Whale && whalePack_.loaded) ||
-                   (character == pet::Character::Lulu && luluPack_.loaded)) {
+        } else if ((character == pet::Character::Whale && (whalePack_.loaded || (whaleV2Image_ && whaleV2Image_->bitmap))) ||
+                   (character == pet::Character::Lulu && (luluPack_.loaded || (luluV2Image_ && luluV2Image_->bitmap)))) {
             sample_.pose = pet::PoseFor(character, pet::Action::Walk);
             sample_.lift = 0;
         } else {
@@ -605,41 +621,106 @@ void AiPetPane::LoadExternalPetPacks() {
     LoadSinglePetPack(root / L"hello-kitty", L"serialctl-kitty-classic-assets.json", kittyPack_);
     LoadSinglePetPack(root / L"red-scarf-cat", L"serialctl-pet-assets.json", redCatPack_);
 }
-Gdiplus::Bitmap *AiPetPane::ResolvePackFrame(std::uint64_t now, double &outAnchorY) {
+struct EmbeddedPackAction {
+    const char *id;
+    unsigned startCell;
+    unsigned count;
+    unsigned frameMs;
+    bool loop;
+};
+const EmbeddedPackAction *FindEmbeddedAction(pet::Character character, const char *clipId) {
+    static constexpr EmbeddedPackAction whaleActions[] = {
+        {"idle", 0, 4, 250, true}, {"wave", 4, 4, 170, false}, {"walk", 8, 4, 220, true},
+        {"sleep", 12, 4, 450, true}, {"listen", 16, 4, 230, true}, {"think", 20, 4, 260, true},
+        {"work", 24, 4, 160, true}, {"reply", 28, 4, 220, true}, {"cheer", 32, 4, 150, false},
+        {"concern", 36, 4, 220, false}, {"settle", 40, 4, 190, false}, {"hop", 44, 4, 160, false},
+        {"dance", 48, 4, 190, false}, {"stretch", 52, 4, 230, false},
+    };
+    static constexpr EmbeddedPackAction luluActions[] = {
+        {"idle", 0, 4, 270, true}, {"wave", 4, 4, 150, false}, {"walk", 8, 4, 240, true},
+        {"listen", 12, 4, 220, true}, {"think", 16, 4, 260, true}, {"work", 20, 4, 160, true},
+        {"reply", 24, 4, 220, true}, {"cheer", 28, 4, 150, false}, {"concern", 32, 4, 240, false},
+        {"settle", 36, 4, 190, false}, {"sleep", 40, 4, 460, true}, {"treat", 44, 4, 220, false},
+    };
+    static constexpr EmbeddedPackAction kittyActions[] = {
+        {"idle", 0, 4, 270, true}, {"greet", 4, 4, 220, false}, {"walk", 8, 4, 240, true},
+        {"sleep", 12, 4, 460, true}, {"listen", 16, 4, 230, true}, {"think", 20, 4, 260, true},
+        {"work", 24, 4, 160, true}, {"reply", 28, 4, 220, true}, {"cheer", 32, 4, 160, false},
+        {"concern", 36, 4, 240, false}, {"settle", 40, 4, 190, false}, {"apple", 44, 4, 220, false},
+    };
+    static constexpr EmbeddedPackAction redCatActions[] = {
+        {"idle", 0, 4, 240, true}, {"walk", 4, 4, 240, true}, {"sleep", 8, 4, 440, true},
+        {"listen", 12, 4, 240, true}, {"think", 16, 4, 240, true}, {"work", 20, 4, 160, true},
+        {"reply", 24, 4, 240, true}, {"concern", 28, 4, 240, false}, {"gift", 32, 8, 160, false},
+    };
+    const EmbeddedPackAction *list = nullptr;
+    size_t count = 0;
+    if (character == pet::Character::Whale) { list = whaleActions; count = std::size(whaleActions); }
+    else if (character == pet::Character::Lulu) { list = luluActions; count = std::size(luluActions); }
+    else if (character == pet::Character::HelloKitty) { list = kittyActions; count = std::size(kittyActions); }
+    else if (character == pet::Character::RedScarfCat) { list = redCatActions; count = std::size(redCatActions); }
+    if (!list || count == 0) return nullptr;
+    for (size_t i = 0; i < count; ++i)
+        if (std::strcmp(list[i].id, clipId) == 0) return &list[i];
+    return &list[0];
+}
+Gdiplus::Bitmap *AiPetPane::ResolvePackFrame(std::uint64_t now, double &outAnchorY, unsigned &outCell) {
+    outCell = ~0u;
     const auto character = Preferences().character;
     const ExternalPetPack *pack = nullptr;
+    Gdiplus::Bitmap *embeddedBmp = nullptr;
     const char *clipId = nullptr;
     if (character == pet::Character::Whale) {
         pack = &whalePack_;
+        embeddedBmp = whaleV2Image_ ? whaleV2Image_->bitmap.get() : nullptr;
         clipId = ClipIdForWhale(sample_.pose, model_.CurrentAction(), walking_, sample_.punching);
     } else if (character == pet::Character::Lulu) {
         pack = &luluPack_;
+        embeddedBmp = luluV2Image_ ? luluV2Image_->bitmap.get() : nullptr;
         clipId = walking_ ? "walk" : ActionIdForStandardPose(character, sample_.pose);
     } else if (character == pet::Character::HelloKitty) {
         pack = &kittyPack_;
+        embeddedBmp = kittyImage_ ? kittyImage_->bitmap.get() : nullptr;
         clipId = walking_ ? "walk" : ActionIdForStandardPose(character, sample_.pose);
     } else if (character == pet::Character::RedScarfCat) {
         pack = &redCatPack_;
+        embeddedBmp = redCatImage_ ? redCatImage_->bitmap.get() : nullptr;
         clipId = walking_ ? "walk" : ActionIdForStandardPose(character, sample_.pose);
     }
-    if (!pack || !pack->loaded || !clipId) return nullptr;
-    auto it = pack->clips.find(clipId);
-    if (it == pack->clips.end() || it->second.frames.empty()) {
-        it = pack->clips.find("idle");
-        if (it == pack->clips.end() || it->second.frames.empty()) return nullptr;
-        clipId = "idle";
+    if (!clipId) return nullptr;
+    if (pack && pack->loaded) {
+        auto it = pack->clips.find(clipId);
+        if (it == pack->clips.end() || it->second.frames.empty()) {
+            it = pack->clips.find("idle");
+            if (it == pack->clips.end() || it->second.frames.empty()) return nullptr;
+            clipId = "idle";
+        }
+        const std::string key = std::to_string(static_cast<unsigned>(character)) + ":" + clipId;
+        if (activeClipKey_ != key) {
+            activeClipKey_ = key;
+            activeClipStart_ = now;
+        }
+        outAnchorY = pack->anchorY;
+        const auto &clip = it->second;
+        const std::uint64_t elapsed = now >= activeClipStart_ ? now - activeClipStart_ : 0;
+        const size_t rawIndex = static_cast<size_t>(elapsed / clip.frameMs);
+        const size_t index = clip.loop ? (rawIndex % clip.frames.size()) : std::min(rawIndex, clip.frames.size() - 1);
+        return clip.frames[index].get();
     }
-    const std::string key = std::to_string(static_cast<unsigned>(character)) + ":" + clipId;
+    if (!embeddedBmp) return nullptr;
+    const auto *entry = FindEmbeddedAction(character, clipId);
+    if (!entry || entry->count == 0) return nullptr;
+    const std::string key = std::to_string(static_cast<unsigned>(character)) + ":" + entry->id;
     if (activeClipKey_ != key) {
         activeClipKey_ = key;
         activeClipStart_ = now;
     }
-    outAnchorY = pack->anchorY;
-    const auto &clip = it->second;
+    outAnchorY = 231.0;
     const std::uint64_t elapsed = now >= activeClipStart_ ? now - activeClipStart_ : 0;
-    const size_t rawIndex = static_cast<size_t>(elapsed / clip.frameMs);
-    const size_t index = clip.loop ? (rawIndex % clip.frames.size()) : std::min(rawIndex, clip.frames.size() - 1);
-    return clip.frames[index].get();
+    const size_t rawIndex = static_cast<size_t>(elapsed / entry->frameMs);
+    const size_t index = entry->loop ? (rawIndex % entry->count) : std::min<size_t>(rawIndex, entry->count - 1);
+    outCell = entry->startCell + static_cast<unsigned>(index);
+    return embeddedBmp;
 }
 void AiPetPane::ReleaseDesktopPaint() {
     if (desktopDc_ && desktopOld_) SelectObject(desktopDc_, desktopOld_);
@@ -744,7 +825,8 @@ void AiPetPane::PaintDesktop() {
         g.FillEllipse(&shadow, static_cast<float>(x - body * .32), static_cast<float>(base - D(2)),
                       static_cast<float>(body * .64), static_cast<float>(D(6)));
         double packAnchorY = 231.0;
-        Gdiplus::Bitmap *packBmp = ResolvePackFrame(GetTickCount64(), packAnchorY);
+        unsigned packCell = ~0u;
+        Gdiplus::Bitmap *packBmp = ResolvePackFrame(GetTickCount64(), packAnchorY, packCell);
         const auto spriteState = g.Save();
         const bool facesLeft = Preferences().character == pet::Character::Cat && !packBmp;
         if (walking_ && ((roamDirection_ < 0) != facesLeft)) {
@@ -755,8 +837,16 @@ void AiPetPane::PaintDesktop() {
             const double packTop = base - packAnchorY * scale - lift;
             sprite_ = {static_cast<LONG>(x - side / 2), static_cast<LONG>(packTop),
                        static_cast<LONG>(x + side / 2), static_cast<LONG>(packTop + side)};
-            g.DrawImage(packBmp, Gdiplus::RectF(static_cast<float>(x - side / 2), static_cast<float>(packTop),
-                                                static_cast<float>(side), static_cast<float>(side)));
+            if (packCell == ~0u) {
+                g.DrawImage(packBmp, Gdiplus::RectF(static_cast<float>(x - side / 2), static_cast<float>(packTop),
+                                                    static_cast<float>(side), static_cast<float>(side)));
+            } else {
+                const float cell = static_cast<float>(packBmp->GetWidth()) / 8.f;
+                g.DrawImage(packBmp, Gdiplus::RectF(static_cast<float>(x - side / 2), static_cast<float>(packTop),
+                                                    static_cast<float>(side), static_cast<float>(side)),
+                            static_cast<float>((packCell % 8) * cell), static_cast<float>((packCell / 8) * cell),
+                            cell, cell, Gdiplus::UnitPixel);
+            }
         } else {
             unsigned pose = 0;
             const unsigned fallbackPose =
@@ -826,7 +916,8 @@ void AiPetPane::Paint(HDC target) {
     graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
     graphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
     double packAnchorY = 231.0;
-    Gdiplus::Bitmap *packBmp = ResolvePackFrame(GetTickCount64(), packAnchorY);
+    unsigned packCell = ~0u;
+    Gdiplus::Bitmap *packBmp = ResolvePackFrame(GetTickCount64(), packAnchorY, packCell);
     const auto spriteState = graphics.Save();
     const bool facesLeft = Preferences().character == pet::Character::Cat && !packBmp;
     if (walking_ && ((roamDirection_ < 0) != facesLeft)) {
@@ -837,8 +928,16 @@ void AiPetPane::Paint(HDC target) {
         const double packTop = base - packAnchorY * scale - lift;
         sprite_ = {static_cast<LONG>(x - side / 2), static_cast<LONG>(packTop),
                    static_cast<LONG>(x + side / 2), static_cast<LONG>(packTop + side)};
-        graphics.DrawImage(packBmp, Gdiplus::RectF(static_cast<float>(x - side / 2), static_cast<float>(packTop),
-                                                  static_cast<float>(side), static_cast<float>(side)));
+        if (packCell == ~0u) {
+            graphics.DrawImage(packBmp, Gdiplus::RectF(static_cast<float>(x - side / 2), static_cast<float>(packTop),
+                                                      static_cast<float>(side), static_cast<float>(side)));
+        } else {
+            const float cell = static_cast<float>(packBmp->GetWidth()) / 8.f;
+            graphics.DrawImage(packBmp, Gdiplus::RectF(static_cast<float>(x - side / 2), static_cast<float>(packTop),
+                                                      static_cast<float>(side), static_cast<float>(side)),
+                               static_cast<float>((packCell % 8) * cell), static_cast<float>((packCell / 8) * cell),
+                               cell, cell, Gdiplus::UnitPixel);
+        }
     } else {
         unsigned pose = 0;
         const unsigned fallbackPose =

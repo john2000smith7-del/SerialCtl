@@ -1,5 +1,9 @@
 # SerialCtl 版本历史
 
+## V2.0.31
+
+- V2.0.31 补齐鲸鱼娘、水豚噜噜、小猫、Hello Kitty（经典版）和红围巾送花猫的桌宠资源。 见 [V2.0.31 发布说明](docs/package/RELEASE-NOTES-V2.0.31.md)。
+
 ## V2.0.30
 
 - V2.0.30 将 AI 连接默认设为远程 SSH，修复电源保护与状态查询，以及 TestHelper 串口收发协议。 见 [V2.0.30 发布说明](docs/package/RELEASE-NOTES-V2.0.30.md)。

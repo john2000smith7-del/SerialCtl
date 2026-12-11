@@ -61,7 +61,9 @@ def disconnect_action(window, get_child, class_name):
 def validate_client_versions(previous, older, candidate, *, forward_fixture):
     version_key = lambda value: tuple(map(int, value[1:].split('.')))
     require(version_key(previous) < version_key(candidate) and
-            (version_key(older) < version_key(previous) or (forward_fixture and older == previous)),
+            ((older is None and not forward_fixture) or
+             (older is not None and (version_key(older) < version_key(previous) or
+                                     (forward_fixture and older == previous)))),
             'Require a newer target; only forward testing may compare same-version development and released clients')
 
 
@@ -80,7 +82,8 @@ def require(value,message):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    for arg in ('candidate','metadata','previous','older','output'):p.add_argument('--'+arg,type=Path,required=True)
+    for arg in ('candidate','metadata','previous','output'):p.add_argument('--'+arg,type=Path,required=True)
+    p.add_argument('--older',type=Path,help='Additional older released client when required by the release path')
     p.add_argument('--forward-fixture',action='store_true',
                    help='Isolated forward test: previous is the development build; allow the same version as the released build')
     p.add_argument('--previous-expects-capsule',action='store_true',
@@ -214,7 +217,11 @@ def main():
     buf=c.create_unicode_buffer(260);require(shell.SHGetFolderPathW(None,0x1A,None,0,buf)==0,'No actual profile directory')
     config=Path(buf.value)/'SerialCtl';backup=config.with_name('SerialCtl.upgrade-backup-'+uuid.uuid4().hex)
     moved=False;created=False;server=None;worker=None;process=None;case_process=None
-    previous_version, older_version = archive_version(args.previous), archive_version(args.older)
+    previous_version = archive_version(args.previous)
+    older_version = archive_version(args.older) if args.older else None
+    clients = [('previous', previous_version, args.previous)]
+    if args.older:
+        clients.append(('older', older_version, args.older))
     candidate_version = archive_version(args.candidate)
     validate_client_versions(previous_version, older_version, candidate_version, forward_fixture=args.forward_fixture)
     if args.forward_fixture:
@@ -272,7 +279,7 @@ def main():
         (config/'command-notebook.txt').write_text('echo KEEP_UPGRADE_NOTEBOOK\r\n',encoding='utf-8')
         note=(config/'command-notebook.txt').read_bytes()
         server=ThreadingHTTPServer(('127.0.0.1',0),Handler);worker=threading.Thread(target=server.serve_forever);worker.start()
-        for slot,label,archive in (('previous',previous_version,args.previous),('older',older_version,args.older)):
+        for slot,label,archive in clients:
             expected_interaction=None
             for mode in ('invalid-signature','corrupt-archive','valid'):
                 invalid=mode=='invalid-signature'

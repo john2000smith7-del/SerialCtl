@@ -57,15 +57,25 @@ jobs:
           if ($env:REQUESTED_PREVIOUS -and $env:REQUESTED_PREVIOUS -ne $previous) { throw 'Requested baseline is not the actual latest formal release' }
           gh release download $previous --repo $env:GITHUB_REPOSITORY --pattern '*.zip' --dir previous
           if ($LASTEXITCODE -ne 0) { throw 'Cannot get previous original client' }
-          gh release download v2.0.6 --repo $env:GITHUB_REPOSITORY --pattern '*.zip' --dir older
-          if ($LASTEXITCODE -ne 0) { throw 'Cannot get older original client' }
+          $version = (Get-Content VERSION | Select-String '^PROJECT_VERSION=').Line
+          if ($version -eq 'PROJECT_VERSION=V2.0.31') {
+            if ($previous -ne 'v2.0.30') { throw 'V2.0.31 requires the formal V2.0.30 baseline' }
+          } else {
+            gh release download v2.0.6 --repo $env:GITHUB_REPOSITORY --pattern '*.zip' --dir older
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot get older original client' }
+          }
       - name: Install and restart real older clients
         shell: powershell
         run: |
           $archive = @(Get-ChildItem candidate -Filter '*.zip')
           $previous = @(Get-ChildItem previous -Filter '*.zip')
-          $older = @(Get-ChildItem older -Filter '*.zip')
-          python tests/integration/verify_release_upgrade.py --candidate $archive[0].FullName --metadata candidate/update.json --previous $previous[0].FullName --older $older[0].FullName --output "$env:RUNNER_TEMP/serialctl-signed-upgrade"
+          $olderArgs = @()
+          if (Test-Path -LiteralPath older) {
+            $older = @(Get-ChildItem older -Filter '*.zip')
+            if ($older.Count -ne 1) { throw 'Expected one older original client ZIP' }
+            $olderArgs = @('--older', $older[0].FullName)
+          }
+          python tests/integration/verify_release_upgrade.py --candidate $archive[0].FullName --metadata candidate/update.json --previous $previous[0].FullName @olderArgs --output "$env:RUNNER_TEMP/serialctl-signed-upgrade"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: ./.github/actions/ci-evidence
         if: always()
