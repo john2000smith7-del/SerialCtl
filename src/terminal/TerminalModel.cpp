@@ -845,6 +845,7 @@ void TerminalModel::SwitchAlternateScreen(bool enabled, bool saveCursor) {
             (cursorVisible_ ? 8u : 0u) | (applicationCursorKeys_ ? 16u : 0u) |
             (bracketedPaste_ ? 32u : 0u) | (sgrMouse_ ? 64u : 0u) | (alternateScroll_ ? 128u : 0u) |
             (static_cast<unsigned>(mouseTracking_) << 8);
+        primaryAlternateEntryAttributes_ = attributes_;
         if (saveCursor) {
             primary_.savedRow = primary_.cursorRow;
             primary_.savedColumn = primary_.cursorColumn;
@@ -863,6 +864,7 @@ void TerminalModel::SwitchAlternateScreen(bool enabled, bool saveCursor) {
         sgrMouse_ = (primaryModes_ & 64) != 0;
         alternateScroll_ = (primaryModes_ & 128) != 0;
         mouseTracking_ = static_cast<int>(primaryModes_ >> 8);
+        attributes_ = primaryAlternateEntryAttributes_;
         if (saveCursor) {
             primary_.cursorRow = std::max(0, std::min(rows_ - 1, primary_.savedRow));
             primary_.cursorColumn = std::max(0, std::min(columns_ - 1, primary_.savedColumn));
@@ -1196,6 +1198,7 @@ void TerminalModel::Reset() {
     lastPrintedCharacter_ = 0;
     attributes_ = {};
     savedAttributes_ = {};
+    primaryAlternateEntryAttributes_ = {};
     parserState_ = ParserState::Ground;
     csiBuffer_.clear();
     oscBuffer_.clear(); oscOverflow_ = false;

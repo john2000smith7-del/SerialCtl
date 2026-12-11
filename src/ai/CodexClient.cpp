@@ -377,8 +377,7 @@ ServerSettings LoadServerSettings() {
             s.connectionMode = static_cast<AiConnectionMode>(connMode);
             s.localMode = (s.connectionMode == AiConnectionMode::LocalCli);
         } else {
-            s.connectionMode = s.localMode ? AiConnectionMode::LocalCli
-                                           : (!s.host.empty() ? AiConnectionMode::RemoteSsh : AiConnectionMode::Gateway);
+            s.connectionMode = s.localMode ? AiConnectionMode::LocalCli : AiConnectionMode::RemoteSsh;
         }
         if (s.platformMode && !PlatformSshPort(s.employeeNumber, s.port)) {
             s.platformMode = false;

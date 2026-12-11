@@ -23,7 +23,7 @@ inline const wchar_t *AiProviderLabel(AiProvider p) {
 inline constexpr const wchar_t *DefaultGatewayBaseUrl = L"https://www.heiyucode.com/v1";
 inline constexpr const wchar_t *DefaultGatewayModel = L"gpt-6.2-sol";
 struct ServerSettings {
-    AiConnectionMode connectionMode = AiConnectionMode::Gateway;
+    AiConnectionMode connectionMode = AiConnectionMode::RemoteSsh;
     std::wstring gatewayBaseUrl = DefaultGatewayBaseUrl;
     std::wstring gatewayModel = DefaultGatewayModel;
     std::wstring gatewayApiKey;

@@ -136,7 +136,36 @@ bool ExtractTftp32Binary(const std::wstring& destPath, std::wstring& error) {
         error = L"无法加载内置 tftp32.exe 资源";
         return false;
     }
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (fs::exists(destPath, ec) && fs::file_size(destPath, ec) == size) {
+        HANDLE existing = CreateFileW(destPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (existing != INVALID_HANDLE_VALUE) {
+            std::vector<std::uint8_t> current(size);
+            DWORD read = 0;
+            const BOOL ok = ReadFile(existing, current.data(), size, &read, nullptr);
+            CloseHandle(existing);
+            if (ok && read == size && std::memcmp(current.data(), bytes, size) == 0) {
+                return true;
+            }
+        }
+    }
     return WriteBytesToFile(destPath, bytes, size, error);
+}
+
+std::filesystem::path FixedTftp32ExecutablePath() {
+    namespace fs = std::filesystem;
+    wchar_t base[MAX_PATH]{};
+    const DWORD localLen = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    if (localLen > 0 && localLen < MAX_PATH) {
+        return fs::path(std::wstring(base, localLen)) / L"SerialCtl" / L"tftp32" / L"tftp32.exe";
+    }
+    const DWORD tempLen = GetTempPathW(MAX_PATH, base);
+    if (tempLen > 0 && tempLen < MAX_PATH) {
+        return fs::path(std::wstring(base, tempLen)) / L"SerialCtl" / L"tftp32" / L"tftp32.exe";
+    }
+    return {};
 }
 
 bool ProbeUdpBind(const sockaddr_in& addr, int& outWsaError) {
@@ -516,9 +545,19 @@ bool TftpServer::StartLocked(const std::string& bindIp, uint16_t port, std::wstr
         return false;
     }
 
-    const fs::path exePath = fs::path(stagingDir_) / L"tftp32.exe";
-    if (!fs::exists(exePath)) {
+    fs::path exePath = FixedTftp32ExecutablePath();
+    if (!exePath.empty()) {
+        std::error_code ec;
+        fs::create_directories(exePath.parent_path(), ec);
+        exePath = ToAnsiCompatiblePath(exePath.parent_path().native());
+        exePath /= L"tftp32.exe";
         if (!ExtractTftp32Binary(exePath.native(), error)) {
+            exePath.clear();
+        }
+    }
+    if (exePath.empty()) {
+        exePath = fs::path(stagingDir_) / L"tftp32.exe";
+        if (!fs::exists(exePath) && !ExtractTftp32Binary(exePath.native(), error)) {
             return false;
         }
     }

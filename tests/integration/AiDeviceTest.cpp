@@ -4158,20 +4158,22 @@ struct AiDeviceTestAccess {
         main.SwitchSession(0);main.RunNotebook({L"first-before-all-disconnect",L"must-not-follow-all-disconnect"});
         Require(main.macro_.Running()&&main.macro_.Accepted()==1,"All-disconnect starts after one accepted step");
         const auto* retainedAi = main.CreateAiCard();
-        Require(retainedAi != nullptr, "Create AI card for batch exclusion");
+        Require(retainedAi != nullptr, "Create AI card for batch disconnect/close");
         const auto retainedAiId = retainedAi->id;
         AiPaneTestAccess::SetBusy(*retainedAi->pane, true);
+        const auto batchDisconnectedAt = GetTickCount64();
         main.HandleMessage(WM_COMMAND, MAKEWPARAM(MainWindow::IdDisconnectAll, BN_CLICKED), 0);
         Require(main.sessions_.size()==3,"All-disconnect retains every terminal card");
-        Require(main.FindAiCard(retainedAiId) && main.FindAiCard(retainedAiId)->pane->TaskRunning(),
-                "Batch disconnect leaves the AI card and its task untouched");
+        Require(main.FindAiCard(retainedAiId) && !main.FindAiCard(retainedAiId)->pane->TaskRunning(),
+                "Batch disconnect stops AI task and retains card until second click");
         until([&]{return !main.connectionCleanup_.Busy()&&std::all_of(main.sessions_.begin(),main.sessions_.end(),[](const auto& item){return item->disconnected;});},"All resources finish cleanup");
         Require(main.statusIsError_&&main.statusText_.find(L"后续提交已中断（1/2）")!=std::wstring::npos,
                 "All-disconnect cleanup preserves macro interruption instead of generic success");
         main.RefreshConnectionActions();Require(IsWindowEnabled(main.disconnectButton_) && IsWindowEnabled(main.reconnectButton_),"Selected card controls reflect completed batch cleanup");
-        AiPaneTestAccess::SetBusy(*main.FindAiCard(retainedAiId)->pane, false);
+        until([&]{return GetTickCount64() - batchDisconnectedAt >= 260;},"Allow batch close cooldown to expire");
         main.HandleMessage(WM_COMMAND, MAKEWPARAM(MainWindow::IdDisconnectAll, BN_CLICKED), 0);
-        Require(main.sessions_.empty() && main.FindAiCard(retainedAiId), "Second batch action closes stopped cards but retains AI");
+        Require(main.sessions_.empty() && !main.FindAiCard(retainedAiId) && main.aiCards_.empty(),
+                "Second batch action closes all stopped cards including AI");
         auto exited=std::make_shared<Transport>();
         auto processRow=std::make_unique<MainWindow::SessionState>();
         processRow->id=900;processRow->mode=4;processRow->name=L"natural exit";

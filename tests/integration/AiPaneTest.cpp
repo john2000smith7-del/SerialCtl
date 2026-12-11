@@ -465,6 +465,8 @@ struct AiPaneTestAccess {
         if (runMode != HistoryRun::SameProcess) expected[0]["title"] = "Sibling workspace title";
         if (runMode != HistoryRun::ReadBack) {
             HistoryTrace("setup", "seed synthetic settings and history");
+            const DWORD connectionMode = static_cast<DWORD>(ai::AiConnectionMode::Gateway);
+            write(settingsKey, L"ConnectionMode", REG_DWORD, &connectionMode, sizeof(connectionMode));
             writeString(settingsKey, L"GatewayBaseUrl", url);
             writeString(workspaceKey, L"LocalDirectory", L"C:\\serialctl-fixture-not-a-real-workspace");
             writeString(workspaceKey, L"RemoteDirectory", workspace);

@@ -288,6 +288,7 @@ add_executable(serialctl WIN32
     src/connections/SerialConnection.cpp
     src/connections/SerialDevice.cpp
     src/connections/SharedSerialConnection.cpp
+    src/connections/TestHelperSerial.cpp
     src/connections/UdpSerialConnection.cpp
     src/connections/SerialPorts.cpp
     src/connections/TcpConnection.cpp
@@ -592,7 +593,7 @@ if(BUILD_TESTING)
     add_test(NAME cmd_connection COMMAND cmd_connection_test)
     set(GATEWAY_TEST_SOURCES src/network/ApiServer.cpp src/network/WebSocket.cpp
         src/network/GatewayClient.cpp src/network/SessionService.cpp
-        src/connections/QueuedConnection.cpp src/connections/SharedSerialConnection.cpp
+        src/connections/QueuedConnection.cpp src/connections/SharedSerialConnection.cpp src/connections/TestHelperSerial.cpp
         src/connections/NetworkConnect.cpp src/connections/ChildProcess.cpp)
     add_executable(transfer_controller_test tests/integration/TransferControllerTest.cpp
         src/xfer/TransferController.cpp src/xfer/TransferProtocol.cpp src/xfer/XferEngine.cpp ${GATEWAY_TEST_SOURCES})
@@ -620,6 +621,11 @@ if(BUILD_TESTING)
     serialctl_configure_native_target(shared_serial_protocol_test CONSOLE)
     target_link_libraries(shared_serial_protocol_test PRIVATE ws2_32 advapi32)
     add_test(NAME shared_serial_protocol COMMAND shared_serial_protocol_test)
+
+    add_executable(test_helper_serial_test tests/integration/TestHelperSerialTest.cpp ${GATEWAY_TEST_SOURCES})
+    serialctl_configure_native_target(test_helper_serial_test CONSOLE)
+    target_link_libraries(test_helper_serial_test PRIVATE ws2_32 advapi32)
+    add_test(NAME test_helper_serial COMMAND test_helper_serial_test)
 
     add_executable(udp_serial_test tests/integration/UdpSerialConnectionTest.cpp src/connections/UdpSerialConnection.cpp)
     serialctl_configure_native_target(udp_serial_test CONSOLE)

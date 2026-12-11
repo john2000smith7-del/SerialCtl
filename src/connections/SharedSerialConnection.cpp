@@ -131,6 +131,26 @@ bool SharedSerialConnection::DiscoverAuto(const std::wstring &host, std::uint16_
     }
     if (found.size() != 1) {
         if (found.empty()) {
+            if (explicitPort == 0 || explicitPort == testhelper_proto::ControlPort) {
+                std::vector<TestHelperPortInfo> thPorts;
+                std::wstring thError;
+                const std::uint16_t thPort = explicitPort ? explicitPort : testhelper_proto::ControlPort;
+                if (DiscoverTestHelperPorts(host, thPort, thPorts, thError, cancel)) {
+                    if (thPorts.empty()) {
+                        error = L"TestHelper 服务没有已打开的本地串口";
+                        return false;
+                    }
+                    port = thPort;
+                    if (instance)
+                        *instance = TestHelperInstanceId;
+                    for (const auto& item : thPorts) {
+                        names.push_back(item.ComName());
+                        if (descriptions)
+                            descriptions->push_back(item.Description());
+                    }
+                    return true;
+                }
+            }
             const auto ports = explicitPort ? std::to_wstring(explicitPort) : L"7000–7015";
             error = L"未发现 SerialCtl WebSocket 服务（" + ports + L"）";
         } else {
@@ -169,6 +189,17 @@ bool SharedSerialConnection::Start(DataCallback data, StatusCallback status, std
             std::vector<std::wstring> names;
             if (!DiscoverAuto(host_, port_, names, error, &cancel_, 0, nullptr, &expectedInstance_))
                 return false;
+        }
+        if (expectedInstance_ == TestHelperInstanceId || port_ == testhelper_proto::ControlPort) {
+            transferSupported_ = false;
+            testHelper_ = std::make_unique<TestHelperSerialSession>();
+            if (!testHelper_->Start(host_, port_ ? port_ : testhelper_proto::ControlPort,
+                                    serialName_, data_, status_, error)) {
+                testHelper_.reset();
+                return false;
+            }
+            connected_ = true;
+            return true;
         }
         client_.SetAccessToken(ShareAccessToken());
         client_.ConnectUntil(host_, port_, &cancel_, deadline);
@@ -217,6 +248,10 @@ void SharedSerialConnection::Stop() {
     stopping_ = true;
     connected_ = false;
     client_.Cancel();
+    if (testHelper_) {
+        testHelper_->Stop();
+        testHelper_.reset();
+    }
     rpcWake_.notify_all();
     if (reader_.joinable())
         reader_.join();
@@ -226,6 +261,9 @@ void SharedSerialConnection::Stop() {
     status_ = {};
 }
 bool SharedSerialConnection::Send(const Bytes &data, std::wstring &error) {
+    if (testHelper_) {
+        return testHelper_->Send(data, error);
+    }
     if (!connected_) {
         error = L"远程会话已断开";
         return false;

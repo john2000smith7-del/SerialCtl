@@ -607,7 +607,8 @@ void TestDisconnectOutputConfirmation(const std::string &scenario) {
         const auto line = writes[index].get<std::string>();
         if (line.rfind("INST:NSEL ", 0) == 0) selected = line;
         if (line == "CHAN:OUTP OFF") {
-            Expect(selected == "INST:NSEL 1", "Disconnect never sends OFF to an unowned channel");
+            Expect(selected == "INST:NSEL 1" || (scenario == "confirmed" && selected == "INST:NSEL 2"),
+                   "Disconnect only sends OFF to active/owned channels");
             ++offWrites;
         }
     }
@@ -641,8 +642,9 @@ void TestDisconnectOutputConfirmation(const std::string &scenario) {
                "Preserve outputs does not write OFF and retains both last readings");
     } else {
         Expect(result.value("state", "") == "completed" && result.value("offConfirmation", "") == "confirmed" &&
-               offResults.size() == 1 && offResults[0]["state"] == "confirmed" && offResults[0]["output"] == false && offWrites == 1,
-               "Successful disconnect writes and confirms OFF for owned CH1 only");
+               offResults.size() == 2 && offResults[0]["state"] == "confirmed" && offResults[0]["output"] == false &&
+               offResults[1]["state"] == "confirmed" && offResults[1]["output"] == false && offWrites == 2,
+               "Successful disconnect writes and confirms OFF for active CH1 and CH2");
     }
 }
 

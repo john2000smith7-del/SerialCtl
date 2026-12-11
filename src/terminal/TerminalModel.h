@@ -227,6 +227,7 @@ private:
     int mouseTracking_ = 0;
     bool sgrMouse_ = false, alternateScroll_ = true;
     unsigned primaryModes_ = 0;
+    TerminalAttributes primaryAlternateEntryAttributes_;
     bool autoWrap_ = true;
     bool originMode_ = false;
     bool insertMode_ = false;

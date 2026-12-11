@@ -56,7 +56,7 @@ class PowerService {
     struct Transport;
     void Run();
     void Execute(const std::string &id, const Json &command, const std::shared_ptr<PowerCycleObserver> &cycle = {});
-    void Poll();
+    void Poll(bool fullSettings = true);
     void ReadMode();
     void ZeroAllChannels(std::string *stage = nullptr);
     void ChangeMode(const std::string &mode);

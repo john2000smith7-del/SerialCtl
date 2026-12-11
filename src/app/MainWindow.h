@@ -616,6 +616,7 @@ private:
     HWND updateRestartButton_ = nullptr;
     HWND disconnectButton_ = nullptr;
     HWND reconnectButton_ = nullptr;
+    HWND disconnectAllButton_ = nullptr;
     HWND connectionHeader_ = nullptr;
     HWND connectionList_ = nullptr;
     std::vector<std::uint64_t> reconnectAllSessions_;

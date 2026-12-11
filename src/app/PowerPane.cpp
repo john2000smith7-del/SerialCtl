@@ -274,7 +274,7 @@ std::string PowerPane::CardConnectionIdentity() {
 }
 Json PowerPane::ViewState() {
     auto remote = remote_.State();
-    if (remote.is_null()) return service_->State();
+    if (remote.is_null()) return service_ ? service_->State() : Json::object();
     if (!remote.value("connected", false))
         remote["channels"] = Json::array({Json::object(), Json::object(), Json::object()});
     return remote;
@@ -1020,7 +1020,10 @@ void PowerPane::Paint(HDC dc) {
         : state_.value("disconnectReason", std::string()) == "manual"
             ? std::wstring(L"已断开")
             : std::wstring(L"未连接");
-    if (state_.value("readbackStale", false))
+    const int retryCount = state_.value("pollRetryCount", 0);
+    if (retryCount > 0)
+        connectionLabel += L" · 通信重试(" + std::to_wstring(retryCount) + L"/5)";
+    else if (state_.value("readbackStale", false))
         connectionLabel += L" · 上次读回";
     COLORREF statusColor = c.muted;
     if (state_.contains("remoteHost")) {
@@ -1272,7 +1275,7 @@ LRESULT CALLBACK PowerPane::Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         SetWindowSubclass(self->body_,BodyProc,1,reinterpret_cast<DWORD_PTR>(self));
         self->CreateControls();
         self->Refresh();
-        SetTimer(h, 1, 500, nullptr);
+        SetTimer(h, 1, 250, nullptr);
         return 0;
     }
     if (m == WM_MOUSEWHEEL) {
