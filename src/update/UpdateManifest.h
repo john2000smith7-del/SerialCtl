@@ -8,8 +8,8 @@
 
 namespace serialctl::update {
 
-constexpr std::uint64_t kMaxUpdateFileBytes = 32ull * 1024 * 1024;
-constexpr std::uint64_t kMaxUpdateTotalBytes = 64ull * 1024 * 1024;
+constexpr std::uint64_t kMaxUpdateFileBytes = 128ull * 1024 * 1024;
+constexpr std::uint64_t kMaxUpdateTotalBytes = 256ull * 1024 * 1024;
 constexpr std::size_t kMaxManifestBytes = 64 * 1024;
 constexpr std::size_t kMaxUpdateFiles = 32;
 constexpr std::uint64_t kMaxArchiveBytes = 512ull * 1024 * 1024;

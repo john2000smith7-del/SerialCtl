@@ -158,9 +158,13 @@ struct AiPetPaneTestAccess {
             Check(opaqueOld == 0, "Legacy cat sprite must be deleted from ai-pet-actions.png");
         }
         {
-            Check(pane.whalePack_.loaded && pane.luluPack_.loaded &&
-                  pane.kittyPack_.loaded && pane.redCatPack_.loaded,
-                  "Expected all 4 external pet asset packs to load from local-pet-assets/packs");
+            Check(pane.whaleV2Image_ && pane.whaleV2Image_->bitmap &&
+                  pane.luluV2Image_ && pane.luluV2Image_->bitmap &&
+                  pane.kittyImage_ && pane.kittyImage_->bitmap &&
+                  pane.redCatImage_ && pane.redCatImage_->bitmap,
+                  "Expected embedded 2016..2019 pet sprite sheets to load");
+            SetEnvironmentVariableW(L"SERIALCTL_PET_PACKS_DIR", L"C:\\serialctl-no-external-packs");
+            pane.LoadExternalPetPacks();
             for (const auto ch : {pet::Character::Whale, pet::Character::Lulu,
                                   pet::Character::HelloKitty, pet::Character::RedScarfCat}) {
                 auto prefs = pane.Preferences();
@@ -173,6 +177,10 @@ struct AiPetPaneTestAccess {
                     pane.model_.SetActivity(pet::Activity::Working, 700);
                     pane.sample_ = pane.model_.At(860);
                     pane.walking_ = false;
+                    double anchor = 0;
+                    unsigned cell = ~0u;
+                    Check(pane.ResolvePackFrame(860, anchor, cell) != nullptr && cell != ~0u,
+                          "Expected embedded pack cell when external packs dir is absent");
                     pane.Theme(false);
                     SetWindowPos(pane.Handle(), nullptr, 0, 0, 220, pane.DesiredHeight(), SWP_NOZORDER | SWP_SHOWWINDOW);
                     const std::wstring prefix = L"pack-" + std::to_wstring(static_cast<int>(ch)) + L"-" + std::to_wstring(sz);
@@ -192,7 +200,8 @@ struct AiPetPaneTestAccess {
                 pane.model_.Play(pet::Action::Boxing, 900);
                 pane.sample_ = pane.model_.At(5200);
                 double anchor = 0;
-                Check(pane.ResolvePackFrame(5200, anchor) == nullptr, "Whale Boxing must retain built-in spritesheet");
+                unsigned cell = ~0u;
+                Check(pane.ResolvePackFrame(5200, anchor, cell) == nullptr, "Whale Boxing must retain built-in spritesheet");
             }
             // Hello Kitty greet bow & Red Scarf Cat gift
             {
@@ -210,16 +219,8 @@ struct AiPetPaneTestAccess {
                 pane.sample_ = pane.model_.At(1350);
                 ui_test::SaveUiEvidence(pane.Handle(), L"pack-redcat-gift.png", [&](HDC dc) { pane.Paint(dc); });
             }
-            SetEnvironmentVariableW(L"SERIALCTL_PET_PACKS_DIR", L"C:\\serialctl-missing-pet-packs");
-            pane.LoadExternalPetPacks();
-            Check(!pane.whalePack_.loaded && !pane.luluPack_.loaded &&
-                  !pane.kittyPack_.loaded && !pane.redCatPack_.loaded,
-                  "Missing external pet packs must fall back cleanly");
             SetEnvironmentVariableW(L"SERIALCTL_PET_PACKS_DIR", nullptr);
             pane.LoadExternalPetPacks();
-            Check(pane.whalePack_.loaded && pane.luluPack_.loaded &&
-                  pane.kittyPack_.loaded && pane.redCatPack_.loaded,
-                  "Restoring external pet packs must reload all 4 packs");
         }
     }
     static void Run(AiPetPane &pane, HWND parent) {

@@ -806,19 +806,61 @@ void PowerService::Outputs(const Json &channels, bool enabled, Json &result) {
     for (const auto &c : channels) {
         int channel = c.get<int>();
         Json item = {{"channel", channel}, {"state", "skipped"}};
-        if (!failed || !enabled)
+        if (!failed || !enabled) {
+            bool readbackFailed = false;
             try {
                 if (failed) {
-                    Command("INST:NSEL " + std::to_string(channel));
-                    Command("CHAN:OUTP OFF");
-                    item["state"] = "unknown";
-                    item["error"] = "OFF written without confirmation after communication failure";
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    state_["channels"][channel - 1]["output"] = nullptr;
+                    Select(channel);
+                    const double rb = Number("CHAN:OUTP?");
+                    if (rb == 0) {
+                        item["state"] = "confirmed";
+                        item["output"] = false;
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        state_["channels"][channel - 1]["output"] = false;
+                    } else if (rb == 1) {
+                        Command("CHAN:OUTP OFF");
+                        const double rbAfter = Number("CHAN:OUTP?");
+                        if (rbAfter == 0) {
+                            item["state"] = "confirmed";
+                            item["output"] = false;
+                            std::lock_guard<std::mutex> lock(mutex_);
+                            state_["channels"][channel - 1]["output"] = false;
+                        } else {
+                            item["state"] = "unknown";
+                            item["error"] = "OFF readback unconfirmed after prior failure";
+                            std::lock_guard<std::mutex> lock(mutex_);
+                            state_["channels"][channel - 1]["output"] = nullptr;
+                        }
+                    } else {
+                        item["state"] = "unknown";
+                        item["error"] = "Invalid channel output readback";
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        state_["channels"][channel - 1]["output"] = nullptr;
+                    }
                     result.push_back(item);
                     continue;
                 }
                 Select(channel);
+                bool cachedUnknown = false;
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    cachedUnknown = state_["channels"][channel - 1]["output"].is_null();
+                }
+                if (cachedUnknown) {
+                    const double pre = Number("CHAN:OUTP?");
+                    Require(pre == 0 || pre == 1, "Invalid channel output readback");
+                    const bool preOn = pre == 1;
+                    {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        state_["channels"][channel - 1]["output"] = preOn;
+                    }
+                    if (preOn == enabled) {
+                        item["state"] = "confirmed";
+                        item["output"] = preOn;
+                        result.push_back(item);
+                        continue;
+                    }
+                }
                 if (enabled && task_.is_object() && task_.value("type",std::string()) == "recover") {
 #ifdef SERIALCTL_POWER_TESTING
                     {
@@ -843,6 +885,7 @@ void PowerService::Outputs(const Json &channels, bool enabled, Json &result) {
                 if(enabled && task_.is_object() && task_.value("type",std::string())=="recover" &&
                     taskRecoveryEpoch_ != recoveryCancelEpoch_.load()) return;
                 Command(enabled ? "CHAN:OUTP ON" : "CHAN:OUTP OFF");
+                readbackFailed = true;
                 const double readback = Number("CHAN:OUTP?");
                 Require(readback == 0 || readback == 1, "Invalid channel output readback");
                 const bool confirmed = readback == 1;
@@ -857,11 +900,19 @@ void PowerService::Outputs(const Json &channels, bool enabled, Json &result) {
                 failed = true;
                 item["state"] = "unknown";
                 item["error"] = e.what();
-                if (!enabled) {
+                if (!enabled && !readbackFailed) {
+                    // Write itself failed; read back first to confirm before retrying OFF.
                     try {
-                        Command("INST:NSEL " + std::to_string(channel));
-                        Command("CHAN:OUTP OFF");
-                        item["shutdownAttempt"] = "written-unconfirmed";
+                        Select(channel);
+                        const double rb = Number("CHAN:OUTP?");
+                        if (rb == 1) {
+                            Command("CHAN:OUTP OFF");
+                            item["shutdownAttempt"] = "written-unconfirmed";
+                        } else if (rb == 0) {
+                            item["shutdownAttempt"] = "confirmed-off";
+                        } else {
+                            item["shutdownAttempt"] = "unknown-readback";
+                        }
                     } catch (...) {
                         item["shutdownAttempt"] = "failed";
                     }
@@ -871,6 +922,7 @@ void PowerService::Outputs(const Json &channels, bool enabled, Json &result) {
                     state_["channels"][channel - 1]["output"] = nullptr;
                 }
             }
+        }
         result.push_back(item);
     }
     log_.WriteStatus(
@@ -879,9 +931,16 @@ void PowerService::Outputs(const Json &channels, bool enabled, Json &result) {
         for (auto &item : result) {
             int channel = item["channel"];
             try {
-                Command("INST:NSEL " + std::to_string(channel));
-                Command("CHAN:OUTP OFF");
-                item["shutdownAttempt"] = "written-unconfirmed";
+                Select(channel);
+                const double rb = Number("CHAN:OUTP?");
+                if (rb == 1) {
+                    Command("CHAN:OUTP OFF");
+                    item["shutdownAttempt"] = "written-unconfirmed";
+                } else if (rb == 0) {
+                    item["shutdownAttempt"] = "confirmed-off";
+                } else {
+                    item["shutdownAttempt"] = "unknown-readback";
+                }
             } catch (...) {
                 item["shutdownAttempt"] = "failed";
             }

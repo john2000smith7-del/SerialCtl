@@ -1744,14 +1744,14 @@ struct AiPaneTestAccess {
         }
         {
             RECT rectGateway{}, rectSsh{}, rectLocal{};
-            SendDlgItemMessageW(dialog, 217 /*ConnModeCombo*/, CB_SETCURSEL, 0, 0);
+            SendDlgItemMessageW(dialog, 217 /*ConnModeCombo*/, CB_SETCURSEL, 1, 0);
             SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(217, CBN_SELCHANGE), reinterpret_cast<LPARAM>(GetDlgItem(dialog, 217)));
             GetWindowRect(dialog, &rectGateway);
             const bool gwVisible = IsWindowVisible(GetDlgItem(dialog, 246 /*GatewayUrl*/)) != FALSE &&
                                    IsWindowVisible(GetDlgItem(dialog, 248 /*GatewayKey*/)) != FALSE &&
                                    IsWindowVisible(GetDlgItem(dialog, 250 /*GatewayModelCombo*/)) != FALSE &&
                                    !IsWindowVisible(GetDlgItem(dialog, 200 /*Host*/));
-            SendDlgItemMessageW(dialog, 217 /*ConnModeCombo*/, CB_SETCURSEL, 1, 0);
+            SendDlgItemMessageW(dialog, 217 /*ConnModeCombo*/, CB_SETCURSEL, 0, 0);
             SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(217, CBN_SELCHANGE), reinterpret_cast<LPARAM>(GetDlgItem(dialog, 217)));
             GetWindowRect(dialog, &rectSsh);
             const bool sshVisible = IsWindowVisible(GetDlgItem(dialog, 200 /*Host*/)) != FALSE &&
@@ -2723,7 +2723,7 @@ struct AiPaneTestAccess {
                     CheckDlgButton(mcpGuard.dlg, 204 /*Remember*/, BST_UNCHECKED);
                     CheckDlgButton(mcpGuard.dlg, 214 /*PortMode*/, BST_UNCHECKED);
                     SendDlgItemMessageW(mcpGuard.dlg, 216 /*ProviderCombo*/, CB_SETCURSEL, 1, 0);
-                    SendDlgItemMessageW(mcpGuard.dlg, 217 /*ConnModeCombo*/, CB_SETCURSEL, 1 /*RemoteSsh*/, 0);
+                    SendDlgItemMessageW(mcpGuard.dlg, 217 /*ConnModeCombo*/, CB_SETCURSEL, 0 /*RemoteSsh*/, 0);
                     SendMessageW(mcpGuard.dlg, WM_COMMAND, MAKEWPARAM(206 /*Test*/, BN_CLICKED),
                                  reinterpret_cast<LPARAM>(GetDlgItem(mcpGuard.dlg, 206)));
                     require(pane.settings_.provider == ai::AiProvider::Antigravity && !pane.settings_.localMode &&

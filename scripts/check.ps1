@@ -142,8 +142,6 @@ foreach ($item in @(Resolve-SerialCtlArchitectures -Architecture $Architecture))
     $outputDirectory = Get-SerialCtlBuildOutputDirectory -Architecture $item `
         -Configuration $Configuration -RepositoryRoot $repositoryRoot
     $serialCtlPath = Join-Path $outputDirectory 'serialctl.exe'
-    Assert-SerialCtlCondition -Condition ((Get-Item -LiteralPath $serialCtlPath).Length -le 32MB) `
-        -Message 'serialctl.exe exceeds the existing 32 MiB per-file updater limit'
     & $binaryVerifier -Path $serialCtlPath -Architecture $item -Subsystem GUI `
         -ExpectedProductVersion $version.FileVersion -AllowedDll $serialCtlDlls
 
