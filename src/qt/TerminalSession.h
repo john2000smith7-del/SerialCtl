@@ -74,7 +74,9 @@ signals:
 private:
     QVariantList files_;
     QVariantMap sftp_;
-    QTimer poll_;
+    QTimer poll_, observe_;
+    QString pendingOsc_, lastPrompt_;
+    void observeDirectory();
     void start(const QString& password = {});
     QString user_;
     bool save_ = false;

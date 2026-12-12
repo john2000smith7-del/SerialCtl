@@ -148,7 +148,7 @@ def exercise(proc, secret, local, remote):
     state = {"path": "."}
 
     def send(op, **args):
-        payload = json.dumps(dict(op=op, path=state["path"], **args)).encode()
+        payload = json.dumps({"op": op, "path": state["path"], **args}).encode()
         proc.stdin.write(struct.pack("<II", 0xfffffff7, len(payload)) + payload)
         proc.stdin.flush()
         line = proc.stderr.readline()
@@ -170,6 +170,13 @@ def exercise(proc, secret, local, remote):
     run("open", name="renamed")
     assert state["path"] == "/renamed"
     run("up")
+    assert not state["follow"]
+    run("observe", prompt="fixture@host:~/renamed$")
+    assert state["path"] == "/"
+    run("follow", enabled=True)
+    assert state["path"] == "/renamed"
+    run("observe", osc="/", prompt="fixture@host:~/renamed$")
+    assert state["path"] == "/"
     run("delete", name="renamed")
     assert not (remote / "renamed").exists()
     name = "sample data.bin"
@@ -189,6 +196,36 @@ def exercise(proc, secret, local, remote):
     assert state["tasks"][-1]["state"] == 4 and not (local / "partial.bin").exists()
     run("retry", number=number)
     assert (local / "partial.bin").read_bytes() == (remote / "slow.bin").read_bytes()
+    run("mkdir", target="samples")
+    batch = ["one.txt", "二 号.txt"]
+    for name in batch:
+        (local / name).write_bytes(name.encode())
+    send("uploads", folder="samples", items=[dict(local=path(n), name=n) for n in batch])
+    run("observe", osc="/samples")
+    assert state["path"] == "/samples"
+    for name in batch:
+        assert (remote / "samples" / name).read_bytes() == name.encode()
+    run("list")
+    send("remove", path="/", items=[dict(name=batch[0])])
+    assert state["error"] and (remote / "samples" / batch[0]).exists()
+    run("downloads", items=[dict(name=n, local=path("copy-" + n)) for n in batch])
+    for name in batch:
+        assert (local / ("copy-" + name)).read_bytes() == name.encode()
+    send("remove", items=[dict(name=batch[0]), dict(name="unknown")])
+    assert state["error"] and (remote / "samples" / batch[0]).exists()
+    run("remove", items=[dict(name=n) for n in batch])
+    assert not list((remote / "samples").iterdir())
+    send("observe", osc="/not-present")
+    for _ in range(80):
+        if not state["busy"]:
+            break
+        time.sleep(0.1)
+        send("poll")
+    assert not state["busy"] and state["error"] and state["path"] == "/samples"
+    send("observe", osc="/not-present")
+    assert not state["busy"]
+    run("observe", osc="/")
+    assert state["path"] == "/"
     run("clear")
     assert not state["tasks"]
 

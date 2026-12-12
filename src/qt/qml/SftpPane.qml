@@ -8,8 +8,15 @@ Item {
     readonly property var info: session.sftp
     readonly property bool online: session.ssh && session.connected
     readonly property bool ready: online && !info.busy && info.loaded === true
-    readonly property var chosen: files.currentItem ? files.currentItem.entry : null
-    readonly property bool usable: ready && chosen !== null && chosen.safe
+    property var selected: []
+    property int anchorIndex: -1
+    property int dropIndex: -1
+    readonly property var entries: {
+        const rows = session.files
+        return selected.map(function(i) { return rows[i] }).filter(function(e) { return !!e })
+    }
+    readonly property var chosen: entries.length === 1 ? entries[0] : null
+    readonly property bool usable: ready && entries.length > 0
     ListModel { id: tasks }
     onInfoChanged: {
         const rows = info.tasks || []
@@ -26,29 +33,53 @@ Item {
     onTransfersChanged: Qt.callLater(ensureListing)
     onOnlineChanged: Qt.callLater(ensureListing)
     onSessionChanged: {
-        files.currentIndex = -1
+        resetSelection()
         edit.close()
         Qt.callLater(ensureListing)
     }
-    function transfer(upload) {
-        const owner = session, path = info.path
-        const name = upload ? "" : chosen.name
-        const choice = sftpDialogs.choose(upload, name)
-        if (!choice.local || owner !== session || !ready || path !== info.path) return
-        if (upload) {
-            const exists = session.files.some(function(e) { return e.name === choice.name })
-            if (exists && !sftpDialogs.confirm("覆盖远端同名文件？", owner.address + "\n" + path + "/" + choice.name)) return
-            choice.replace = exists
+    function resetSelection() {
+        selected = []
+        anchorIndex = -1
+        dropIndex = -1
+    }
+    Connections {
+        target: pane.session
+        function onFilesChanged() { pane.resetSelection() }
+    }
+    function selectEntry(row, modifiers) {
+        const all = session.files
+        const ctrl = modifiers & Qt.ControlModifier
+        const range = (modifiers & Qt.ShiftModifier) && anchorIndex >= 0
+        const next = ctrl ? selected.slice() : []
+        const start = range ? Math.min(anchorIndex,row) : row
+        const end = range ? Math.max(anchorIndex,row) : row
+        for (let i = start; i <= end; ++i) {
+            if (!all[i].safe) continue
+            const pos = next.indexOf(i)
+            if (pos < 0) next.push(i)
+            else if (!range) next.splice(pos,1)
         }
-        if (owner !== session || !ready || path !== info.path) return
-        owner.fileAction({op:upload ? "upload" : "download", path:path, local:choice.local,
-                          name:name, replace:choice.replace})
+        selected = next
+        if (!range) anchorIndex = row
+        files.forceActiveFocus()
+    }
+    function transfer(upload, urls, folder) {
+        const owner = session, path = info.path
+        const names = entries.filter(function(e) { return !e.folder }).map(function(e) { return e.name })
+        const existing = folder ? [] : owner.files.map(function(e) { return e.name })
+        const items = upload ? sftpDialogs.uploads(urls || [], existing, owner.address + "\n" + path)
+                             : sftpDialogs.downloads(names)
+        if (!items.length || owner !== session || !ready || path !== info.path) return
+        owner.fileAction({op:upload ? "uploads" : "downloads", path:path, folder:folder || "", items:items})
     }
     function removeItem() {
-        const owner = session, path = info.path, name = chosen.name
-        if (sftpDialogs.confirm("从服务器删除以下项目？", owner.address + "\n" + path + "/" + name)
+        const owner = session, path = info.path
+        const items = entries.map(function(e) { return {name:e.name} })
+        const detail = items.slice(0,8).map(function(e) { return e.name }).join("\n")
+        if (sftpDialogs.confirm("从服务器删除选中的 " + items.length + " 项？",
+                owner.address + "\n" + path + "\n" + detail + (items.length > 8 ? "\n…" : ""))
                 && owner === session && ready && info.path === path)
-            owner.fileAction({op:"delete", path:path, name:name})
+            owner.fileAction({op:"remove", path:path, items:items})
     }
     function sizeText(n) {
         if (n < 1024) return n + " B"
@@ -65,12 +96,21 @@ Item {
         anchors.fill: parent
         visible: online && !transfers
         Text {
-            x: 6; width: parent.width - 12; height: 32
+            x: 6; width: parent.width - 106; height: 32
             text: pane.info.path || "."
             textFormat: Text.PlainText
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideLeft
             color: theme.ink
+        }
+        Tool {
+            anchors.right: parent.right
+            width: 96
+            primary: pane.info.follow === true
+            enabled: pane.ready
+            label: primary ? "跟随终端" : "手动浏览"
+            hint: "切换终端目录跟随"
+            onClicked: pane.session.fileAction({op:"follow",enabled:!pane.info.follow})
         }
         Row {
             y: 36
@@ -80,7 +120,7 @@ Item {
                     width: pane.width / 4
                     label: modelData
                     enabled: index === 1 ? !pane.info.busy : index === 3 ?
-                             pane.usable && !pane.chosen.folder : pane.ready
+                             pane.usable && pane.entries.every(function(e) { return !e.folder }) : pane.ready
                     opacity: enabled ? 1 : 0.45
                     onClicked: {
                         if (index < 2) pane.session.fileAction({op:index ? "list" : "up"})
@@ -106,13 +146,25 @@ Item {
             y: 110; width: parent.width; height: parent.height - y - 90
             clip: true
             currentIndex: -1
+            Keys.onPressed: {
+                if (event.matches(StandardKey.SelectAll)) {
+                    const next = []
+                    pane.session.files.forEach(function(e,i) { if (e.safe) next.push(i) })
+                    pane.selected = next
+                    event.accepted = true
+                } else if (event.key === Qt.Key_Escape) {
+                    pane.resetSelection()
+                    event.accepted = true
+                }
+            }
             model: pane.session.files
             ScrollBar.vertical: ScrollBar {}
             delegate: Rectangle {
                 property var entry: modelData
                 width: files.width; height: 34; radius: 7
-                color: ListView.isCurrentItem ? theme.accent : hover.containsMouse ? theme.raised : "transparent"
-                property color ink: ListView.isCurrentItem ? "white" : theme.ink
+                readonly property bool highlighted: pane.dropIndex === index || pane.selected.indexOf(index) !== -1
+                color: highlighted ? theme.accent : hover.containsMouse ? theme.raised : "transparent"
+                property color ink: highlighted ? "white" : theme.ink
                 opacity: entry.safe ? 1 : 0.5
                 Text {
                     x: 5; width: parent.width * 0.43 - 8; anchors.verticalCenter: parent.verticalCenter
@@ -134,9 +186,9 @@ Item {
                 }
                 MouseArea {
                     id: hover; anchors.fill: parent; hoverEnabled: true
-                    onClicked: files.currentIndex = index
+                    onClicked: pane.selectEntry(index, mouse.modifiers)
                     onDoubleClicked: {
-                        files.currentIndex = index
+                        pane.selectEntry(index, 0)
                         if (!pane.ready || !entry.safe) return
                         if (entry.folder) pane.session.fileAction({op:"open",name:entry.name})
                         else pane.transfer(false)
@@ -149,13 +201,55 @@ Item {
                 color: theme.muted; text: "空目录"
             }
         }
+        DropArea {
+            id: dropZone
+            property var dragOwner
+            property string dragPath
+            enabled: pane.ready
+            x: files.x; y: files.y; width: files.width; height: files.height
+            function locate(drag) {
+                const row = files.indexAt(drag.x + files.contentX,drag.y + files.contentY)
+                const entry = row >= 0 ? pane.session.files[row] : null
+                pane.dropIndex = entry && entry.safe && entry.folder ? row : -1
+            }
+            onEntered: {
+                dragOwner = pane.session
+                dragPath = pane.info.path
+                drag.accepted = drag.hasUrls && drag.urls.length > 0
+                if (drag.accepted) locate(drag)
+            }
+            onPositionChanged: locate(drag)
+            onExited: pane.dropIndex = -1
+            onDropped: {
+                if (dragOwner !== pane.session || dragPath !== pane.info.path) {
+                    pane.dropIndex = -1
+                    drop.accepted = false
+                    return
+                }
+                locate(drop)
+                const owner = pane.session, path = pane.info.path
+                const folder = pane.dropIndex < 0 ? "" : owner.files[pane.dropIndex].name
+                const urls = Array.prototype.slice.call(drop.urls)
+                pane.dropIndex = -1
+                if (!urls.length || !(drop.supportedActions & Qt.CopyAction)) return
+                drop.accept(Qt.CopyAction)
+                Qt.callLater(function() {
+                    if (owner === pane.session && path === pane.info.path && pane.ready)
+                        pane.transfer(true,urls,folder)
+                })
+            }
+            Rectangle {
+                anchors.fill: parent; visible: dropZone.containsDrag
+                color: "transparent"; border.color: theme.accent; border.width: 2; radius: 8
+            }
+        }
         Row {
             y: parent.height - 88
             Repeater {
                 model: ["新建目录","重命名","删除"]
                 Tool {
                     width: pane.width / 3; label: modelData
-                    enabled: index === 0 ? pane.ready : pane.usable
+                    enabled: index === 0 ? pane.ready : pane.usable && (index === 2 || pane.chosen !== null)
                     opacity: enabled ? 1 : 0.45
                     ink: index === 2 ? theme.danger : theme.ink
                     onClicked: {
@@ -263,9 +357,10 @@ Item {
     Text {
         visible: pane.online
         y: parent.height - 48; width: parent.width; height: 48
-        text: pane.info.error || (pane.info.busy ? "正在更新目录…" :
+        text: dropZone.containsDrag ? "上传到 " + (pane.dropIndex < 0 ? pane.info.path : pane.session.files[pane.dropIndex].name) :
+              pane.info.error || (pane.info.busy ? "正在更新目录…" :
               pane.info.active && !pane.transfers ? "文件传输中 · 在传输页查看进度" :
-              pane.transfers ? "" : (files.count + " 个项目"))
+              pane.transfers ? "" : pane.selected.length ? "已选 " + pane.selected.length + " 项" : (files.count + " 个项目"))
         wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight
         textFormat: Text.PlainText; font.pixelSize: 13
         color: pane.info.error ? theme.danger : theme.muted

@@ -14,6 +14,8 @@ static QString helperPath() {
 }
 
 TerminalSession::TerminalSession(QObject* parent) : QObject(parent) {
+    observe_.setSingleShot(true);
+    connect(&observe_, &QTimer::timeout, this, &TerminalSession::observeDirectory);
     poll_.setSingleShot(true);
     connect(&poll_, &QTimer::timeout, this, [this] { fileAction({{"op","poll"}}); });
     next_.setSingleShot(true);
@@ -168,6 +170,9 @@ void TerminalSession::launch(QProcess& process, const QStringList& args) {
 void TerminalSession::finish(const QString& reason) {
     verifying_ = false;
     poll_.stop();
+    observe_.stop();
+    pendingOsc_.clear();
+    lastPrompt_.clear();
     sftp_.clear();
     files_.clear();
     next_.stop();
@@ -194,6 +199,11 @@ void TerminalSession::fileAction(QVariantMap request) {
     QDataStream stream(&frame, QIODevice::WriteOnly);
     stream.setByteOrder(QDataStream::LittleEndian);
     stream << quint32(protocol::Sftp) << data;
+    if (data.size() > 1024 * 1024) {
+        sftp_["error"] = tr("请求超过 1 MiB，请分批操作");
+        emit sftpChanged();
+        return;
+    }
     if (host_.write(frame) != frame.size()) {
         sftp_["error"] = tr("无法提交 SFTP 操作");
         emit sftpChanged();
@@ -208,6 +218,7 @@ void TerminalSession::readStatus() {
             auto update = QJsonDocument::fromJson(line.mid(5)).object().toVariantMap();
             if (update.isEmpty()) continue;
             if (update.contains("files")) {
+                if (!sftp_.contains("loaded")) observe_.start(0);
                 files_ = update.take("files").toList();
                 sftp_["loaded"] = true;
                 emit filesChanged();
@@ -274,11 +285,25 @@ void TerminalSession::readStatus() {
     host_.setReadChannel(QProcess::StandardOutput);
 }
 
+void TerminalSession::observeDirectory() {
+    if (!ssh() || !connected_) return;
+    auto prompt = QString::fromStdWString(model_.CurrentLineText()).trimmed();
+    if (!prompt.endsWith('$') && !prompt.endsWith('#') && !prompt.endsWith('%')) prompt.clear();
+    if (pendingOsc_.isEmpty() && (prompt.isEmpty() || prompt == lastPrompt_)) return;
+    lastPrompt_ = prompt;
+    fileAction({{"op","observe"},{"prompt",prompt},{"osc",pendingOsc_}});
+    pendingOsc_.clear();
+}
+
 void TerminalSession::readOutput() {
     const QByteArray bytes = host_.readAllStandardOutput();
     if (bytes.isEmpty() || (!connected_ && !connecting_)) return;
     const auto result = model_.Feed(decoder_->toUnicode(bytes).toStdWString(),
                                     QTime::currentTime().toString("hh:mm:ss.zzz").toStdWString());
+    if (ssh()) {
+        if (!result.workingDirectory.empty()) pendingOsc_ = QString::fromStdWString(result.workingDirectory);
+        if (sftp_.contains("loaded") && !observe_.isActive()) observe_.start(100);
+    }
     if (!cmd_ && !result.response.empty()) send(QByteArray::fromStdString(result.response));
     emit modelChanged();
 }

@@ -2,6 +2,7 @@
 #include "SftpController.h"
 #include "Win32Helpers.h"
 #include "json.hpp"
+#include <map>
 
 namespace serialctl::qt {
 // One instance per authenticated SSH helper. Only the stdin thread drives
@@ -20,10 +21,85 @@ class SftpBridge {
         return MultiByteToWide(reinterpret_cast<const BYTE*>(value.data()), value.size(), CP_UTF8);
     }
 
+    void observe(const Json& request) {
+        auto path = field(request, "osc");
+        std::wstring prompt;
+        if (TryExtractPromptDirectory(field(request, "prompt"), prompt)) {
+            if (prompt == L"~") prompt = session_.sftpHomeDirectory;
+            else if (prompt.rfind(L"~/", 0) == 0)
+                prompt = JoinSftpRemotePath(session_.sftpHomeDirectory, prompt.substr(2));
+            if (prompt != session_.lastPromptDirectory) {
+                session_.lastPromptDirectory = prompt;
+                if (path.empty()) path = prompt;
+            }
+        }
+        if (path.empty() || path.front() != L'/') return;
+        while (path.size() > 1 && path.back() == L'/') path.pop_back();
+        if (path != session_.terminalDirectory) {
+            if (!session_.failedSftpFollowDirectory.empty()) error_.clear();
+            session_.terminalDirectory = path;
+            session_.failedSftpFollowDirectory.clear();
+        }
+    }
+
+    void batch(const Json& request, const Controller::Endpoint& endpoint) {
+        const auto& dir = controller_.Directory();
+        const auto op = request.value("op", "");
+        auto destination = dir;
+        const auto folder = field(request, "folder");
+        std::map<std::wstring, const SftpEntry*> entries;
+        for (const auto& item : controller_.Entries())
+            if (item.pathSafe && !item.symlink) entries.emplace(item.name, &item);
+        if (!folder.empty()) {
+            const auto found = entries.find(folder);
+            if (found == entries.end() || !found->second->directory || op != "uploads") {
+                error_ = L"目标文件夹已变化，请刷新";
+                return;
+            }
+            destination = JoinSftpRemotePath(dir, folder);
+        }
+        const auto& items = request.at("items");
+        if (!items.is_array() || items.empty()) return;
+        std::vector<std::wstring> paths;
+        std::vector<bool> directories;
+        size_t failed = 0;
+        for (const auto& row : items) {
+            const auto name = field(row, "name");
+            const auto local = field(row, "local");
+            const bool replace = row.value("replace", false);
+            if (op == "uploads") {
+                if (local.empty() || !controller_.EnqueueUpload(1, local, destination, error_, replace))
+                    ++failed;
+                continue;
+            }
+            const auto found = entries.find(name);
+            if (found == entries.end()) {
+                if (op == "remove") { error_ = L"选中项目已变化，未执行删除"; return; }
+                ++failed;
+                continue;
+            }
+            const auto remote = JoinSftpRemotePath(dir, name);
+            if (op == "remove") {
+                paths.push_back(remote);
+                directories.push_back(found->second->directory);
+            } else if (local.empty() || found->second->directory ||
+                       !controller_.EnqueueDownload(1, remote, local, found->second->size, replace, error_)) {
+                ++failed;
+            }
+        }
+        if (!paths.empty() && !controller_.Mutate(1, endpoint, Controller::Mutation::Delete, paths, {}, directories))
+            error_ = L"无法删除选中项目";
+        if (failed) error_ = L"未加入队列 " + std::to_wstring(failed) + L" 项 " + error_;
+    }
+
     void update() {
         if (auto progress = controller_.TakeProgress()) controller_.ApplyProgress(*progress);
         while (auto result = controller_.TakeResult()) {
             controller_.Finish(*result, &session_, true);
+            if (result->kind == Controller::Kind::List) {
+                if (!result->success) session_.failedSftpFollowDirectory = session_.sftpFollowInFlight;
+                session_.sftpFollowInFlight.clear();
+            }
             if (!result->success && !result->canceled) error_ = result->error;
             if (!result->success) continue;
             if (result->kind == Controller::Kind::List) {
@@ -37,6 +113,13 @@ class SftpBridge {
     }
 
     void respond(const Controller::Endpoint& endpoint) {
+        const auto& target = session_.terminalDirectory;
+        if (session_.sftpFollowTerminal && !controller_.Busy() && !target.empty() &&
+            target != controller_.Directory() && target != session_.failedSftpFollowDirectory) {
+            refresh_ = false;
+            if (controller_.List(1, endpoint, target)) session_.sftpFollowInFlight = target;
+            else session_.failedSftpFollowDirectory = target;
+        }
         if (refresh_ && !controller_.Busy()) {
             refresh_ = false;
             if (!controller_.List(1, endpoint, controller_.Directory())) error_ = L"无法刷新目录";
@@ -45,7 +128,7 @@ class SftpBridge {
             const auto* next = controller_.Next();
             if (!next || controller_.Begin(next->id, endpoint)) break;
         }
-        Json out = {{"path",utf(controller_.Directory())},{"busy",controller_.Busy()},
+        Json out = {{"follow",session_.sftpFollowTerminal},{"path",utf(controller_.Directory())},{"busy",controller_.Busy()},
                     {"active",controller_.ActiveTransfer() != 0},{"error",utf(error_)}};
         if (changed_) {
             auto& files = out["files"] = Json::array();
@@ -68,6 +151,13 @@ class SftpBridge {
     void act(const Json& request, const Controller::Endpoint& endpoint) {
         const auto op = request.value("op", "");
         if (op == "poll") return;
+        if (op == "observe") return observe(request);
+        if (op == "follow") {
+            session_.sftpFollowTerminal = request.value("enabled",true);
+            session_.failedSftpFollowDirectory.clear();
+            error_.clear();
+            return;
+        }
         error_.clear();
         const auto id = request.value("number", 0ULL);
         if (op == "cancel") return controller_.Cancel(id);
@@ -83,13 +173,16 @@ class SftpBridge {
             return;
         }
         const auto name = field(request,"name");
+        if (op == "uploads" || op == "downloads" || op == "remove") return batch(request, endpoint);
         if (op == "sort") {
             if (id > 2) return;
             controller_.ToggleSort(static_cast<SftpSortColumn>(id));
             controller_.Sort(&session_);
             changed_ = true;
         } else if (op == "list" || op == "up") {
-            if (!controller_.List(1, endpoint, op == "up" ? ParentSftpRemotePath(dir) : dir))
+            const auto next = op == "up" ? ParentSftpRemotePath(dir) : dir;
+            if (next != dir) session_.sftpFollowTerminal = false;
+            if (!controller_.List(1, endpoint, next))
                 error_ = L"无法读取目录";
         } else if (op == "upload") {
             controller_.EnqueueUpload(1, field(request,"local"), dir, error_, request.value("replace",false));
@@ -112,7 +205,10 @@ class SftpBridge {
             for (const auto& item : controller_.Entries()) {
                 if (item.name != name || !item.pathSafe || item.symlink) continue;
                 const auto remote = JoinSftpRemotePath(dir,name);
-                if (op == "open" && item.directory && controller_.List(1,endpoint,remote)) return;
+                if (op == "open" && item.directory && controller_.List(1,endpoint,remote)) {
+                    session_.sftpFollowTerminal = false;
+                    return;
+                }
                 if (op == "download" && !item.directory) {
                     controller_.EnqueueDownload(1, remote, field(request,"local"), item.size,
                                                 request.value("replace",false), error_);
