@@ -93,10 +93,15 @@ void SessionList::refreshPorts() {
     TerminalSession::launch(scan_, {"--ports"});
 }
 
-bool SessionList::openSerial(int index, int baud, int bits, int parity, int stop, int flow) {
+bool SessionList::openSerial(int index, int baud, int bits, int parity, int stop, int flow,
+                             int encoding, int ending, bool echo) {
     if (scanning_ || index < 0 || index >= names_.size() || baud < 1 || bits < 5 || bits > 8 ||
         parity < 0 || parity > 2 || stop < 0 || stop > 2 || flow < 0 || flow > 2) return false;
-    append()->connectSerial({names_[index], QString::number(baud), QString::number(bits),
+    if ((bits == 5 && stop == 2) || (bits != 5 && stop == 1) ||
+        encoding < 0 || encoding > 2 || ending < 0 || ending > 3) return false;
+    auto* item = append();
+    item->setTextOptions(encoding, ending, echo);
+    item->connectSerial({names_[index], QString::number(baud), QString::number(bits),
                              QString::number(parity), QString::number(stop), QString::number(flow)}, labels_[index]);
     return true;
 }

@@ -5,6 +5,7 @@
         <file>qml/TerminalSearchBar.qml</file>
         <file>qml/ConnectionDialog.qml</file>
         <file>qml/ConnectionChoice.qml</file>
+        <file>qml/TextSettings.qml</file>
         <file>qml/ConnectionField.qml</file>
 
         <file>qml/NotebookPane.qml</file>

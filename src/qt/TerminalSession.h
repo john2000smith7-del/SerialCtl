@@ -22,6 +22,9 @@ class TerminalSession : public QObject {
     Q_PROPERTY(QVariantMap sftp READ sftp NOTIFY sftpChanged)
     Q_PROPERTY(bool logging READ logging NOTIFY loggingChanged)
     Q_PROPERTY(QString logLabel READ logLabel NOTIFY loggingChanged)
+    Q_PROPERTY(int encoding READ encoding NOTIFY stateChanged)
+    Q_PROPERTY(int ending READ ending NOTIFY stateChanged)
+    Q_PROPERTY(bool localEcho READ localEcho NOTIFY stateChanged)
     Q_PROPERTY(bool available READ available CONSTANT)
     Q_PROPERTY(bool ssh READ ssh NOTIFY stateChanged)
     Q_PROPERTY(bool serial READ serial NOTIFY stateChanged)
@@ -57,6 +60,12 @@ public:
     const TerminalModel& model() const { return model_; }
     void resize(int columns, int rows);
     void send(const QByteArray& data);
+    void sendText(const QByteArray& utf8, bool bracketed = false);
+    void sendEnter();
+    int encoding() const { return encoding_; }
+    int ending() const { return cmd_ ? 2 : ssh() ? 0 : ending_; }
+    bool localEcho() const { return echo_; }
+    Q_INVOKABLE bool setTextOptions(int encoding, int ending, bool echo);
 
     Q_INVOKABLE void connectTelnet(const QString& host, int port);
     void connectCmd();
@@ -96,6 +105,10 @@ private:
     bool retry_ = false;
     CmdLineEditor draft_;
     bool cmd_ = false;
+    int encoding_ = 0, ending_ = 0;
+    bool echo_ = false;
+    void sendOptions();
+    unsigned codePage() const;
     struct KeyStroke { int key; QString text; Qt::KeyboardModifiers flags; };
     QQueue<KeyStroke> deferred_;
     std::optional<CmdLineEditor::PastePlan> pendingInput_;

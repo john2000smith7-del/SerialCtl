@@ -48,16 +48,24 @@ int main(int argc, char** argv) {
         CHECK(index >= 0);
         CHECK(!sessions.openSerial(index, 0, 8, 0, 0, 0));
         CHECK(!sessions.openSerial(index, 115200, 8, 3, 0, 0));
-        CHECK(sessions.openSerial(index, 115200, 8, 0, 0, 0));
+        CHECK(!sessions.openSerial(index, 115200, 8, 0, 1, 0));
+        CHECK(!sessions.openSerial(index, 115200, 5, 0, 2, 0));
+        CHECK(sessions.openSerial(index, 115200, 8, 0, 0, 0, 1, 2, false));
         auto* port = sessions.current();
         CHECK(waitFor([&]{ return port->connected() || !port->connecting(); }));
         CHECK(port->connected() && port->serial());
+        CHECK(port->encoding() == 1 && port->ending() == 2 && !port->localEcho());
         const bool block = qEnvironmentVariable("SERIALCTL_TEST_LOOP_BYTES") == "16384";
         const QByteArray token = "SERIAL_LOOP_OK\r\n";
-        QByteArray packet = token;
-        if (block) packet = QByteArray(16384 - token.size(), '\0') + token;
-        port->send(packet);
-        CHECK(waitFor([&]{ return contains(port, L"SERIAL_LOOP_OK"); }));
+        if (block) {
+            // Two GBK characters plus the token fill the last 20 bytes of the buffer.
+            port->send(QByteArray(16384 - token.size() - 4, '\0'));
+            port->sendText(QStringLiteral("中文SERIAL_LOOP_OK").toUtf8());
+            port->sendEnter();
+        } else {
+            port->send(token);
+        }
+        CHECK(waitFor([&]{ return contains(port, block ? L"中文SERIAL_LOOP_OK" : L"SERIAL_LOOP_OK"); }));
         sessions.closeCurrent();
         sessions.closeCurrent();
         CHECK(!sessions.busy() && sessions.rowCount() == 0);
@@ -143,6 +151,10 @@ int main(int argc, char** argv) {
     sessions.openCmd();
     auto* cmd = sessions.current();
     CHECK(waitFor([&]{ return cmd->connected(); }));
+    CHECK(cmd->encoding() == 3 && cmd->ending() == 2);
+    CHECK(!cmd->setTextOptions(0, 1, false));
+    CHECK(cmd->setTextOptions(1, 2, true) && !cmd->localEcho());
+    CHECK(cmd->setTextOptions(3, 2, false));
     cmd->insertCmd("echo QT_SESSION_OK");
     sessions.select(0);
     CHECK(cmd->draft().Text() == L"echo QT_SESSION_OK");

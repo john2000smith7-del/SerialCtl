@@ -346,12 +346,13 @@ void TerminalView::paste() {
         scrollTo(lastTop());
         return session_->insertCmd(QString::fromUtf8(data));
     }
-    if (session_->model().BracketedPaste()) data = "\033[200~" + data + "\033[201~";
-    if (session_->serial() && data.size() > 4096) {
+    const bool bracketed = session_->model().BracketedPaste();
+    const auto size = data.size() + (bracketed ? 12 : 0);
+    if (session_->serial() && size > 4096) {
         QPointer<TerminalView> view(this);
         QPointer<TerminalSession> target(session_);
         const auto choice = QMessageBox::question(nullptr, tr("串口大文本粘贴确认"),
-            tr("即将向串口粘贴 %1 字节，可能阻塞或冲击下位机缓冲区。是否继续？").arg(data.size()),
+            tr("串口粘贴内容按 UTF-8 计为 %1 字节，可能阻塞或冲击下位机缓冲区。是否继续？").arg(size),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
         if (choice != QMessageBox::Yes || !view || !target || !view->isVisible() ||
             view->session() != target || !target->connected()) return;
@@ -359,7 +360,7 @@ void TerminalView::paste() {
     start_.reset();
     end_.reset();
     scrollTo(lastTop());
-    session_->send(data);
+    session_->sendText(data, bracketed);
 }
 
 void TerminalView::mousePressEvent(QMouseEvent* event) {
@@ -403,7 +404,7 @@ void TerminalView::wheelEvent(QWheelEvent* event) {
 
 void TerminalView::inputMethodEvent(QInputMethodEvent* event) {
     if (session_->cmd()) session_->insertCmd(event->commitString());
-    else session_->send(event->commitString().toUtf8());
+    else session_->sendText(event->commitString().toUtf8());
     event->accept();
 }
 
@@ -435,6 +436,13 @@ void TerminalView::keyPressEvent(QKeyEvent* event) {
         scrollTo(lastTop());
         return session_->cmdKey(key, event->text(), flags);
     }
+    if ((key == Qt::Key_Return || key == Qt::Key_Enter) &&
+        !(flags & (Qt::ControlModifier | Qt::AltModifier))) {
+        start_.reset();
+        end_.reset();
+        scrollTo(lastTop());
+        return session_->sendEnter();
+    }
     const int modifiers = (flags & Qt::ShiftModifier ? 1 : 0) |
                           (flags & Qt::AltModifier ? 2 : 0) |
                           (flags & Qt::ControlModifier ? 4 : 0);
@@ -445,13 +453,15 @@ void TerminalView::keyPressEvent(QKeyEvent* event) {
     };
     const auto name = names.value(key, QKeySequence(key).toString().toLatin1());
     QByteArray data = event->text().toUtf8();
-    if (data.isEmpty() || (modifiers & 6) || names.contains(key))
+    const bool raw = data.isEmpty() || (modifiers & 6) || names.contains(key);
+    if (raw)
         data = QByteArray::fromStdString(model.KeySequence(name.toStdString(), modifiers));
     if (!data.isEmpty()) {
         start_.reset();
         end_.reset();
         scrollTo(lastTop());
-        session_->send(data);
+        if (raw) session_->send(data);
+        else session_->sendText(data);
     }
 }
 

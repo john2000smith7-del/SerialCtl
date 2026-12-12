@@ -16,6 +16,7 @@
 #include <fcntl.h>
 #include <io.h>
 #include <cstdio>
+#include <mutex>
 #include <cwchar>
 #include <shellapi.h>
 
@@ -45,10 +46,21 @@ static bool confirmIdentity(const HostKeyChallenge& challenge) {
 
 static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogin* login = nullptr) {
     TerminalDecoder decoder;
+    serialctl::qt::TextOptions options;
+    options.ending = cmd ? 2 : login ? 1 : 0;
+    wchar_t initial[16]{};
+    const auto count = GetEnvironmentVariableW(L"SERIALCTL_QT_PAGE", initial, 16);
+    if (count && count < 16) {
+        const auto requested = std::wcstoul(initial, nullptr, 10);
+        if (requested == 936 || requested == 20936) options.page = serialctl::qt::TextOptions::resolve(requested);
+    }
+    std::mutex decodeMutex;
     QueuedConnection connection(std::move(transport));
     std::wstring error;
     const auto receive = [&](const Bytes& bytes) {
-        auto text = WideToMultiByte(decoder.Decode(bytes, cmd ? connection.OutputCodePage() : CP_UTF8), CP_UTF8);
+        const auto cmdPage = cmd ? connection.OutputCodePage() : 0;
+        std::lock_guard<std::mutex> lock(decodeMutex);
+        auto text = WideToMultiByte(decoder.Decode(bytes, cmd ? cmdPage : options.page), CP_UTF8);
         std::fwrite(text.data(), 1, text.size(), stdout);
         std::fflush(stdout);
     };
@@ -75,10 +87,45 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
     if (saveFailed) std::fputs("SAVE_FAILED\n", stderr);
     std::fflush(stderr);
     namespace wire = serialctl::qt::protocol;
-    serialctl::qt::NotebookRun notebook(connection, cmd, login != nullptr);
+    serialctl::qt::NotebookRun notebook(connection, cmd, options);
     serialctl::qt::SftpBridge sftp;
     std::uint32_t length;
     while (std::fread(&length, sizeof length, 1, stdin) == 1) {
+        if (length == wire::Options) {
+            std::uint32_t fields[3];
+            if (std::fread(fields, sizeof fields, 1, stdin) != 1 || fields[1] > 3 || fields[2] > 1 ||
+                !(fields[0] == CP_UTF8 || fields[0] == 936 || fields[0] == 20936 || (cmd && !fields[0]))) return 2;
+            const unsigned page = serialctl::qt::TextOptions::resolve(fields[0]);
+            if (cmd) connection.OverrideTextCodePage(page);
+            {
+                std::lock_guard<std::mutex> lock(decodeMutex);
+                if (page != options.page) decoder.Reset();
+                options.page = page;
+            }
+            options.ending = cmd ? 2 : login ? 1 : fields[1];
+            options.echo = !cmd && fields[2];
+            continue;
+        }
+        if (!cmd && (length == wire::Text || length == wire::Paste)) {
+            std::uint32_t size;
+            if (std::fread(&size, sizeof size, 1, stdin) != 1 || !size || size > 1024 * 1024) return 2;
+            Bytes input(size), bytes;
+            if (std::fread(input.data(), 1, size, stdin) != size) return 2;
+            const auto text = MultiByteToWide(input.data(), input.size(), CP_UTF8);
+            if (!serialctl::qt::TextOptions::encode(text, options.page, bytes)) {
+                std::fputs("WARN 当前编码无法无损表示输入，未发送\n", stderr);
+                std::fflush(stderr);
+                continue;
+            }
+            if (length == wire::Paste) {
+                const std::string before = "\033[200~", after = "\033[201~";
+                bytes.insert(bytes.begin(), before.begin(), before.end());
+                bytes.insert(bytes.end(), after.begin(), after.end());
+            }
+            if (!connection.Send(bytes, error)) { status(error,true); break; }
+            if (options.echo) serialctl::qt::TextOptions::show(text);
+            continue;
+        }
         if (login && length == wire::Sftp) {
             std::uint32_t size;
             if (std::fread(&size, sizeof size, 1, stdin) != 1 || size > 1024 * 1024) return 2;
@@ -164,6 +211,7 @@ static int openSerial(wchar_t** args) {
     }
     if (!values[0] || values[0] > INT_MAX || values[1] < 5 || values[1] > 8 ||
         values[2] > 2 || values[3] > 2 || values[4] > 2) return 2;
+    if ((values[3] == 1 && values[1] != 5) || (values[3] == 2 && values[1] == 5)) return 2;
     config.baudRate = values[0];
     config.dataBits = static_cast<BYTE>(values[1]);
     config.parity = static_cast<BYTE>(values[2]);

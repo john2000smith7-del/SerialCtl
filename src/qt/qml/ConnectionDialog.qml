@@ -40,7 +40,10 @@ Popup {
         if (ssh) sessions.refreshHistory()
         host.text = "127.0.0.1"
         port.text = ssh ? "22" : "23"
-        if (serial) sessions.refreshPorts()
+        if (serial) {
+            options.echo = false
+            sessions.refreshPorts()
+        }
         open()
         if (serial) location.input.forceActiveFocus()
         else { host.input.forceActiveFocus(); host.input.selectAll() }
@@ -50,7 +53,9 @@ Popup {
     modal: true
     focus: true
     width: 417
-    height: serial ? 404 : ssh ? 378 : 187
+    property bool advanced: false
+    readonly property bool validStop: bits.index === 0 ? stop.index !== 2 : stop.index !== 1
+    height: serial ? (advanced ? 484 : 404) : ssh ? 378 : 187
     padding: 0
     Overlay.modal: Rectangle { color: "transparent" }
     background: Rectangle { color: theme.panel; border.color: theme.border; radius: 10 }
@@ -186,6 +191,7 @@ Popup {
         ConnectionChoice { id: bits; x: 198; y: 72; label: "数据位"; model: ["5","6","7","8"]; index: 3 }
         ConnectionChoice { id: parity; y: 144; label: "校验"; model: ["无","奇","偶"] }
         ConnectionChoice { id: stop; x: 198; y: 144; label: "停止位"; model: ["1","1.5","2"] }
+        TextSettings { id: options; y: 288; visible: box.advanced }
         ConnectionChoice { id: flow; y: 216; label: "流控"; model: ["无","CTS/RTS","XON/XOFF"] }
         Tool {
             x: 275; y: 236; width: 100; label: "重新查找"
@@ -197,7 +203,8 @@ Popup {
         x: 21; y: box.height - 87
         color: theme.danger
         font.pixelSize: 13
-        text: box.serial ? sessions.scanError : box.ssh ? box.message || sessions.historyError :
+        text: box.serial ? (box.validStop ? sessions.scanError :
+              "5 数据位可选 1 或 1.5 停止位，其他可选 1 或 2。") : box.ssh ? box.message || sessions.historyError :
               !root.terminalSession.available ? "未找到可用的 Telnet 组件" : ""
     }
     Tool {
@@ -205,6 +212,13 @@ Popup {
         y: box.height - 55
         label: "取消"; selected: true; width: box.serial ? 115 : 119; height: 38
         onClicked: box.close()
+    }
+    Tool {
+        visible: box.serial
+        x: 151; y: box.height - 55; width: 115; height: 38
+        label: box.advanced ? "收起高级" : options.echo ? "回显已开启" : "高级设置"
+        selected: options.echo
+        onClicked: box.advanced = !box.advanced
     }
     Tool {
         id: connectButton
@@ -216,7 +230,7 @@ Popup {
         primary: enabled
         selected: !enabled
         ink: enabled ? theme.ink : theme.muted
-        enabled: box.serial ? sessions.ports.length > 0 && device.index >= 0 &&
+        enabled: box.serial ? box.validStop && sessions.ports.length > 0 && device.index >= 0 &&
                               /^[1-9][0-9]*$/.test(baud.input.editText) && Number(baud.input.editText) <= 2147483647
                             : (!box.ssh || (user.text.trim().length > 0 && !/[\s@]/.test(host.text.trim()) &&
                               (password.text.length > 0 || box.remembered))) &&
@@ -225,7 +239,8 @@ Popup {
         onClicked: {
             if (box.serial) {
                 if (!sessions.openSerial(device.index, Number(baud.input.editText), bits.index + 5,
-                                         parity.index, stop.index, flow.index)) return
+                                         parity.index, stop.index, flow.index,
+                                         options.encoding, options.ending, options.echo)) return
             } else if (box.ssh) {
                 sessions.openSsh(host.text, Number(port.text), user.text, password.text, remember.checked, box.retry)
                 password.text = ""

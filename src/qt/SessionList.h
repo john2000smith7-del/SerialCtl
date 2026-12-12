@@ -25,7 +25,8 @@ public:
     bool scanning() const { return scanning_; }
     QString scanError() const { return scanError_; }
     Q_INVOKABLE void refreshPorts();
-    Q_INVOKABLE bool openSerial(int index, int baud, int bits, int parity, int stop, int flow);
+    Q_INVOKABLE bool openSerial(int index, int baud, int bits, int parity, int stop, int flow,
+                                int encoding = 0, int ending = 0, bool echo = false);
     int rowCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : items_.size(); }
     QHash<int, QByteArray> roleNames() const override { return {{Qt::UserRole, "channel"}}; }
     QVariant data(const QModelIndex& index, int role) const override;

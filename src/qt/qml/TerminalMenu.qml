@@ -6,11 +6,12 @@ Popup {
     property var target: null
     modal: true
     focus: true
-    width: 322; height: 386; padding: 14
+    width: 403; height: 450; padding: 14
     Overlay.modal: Rectangle { color: "transparent" }
     background: Rectangle { color: theme.panel; radius: 12; border.color: theme.border }
     function show(view, point) {
         target = view
+        options.refresh()
         x = Math.min(point.x, root.width - width - 12)
         y = Math.min(point.y, root.height - height - 12)
         open()
@@ -22,22 +23,27 @@ Popup {
         Row {
             width: parent.width
             Tool {
-                width: 147; label: (selected ? "✓  " : "") + "毫秒时间戳"
+                width: 187; label: (selected ? "✓  " : "") + "毫秒时间戳"
                 selected: root.timestamps
                 onClicked: root.timestamps = !root.timestamps
             }
             Tool {
-                width: 147; label: (selected ? "✓  " : "") + "右键直接粘贴"
+                width: 187; label: (selected ? "✓  " : "") + "右键直接粘贴"
                 selected: root.rightPaste
                 onClicked: root.rightPaste = !root.rightPaste
             }
         }
+        TextSettings {
+            id: options
+            channel: menu.target ? menu.target.session : null
+            visible: !!channel
+        }
         Rectangle { width: parent.width; height: 1; color: theme.border }
         Row {
-            Tool { width: 98; label: "复制"; enabled: !!menu.target; onClicked: { menu.close(); menu.target.copy() } }
-            Tool { width: 98; label: "粘贴"; enabled: !!menu.target && menu.target.session.connected
+            Tool { width: 125; label: "复制"; enabled: !!menu.target; onClicked: { menu.close(); menu.target.copy() } }
+            Tool { width: 125; label: "粘贴"; enabled: !!menu.target && menu.target.session.connected
                    onClicked: { menu.close(); menu.target.paste() } }
-            Tool { width: 98; label: "全选"; enabled: !!menu.target; onClicked: { menu.close(); menu.target.selectAll() } }
+            Tool { width: 125; label: "全选"; enabled: !!menu.target; onClicked: { menu.close(); menu.target.selectAll() } }
         }
         Repeater {
             model: [["查找终端","Ctrl+F"],["保存日志…","Ctrl+S"],["打开上次保存位置","Ctrl+O"],["清空当前屏幕","Ctrl+Shift+C"]]

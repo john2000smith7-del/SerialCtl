@@ -88,6 +88,8 @@ void TerminalSession::connectCmd() {
     user_.clear();
     serialArgs_.clear();
     cmd_ = true;
+    encoding_ = 3;
+    echo_ = false;
     address_ = tr("本地 CMD");
     start();
 }
@@ -148,6 +150,9 @@ void TerminalSession::start(const QString& password) {
     pendingInput_.reset();
     status_ = tr("正在连接");
     connecting_ = true;
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.insert("SERIALCTL_QT_PAGE", QString::number(codePage()));
+    host_.setProcessEnvironment(environment);
     decoder_.reset(QTextCodec::codecForName("UTF-8")->makeDecoder());
     if (hadSession_) model_.BeginConnection();
     emit modelChanged();
@@ -253,8 +258,13 @@ void TerminalSession::readStatus() {
             connected_ = true;
             hadSession_ = true;
             status_ = tr("已连接：") + address_;
+            sendOptions();
             sendGrid();
             emit stateChanged();
+        } else if (!cmd_ && connected_ && line.startsWith("ECHO ")) {
+            const auto text = QJsonDocument::fromJson(line.mid(5)).object().value("text").toString();
+            model_.FeedLocalEcho(text.toStdWString(), QTime::currentTime().toString("hh:mm:ss.zzz").toStdWString());
+            emit modelChanged();
         } else if (cmd_ && connected_ && line == "SUBMITTED") {
             if (!pendingInput_) continue;
             draft_.CommitPaste(*pendingInput_);
@@ -444,6 +454,49 @@ void TerminalSession::cmdKey(int key, const QString& text, Qt::KeyboardModifiers
     }
     }
     emit modelChanged();
+}
+
+bool TerminalSession::setTextOptions(int encoding, int ending, bool echo) {
+    if (running_ || pendingInput_ || encoding < 0 || encoding > (cmd_ ? 3 : 2) ||
+        ending < 0 || ending > 3 || ((cmd_ || ssh()) && ending != this->ending())) return false;
+    encoding_ = encoding;
+    ending_ = ending;
+    echo_ = !cmd_ && echo;
+    if (connected_) sendOptions();
+    emit stateChanged();
+    return true;
+}
+
+unsigned TerminalSession::codePage() const {
+    static constexpr unsigned pages[] = {65001, 936, 20936, 0};
+    return pages[encoding_];
+}
+
+void TerminalSession::sendOptions() {
+    QByteArray frame;
+    QDataStream stream(&frame, QIODevice::WriteOnly);
+    stream.setByteOrder(QDataStream::LittleEndian);
+    stream << quint32(protocol::Options) << quint32(codePage()) << quint32(ending()) << quint32(echo_);
+    host_.write(frame);
+}
+
+void TerminalSession::sendEnter() {
+    static const QByteArray endings[] = {"\r","\n","\r\n",""};
+    if (!cmd_) sendText(endings[ending()]);
+}
+
+void TerminalSession::sendText(const QByteArray& utf8, bool bracketed) {
+    if (cmd_ || !connected_ || utf8.isEmpty()) return;
+    if (utf8.size() > 1024 * 1024 || host_.bytesToWrite() > 1024 * 1024) {
+        status_ = tr("发送内容过大或队列已满");
+        emit stateChanged();
+        return;
+    }
+    QByteArray frame;
+    QDataStream stream(&frame, QIODevice::WriteOnly);
+    stream.setByteOrder(QDataStream::LittleEndian);
+    stream << quint32(bracketed ? protocol::Paste : protocol::Text) << utf8;
+    host_.write(frame);
 }
 
 void TerminalSession::sendGrid() {

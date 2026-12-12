@@ -1,5 +1,6 @@
 #pragma once
 #include "CmdInput.h"
+#include "TextOptions.h"
 #include "CommandDocument.h"
 #include "CommandMacroController.h"
 #include "QueuedConnection.h"
@@ -13,7 +14,7 @@ namespace serialctl::qt {
 // next to its queue. Only the Qt UI owns the inter-step timer.
 class NotebookRun {
 public:
-    explicit NotebookRun(QueuedConnection& connection, bool cmd, bool ssh) : connection_(connection), cmd_(cmd), ssh_(ssh) {}
+    explicit NotebookRun(QueuedConnection& connection, bool cmd, const TextOptions& options) : connection_(connection), cmd_(cmd), options_(options) {}
     ~NotebookRun() { cancel(); }
 
     void begin(const std::wstring& text, unsigned start, unsigned end, unsigned interval, bool repeat) {
@@ -31,7 +32,8 @@ public:
         const auto now = GetTickCount64();
         if (fingerprint == previous_ && now - previousAt_ < std::max<DWORD>(350, GetDoubleClickTime()))
             return done(L"已忽略重复提交");
-        if (!macro_.BeginPlan(std::move(plan), Session, CP_UTF8, cmd_ ? L"\r\n" : ssh_ ? L"\n" : L"\r"))
+        echo_ = options_.echo;
+        if (!macro_.BeginPlan(std::move(plan), Session, cmd_ ? connection_.InputCodePage() : options_.page, options_.suffix()))
             return done(L"无法建立发送计划");
         submitted_ = 0;
         round_ = repeat ? 1 : 0;
@@ -51,12 +53,13 @@ public:
             bytes = cmdInput(command, connection_.InputCodePage());
             if (bytes.empty()) return interrupt(L"CMD 编码或命令长度无效");
         } else {
-            const auto encoded = WideToMultiByte(command, macro_.CodePage());
-            bytes.assign(encoded.begin(), encoded.end());
+            if (!TextOptions::encode(command, macro_.CodePage(), bytes))
+                return interrupt(L"当前编码无法无损表示命令，未发送");
         }
         if (!connection_.SendConditional(bytes, error,
                                         [permit = permit_] { return permit->load(); }))
             return interrupt(error);
+        if (echo_) TextOptions::show(command);
         macro_.Accept();
         if (round_) {
             ++submitted_;
@@ -97,7 +100,9 @@ private:
     }
     static constexpr std::uint64_t Session = 1;
     QueuedConnection& connection_;
-    bool cmd_, ssh_;
+    bool cmd_;
+    const TextOptions& options_;
+    bool echo_ = false;
     CommandMacroController macro_;
     std::shared_ptr<std::atomic_bool> permit_;
     std::wstring previous_;

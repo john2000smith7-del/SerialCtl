@@ -60,6 +60,35 @@ int main(int argc, char** argv) {
         qCritical() << "Send failed" << session.status();
         return 4;
     }
+    if (session.setTextOptions(3, 0, false) || session.setTextOptions(1, 4, false) ||
+        !session.setTextOptions(1, 1, true)) return 22;
+    const auto gbk = QByteArray::fromHex("d6d0cec4");
+    session.sendText(QStringLiteral("中文").toUtf8(), true);
+    session.sendEnter();
+    if (!waitUntil([&] {
+            received += peer->readAll();
+            return received.contains("\033[200~" + gbk + "\033[201~\n") &&
+                   session.model().LineText(0).find(L"中文") != std::wstring::npos;
+        })) return 23;
+    peer->write(QByteArray::fromHex("b2"));
+    peer->flush();
+    QThread::msleep(50);
+    peer->write(QByteArray::fromHex("e2cad4"));
+    if (!waitUntil([&]{ return session.model().LineText(1).find(L"测试") != std::wstring::npos; })) return 24;
+    session.sendText(QStringLiteral("skip🚀").toUtf8());
+    if (!waitUntil([&]{ return session.status().contains("未发送"); })) return 25;
+    if (!session.setTextOptions(2, 3, false)) return 26;
+    session.sendText("start");
+    session.sendEnter();
+    session.runSelection(QStringLiteral("你好"), 0, 2, 100);
+    if (!waitUntil([&]{ return !session.running(); })) return 27;
+    session.sendText("end");
+    if (!waitUntil([&] {
+            received += peer->readAll();
+            return received.contains("start" + QByteArray::fromHex("c4e3bac3") + "end");
+        }) || received.contains("skip") || session.model().LineText(1).find(L"start") != std::wstring::npos)
+        return 28;
+    if (!session.setTextOptions(0, 0, false)) return 29;
     // Only complete selected commands should cross the Telnet connection.
     const QString plan = QStringLiteral("# 备注\nfirst # ignored\n\nsecond\n[[/macro]]");
     session.runSelection(plan, 0, plan.size(), 100);

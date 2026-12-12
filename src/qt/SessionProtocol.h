@@ -11,5 +11,8 @@ constexpr std::uint32_t Interrupt = 0xfffffff4;
 constexpr std::uint32_t CmdSubmit = 0xfffffff5; // byte counts of completed lines and draft, then UTF-8
 constexpr std::uint32_t BeginRepeat = 0xfffffff6; // Same payload as Begin, explicit opt-in per run
 constexpr std::uint32_t Sftp = 0xfffffff7; // byte count followed by UTF-8 JSON
+constexpr std::uint32_t Options = 0xfffffff8; // code page, line ending index, local echo
+constexpr std::uint32_t Text = 0xfffffff9; // UTF-8 length and text
+constexpr std::uint32_t Paste = 0xfffffffa; // Text with terminal bracketed-paste framing
 constexpr std::uint32_t MaxDocument = 4 * 1024 * 1024;
 }
