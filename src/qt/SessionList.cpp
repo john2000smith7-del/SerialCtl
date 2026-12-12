@@ -1,6 +1,7 @@
 #include "SessionList.h"
 #include <algorithm>
 #include <QDir>
+#include <QHostAddress>
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QRegularExpression>
@@ -81,6 +82,69 @@ void SessionList::openSsh(const QString& host, int port, const QString& user, co
     const bool reuse = retry && items_.contains(retry) && retry->ssh() && !retry->connecting() && !retry->connected();
     if (reuse) select(items_.indexOf(retry));
     (reuse ? retry : append())->connectSsh(name, port, account, password, save);
+}
+
+void SessionList::discoverShared(const QString& address) {
+    if (discovery_) {
+        discovery_->disconnect(this);
+        discovery_->kill();
+        discovery_->deleteLater();
+        discovery_ = nullptr;
+    }
+    sharedHost_ = address.trimmed();
+    sharedNames_.clear();
+    sharedLabels_.clear();
+    sharedError_.clear();
+    instance_.clear();
+    const QHostAddress ip(sharedHost_);
+    if (ip.isNull() || !ip.scopeId().isEmpty() ||
+        (ip.protocol() == QAbstractSocket::IPv4Protocol && ip.toString() != sharedHost_)) {
+        if (!sharedHost_.isEmpty()) sharedError_ = tr("请输入完整的 IP 地址");
+        emit sharedChanged();
+        return;
+    }
+    discovery_ = new QProcess(this);
+    connect(discovery_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) finishDiscovery(false);
+    });
+    connect(discovery_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+            [this](int code, QProcess::ExitStatus status) {
+        finishDiscovery(!code && status == QProcess::NormalExit);
+    });
+    TerminalSession::launch(*discovery_, {"--discover", sharedHost_});
+    emit sharedChanged();
+}
+
+void SessionList::finishDiscovery(bool success) {
+    const auto doc = QJsonDocument::fromJson(discovery_->readAllStandardOutput());
+    discovery_->deleteLater();
+    discovery_ = nullptr;
+    sharedPort_ = doc["port"].toInt();
+    instance_ = doc["instance"].toString();
+    if (success && sharedPort_ > 0 && sharedPort_ <= 65535 &&
+        !instance_.isEmpty() && !instance_.contains(QChar::Null)) {
+        for (const QJsonValue entry : doc["ports"].toArray()) {
+            const auto name = entry["name"].toString();
+            if (name.isEmpty() || name.contains(QChar::Null) || sharedNames_.contains(name)) continue;
+            sharedNames_ << name;
+            sharedLabels_ << entry["label"].toString(name);
+        }
+    }
+    if (sharedNames_.isEmpty()) sharedError_ = doc["error"].toString(tr("共享串口查询失败，请重新查找"));
+    emit sharedChanged();
+}
+
+bool SessionList::openShared(const QString& address, int index, bool all, int encoding, int ending, bool echo) {
+    if (discovery_ || address.trimmed() != sharedHost_ || index < 0 || index >= sharedNames_.size() ||
+        encoding < 0 || encoding > 2 || ending < 0 || ending > 3) return false;
+    for (int i = 0; i < sharedNames_.size(); ++i) {
+        if (!all && i != index) continue;
+        auto* item = append();
+        item->setTextOptions(encoding, ending, echo);
+        item->connectSerial({sharedHost_, QString::number(sharedPort_), sharedNames_[i], instance_},
+                            sharedNames_[i] + " @ " + sharedHost_, true);
+    }
+    return true;
 }
 
 void SessionList::refreshPorts() {

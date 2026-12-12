@@ -94,10 +94,10 @@ void TerminalSession::connectCmd() {
     start();
 }
 
-void TerminalSession::connectSerial(const QStringList& settings, const QString& label) {
-    if (connected_ || connecting_ || settings.size() != 6) return;
+void TerminalSession::connectSerial(const QStringList& settings, const QString& label, bool shared) {
+    if (connected_ || connecting_ || settings.size() != (shared ? 4 : 6)) return;
     user_.clear();
-    serialArgs_ = QStringList{"--serial"} + settings;
+    serialArgs_ = QStringList{shared ? "--shared" : "--serial"} + settings;
     cmd_ = false;
     address_ = label;
     start();

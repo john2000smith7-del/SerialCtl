@@ -56,6 +56,8 @@ public:
             if (!TextOptions::encode(command, macro_.CodePage(), bytes))
                 return interrupt(L"当前编码无法无损表示命令，未发送");
         }
+        if (bytes.size() > options_.maxBytes)
+            return interrupt(L"共享串口单次最多发送 65536 字节，未发送");
         if (!connection_.SendConditional(bytes, error,
                                         [permit = permit_] { return permit->load(); }))
             return interrupt(error);

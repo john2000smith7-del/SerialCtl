@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(SerialCtlQt LANGUAGES CXX)
 
-find_package(Qt5 5.15 REQUIRED COMPONENTS Core Gui Qml Quick Widgets)
+find_package(Qt5 5.15 REQUIRED COMPONENTS Core Gui Qml Quick Widgets Network)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -23,7 +23,7 @@ endif()
 add_library(qt_sessions STATIC ContinuousLog.cpp ContinuousLog.h TerminalSession.cpp TerminalSession.h SessionList.cpp SessionList.h
     "${SERIALCTL_SOURCE_DIR}/terminal/TerminalModel.cpp")
 target_include_directories(qt_sessions PUBLIC "${SERIALCTL_SOURCE_DIR}/terminal")
-target_link_libraries(qt_sessions PUBLIC Qt5::Core)
+target_link_libraries(qt_sessions PUBLIC Qt5::Core Qt5::Network)
 if(MSVC)
     target_compile_options(qt_sessions PRIVATE /utf-8)
 endif()
@@ -40,6 +40,8 @@ if(WIN32)
         ../connections/SerialConnection.cpp ../connections/SerialDevice.cpp ../connections/SerialPorts.cpp
         ../connections/CmdConnection.cpp ../connections/CmdConsoleBridge.cpp
         ../network/SessionService.cpp
+        ../connections/SharedSerialConnection.cpp ../connections/TestHelperSerial.cpp ../connections/NetworkConnect.cpp
+        ../network/GatewayClient.cpp ../network/WebSocket.cpp
         ../app/CommandMacroController.cpp ../app/CommandDocument.cpp
         "${SERIALCTL_SOURCE_DIR}/connections/PlinkConnection.cpp"
         "${SERIALCTL_SOURCE_DIR}/connections/QueuedConnection.cpp"
@@ -97,7 +99,6 @@ if(SERIALCTL_QT_TESTS)
     endif()
     add_test(NAME qt_notebook_io COMMAND qt_notebook_test)
     set_tests_properties(qt_notebook_io PROPERTIES TIMEOUT 90)
-    find_package(Qt5 5.15 REQUIRED COMPONENTS Network)
     add_executable(qt_session_test SessionTest.cpp)
     add_executable(qt_session_list_test SessionListTest.cpp)
     foreach(target IN ITEMS qt_session_test qt_session_list_test)

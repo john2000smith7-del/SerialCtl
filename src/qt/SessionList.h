@@ -12,6 +12,9 @@ class SessionList : public QAbstractListModel {
     Q_PROPERTY(QStringList ports READ ports NOTIFY portsChanged)
     Q_PROPERTY(bool scanning READ scanning NOTIFY portsChanged)
     Q_PROPERTY(QString scanError READ scanError NOTIFY portsChanged)
+    Q_PROPERTY(QStringList sharedPorts READ sharedPorts NOTIFY sharedChanged)
+    Q_PROPERTY(bool discovering READ discovering NOTIFY sharedChanged)
+    Q_PROPERTY(QString sharedError READ sharedError NOTIFY sharedChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY availabilityChanged)
 public:
     SessionList();
@@ -21,6 +24,11 @@ public:
     Q_INVOKABLE void forget(int index);
     Q_INVOKABLE void openSsh(const QString& host, int port, const QString& user, const QString& password,
                              bool save, TerminalSession* retry);
+    QStringList sharedPorts() const { return sharedLabels_; }
+    QString sharedError() const { return sharedError_; }
+    bool discovering() const { return discovery_ != nullptr; }
+    Q_INVOKABLE void discoverShared(const QString& address);
+    Q_INVOKABLE bool openShared(const QString& address, int index, bool all, int encoding, int ending, bool echo);
     QStringList ports() const { return labels_; }
     bool scanning() const { return scanning_; }
     QString scanError() const { return scanError_; }
@@ -40,6 +48,7 @@ public:
     Q_INVOKABLE void disconnectAll();
     Q_INVOKABLE void closeAll();
 signals:
+    void sharedChanged();
     void portsChanged();
     void historyChanged();
     void challenge(TerminalSession* session, const QString& previous, const QString& next);
@@ -49,6 +58,11 @@ private:
     QProcess historyProcess_;
     QVariantList history_;
     QString historyError_;
+    void finishDiscovery(bool success);
+    QProcess* discovery_ = nullptr;
+    QString sharedHost_, instance_, sharedError_;
+    QStringList sharedNames_, sharedLabels_;
+    int sharedPort_ = 0;
     QProcess scan_;
     bool scanning_ = false;
     QString scanError_;

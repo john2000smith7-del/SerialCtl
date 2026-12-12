@@ -6,6 +6,29 @@ Popup {
     property int mode: 2
     readonly property bool ssh: mode === 0
     readonly property bool serial: mode === 1
+    readonly property bool shared: serial && location.index === 1
+    function queryRemote() {
+        discovery.stop()
+        sessions.discoverShared("")
+        if (shared && visible && remote.text.trim()) discovery.restart()
+    }
+    Timer {
+        id: discovery
+        interval: 400
+        onTriggered: sessions.discoverShared(remote.text)
+    }
+    onSharedChanged: {
+        queryRemote()
+        if (shared && visible) {
+            remote.input.forceActiveFocus()
+            remote.input.selectAll()
+        }
+    }
+    function connectShared(all) {
+        if (!sessions.openShared(remote.text, sharedDevice.index, all, options.encoding, options.ending, options.echo)) return
+        close()
+        connected()
+    }
     property var retry: null
     property string message: ""
     readonly property bool remembered: remember.checked && !retry && sessions.history.some(function(row) {
@@ -41,6 +64,7 @@ Popup {
         host.text = "127.0.0.1"
         port.text = ssh ? "22" : "23"
         if (serial) {
+            location.index = 0
             options.echo = false
             sessions.refreshPorts()
         }
@@ -48,14 +72,18 @@ Popup {
         if (serial) location.input.forceActiveFocus()
         else { host.input.forceActiveFocus(); host.input.selectAll() }
     }
-    onClosed: password.text = ""
+    onClosed: {
+        password.text = ""
+        discovery.stop()
+        if (shared) sessions.discoverShared("")
+    }
     anchors.centerIn: parent
     modal: true
     focus: true
     width: 417
     property bool advanced: false
     readonly property bool validStop: bits.index === 0 ? stop.index !== 2 : stop.index !== 1
-    height: serial ? (advanced ? 484 : 404) : ssh ? 378 : 187
+    height: shared ? 328 : serial ? (advanced ? 484 : 404) : ssh ? 378 : 187
     padding: 0
     Overlay.modal: Rectangle { color: "transparent" }
     background: Rectangle { color: theme.panel; border.color: theme.border; radius: 10 }
@@ -170,40 +198,72 @@ Popup {
         visible: box.serial
         x: 21
         y: 23
-        ConnectionChoice { id: location; width: 90; label: "连接方式"; model: ["本地"] }
-        ConnectionChoice {
-            id: device
-            x: 112
-            width: 263
-            label: "串口"
-            model: sessions.ports.length ? sessions.ports : [sessions.scanning ? "正在查找串口…" : "未检测到串口"]
-            input.enabled: sessions.ports.length > 0
+        ConnectionChoice { id: location; width: 90; label: "连接方式"; model: ["本地", "远程"] }
+        ConnectionField {
+            id: remote
+            visible: box.shared
+            x: 112; width: 263
+            label: "远端 IP"
+            input.placeholderText: "输入 IPv4 或 IPv6 地址"
+            onTextChanged: if (box.shared) box.queryRemote()
         }
         ConnectionChoice {
-            id: baud
-            y: 72
-            label: "波特率"
-            model: ["9600", "38400", "57600", "115200", "230400", "460800", "921600", "1500000"]
-            index: 3
-            input.editable: true
-            input.validator: IntValidator { bottom: 1; top: 2147483647 }
+            id: sharedDevice
+            visible: box.shared
+            y: 72; width: 375
+            label: "共享串口"
+            model: sessions.sharedPorts.length ? sessions.sharedPorts :
+                   [sessions.discovering || discovery.running ? "正在自动发现串口…" : "等待发现共享串口"]
+            input.enabled: sessions.sharedPorts.length > 0
         }
-        ConnectionChoice { id: bits; x: 198; y: 72; label: "数据位"; model: ["5","6","7","8"]; index: 3 }
-        ConnectionChoice { id: parity; y: 144; label: "校验"; model: ["无","奇","偶"] }
-        ConnectionChoice { id: stop; x: 198; y: 144; label: "停止位"; model: ["1","1.5","2"] }
-        TextSettings { id: options; y: 288; visible: box.advanced }
-        ConnectionChoice { id: flow; y: 216; label: "流控"; model: ["无","CTS/RTS","XON/XOFF"] }
         Tool {
-            x: 275; y: 236; width: 100; label: "重新查找"
-            enabled: !sessions.scanning
-            onClicked: sessions.refreshPorts()
+            visible: box.shared
+            x: 285; y: 65; width: 90; height: 28
+            label: "重新查找"
+            enabled: !!remote.text.trim() && !sessions.discovering
+            onClicked: { discovery.stop(); sessions.discoverShared(remote.text) }
+        }
+        TextSettings { id: options; y: box.shared ? 144 : 288; visible: box.shared || box.advanced }
+        Item {
+            visible: !box.shared
+            ConnectionChoice {
+                id: device
+                x: 112
+                width: 263
+                label: "串口"
+                model: sessions.ports.length ? sessions.ports : [sessions.scanning ? "正在查找串口…" : "未检测到串口"]
+                input.enabled: sessions.ports.length > 0
+            }
+            ConnectionChoice {
+                id: baud
+                y: 72
+                label: "波特率"
+                model: ["9600", "38400", "57600", "115200", "230400", "460800", "921600", "1500000"]
+                index: 3
+                input.editable: true
+                input.validator: IntValidator { bottom: 1; top: 2147483647 }
+            }
+            ConnectionChoice { id: bits; x: 198; y: 72; label: "数据位"; model: ["5","6","7","8"]; index: 3 }
+            ConnectionChoice { id: parity; y: 144; label: "校验"; model: ["无","奇","偶"] }
+            ConnectionChoice { id: stop; x: 198; y: 144; label: "停止位"; model: ["1","1.5","2"] }
+            ConnectionChoice { id: flow; y: 216; label: "流控"; model: ["无","CTS/RTS","XON/XOFF"] }
+            Tool {
+                x: 275; y: 236; width: 100; label: "重新查找"
+                enabled: !sessions.scanning
+                onClicked: sessions.refreshPorts()
+            }
         }
     }
     Text {
         x: 21; y: box.height - 87
         color: theme.danger
         font.pixelSize: 13
-        text: box.serial ? (box.validStop ? sessions.scanError :
+        width: 375
+        elide: Text.ElideRight
+        ToolTip.visible: truncated && hover.containsMouse
+        ToolTip.text: text
+        MouseArea { id: hover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+        text: box.shared ? sessions.sharedError : box.serial ? (box.validStop ? sessions.scanError :
               "5 数据位可选 1 或 1.5 停止位，其他可选 1 或 2。") : box.ssh ? box.message || sessions.historyError :
               !root.terminalSession.available ? "未找到可用的 Telnet 组件" : ""
     }
@@ -216,9 +276,10 @@ Popup {
     Tool {
         visible: box.serial
         x: 151; y: box.height - 55; width: 115; height: 38
-        label: box.advanced ? "收起高级" : options.echo ? "回显已开启" : "高级设置"
+        enabled: !box.shared || connectButton.enabled
+        label: box.shared ? "全部连接" : box.advanced ? "收起高级" : options.echo ? "回显已开启" : "高级设置"
         selected: options.echo
-        onClicked: box.advanced = !box.advanced
+        onClicked: { if (box.shared) box.connectShared(true); else box.advanced = !box.advanced }
     }
     Tool {
         id: connectButton
@@ -230,13 +291,15 @@ Popup {
         primary: enabled
         selected: !enabled
         ink: enabled ? theme.ink : theme.muted
-        enabled: box.serial ? box.validStop && sessions.ports.length > 0 && device.index >= 0 &&
+        enabled: box.shared ? sessions.sharedPorts.length > 0 && sharedDevice.index >= 0 :
+                 box.serial ? box.validStop && sessions.ports.length > 0 && device.index >= 0 &&
                               /^[1-9][0-9]*$/.test(baud.input.editText) && Number(baud.input.editText) <= 2147483647
                             : (!box.ssh || (user.text.trim().length > 0 && !/[\s@]/.test(host.text.trim()) &&
                               (password.text.length > 0 || box.remembered))) &&
                               root.terminalSession.available && host.text.trim().length > 0 &&
                               !host.text.trim().startsWith("-") && port.input.acceptableInput
         onClicked: {
+            if (box.shared) return box.connectShared(false)
             if (box.serial) {
                 if (!sessions.openSerial(device.index, Number(baud.input.editText), bits.index + 5,
                                          parity.index, stop.index, flow.index,

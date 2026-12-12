@@ -6,6 +6,7 @@
 
 namespace serialctl::qt {
 struct TextOptions {
+    size_t maxBytes = SIZE_MAX;
     unsigned page = CP_UTF8;
     unsigned ending = 0;
     bool echo = false;

@@ -2,6 +2,8 @@
 // Binary stdin framing is defined in SessionProtocol.h.
 // stdout: decoded UTF-8. stderr: connection state and diagnostics.
 #include "SerialConnection.h"
+#include "SharedSerialConnection.h"
+#include <ws2tcpip.h>
 #include "SshVault.h"
 #include "SftpBridge.h"
 #include "SerialPorts.h"
@@ -55,6 +57,7 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
         if (requested == 936 || requested == 20936) options.page = serialctl::qt::TextOptions::resolve(requested);
     }
     std::mutex decodeMutex;
+    std::wstring startWarning;
     QueuedConnection connection(std::move(transport));
     std::wstring error;
     const auto receive = [&](const Bytes& bytes) {
@@ -65,7 +68,14 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
         std::fflush(stdout);
     };
     const bool serial = dynamic_cast<SerialConnection*>(connection.Transport()) != nullptr;
-    const auto status = [&connection, serial](const std::wstring& message, bool failed) {
+    const bool shared = dynamic_cast<SharedSerialConnection*>(connection.Transport()) != nullptr;
+    if (shared) options.maxBytes = 65536;
+    const auto status = [&connection, serial, shared, &startWarning](const std::wstring& message, bool failed) {
+        // The gateway can recover synchronously during Start by subscribing at the current cursor.
+        if (shared && !failed && message.rfind(L"HISTORY_GAP", 0) == 0) {
+            startWarning = message;
+            return;
+        }
         if (failed || !connection.Transport()->IsConnected()) {
             // SerialDevice reports recoverable line errors while the queue remains connected.
             const bool warning = serial && connection.IsConnected();
@@ -84,6 +94,7 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
         if (login->save) saveFailed = !login->vault.save(login->endpoint.password);
     }
     std::fputs("CONNECTED\n", stderr);
+    if (!startWarning.empty()) std::fprintf(stderr, "WARN %s\n", WideToMultiByte(startWarning, CP_UTF8).c_str());
     if (saveFailed) std::fputs("SAVE_FAILED\n", stderr);
     std::fflush(stderr);
     namespace wire = serialctl::qt::protocol;
@@ -121,6 +132,11 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
                 const std::string before = "\033[200~", after = "\033[201~";
                 bytes.insert(bytes.begin(), before.begin(), before.end());
                 bytes.insert(bytes.end(), after.begin(), after.end());
+            }
+            if (bytes.size() > options.maxBytes) {
+                std::fputs("WARN 共享串口单次最多发送 65536 字节，未发送\n", stderr);
+                std::fflush(stderr);
+                continue;
             }
             if (!connection.Send(bytes, error)) { status(error,true); break; }
             if (options.echo) serialctl::qt::TextOptions::show(text);
@@ -186,6 +202,34 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
         }
     }
     return 0;
+}
+
+static int sharedSerial(wchar_t** args, bool discover) {
+    IN_ADDR v4{};
+    IN6_ADDR v6{};
+    if (InetPtonW(AF_INET, args[2], &v4) != 1 && InetPtonW(AF_INET6, args[2], &v6) != 1) return 2;
+    if (!discover) {
+        const auto port = std::wcstoul(args[3], nullptr, 10);
+        if (!port || port > 65535 || !*args[4] || !*args[5]) return 2;
+        return run(std::make_unique<SharedSerialConnection>(args[2], static_cast<std::uint16_t>(port),
+                                                           args[4], WideToMultiByte(args[5], CP_UTF8)));
+    }
+    std::uint16_t port = 0;
+    std::vector<std::wstring> names, labels;
+    std::wstring error;
+    std::string instance;
+    nlohmann::json result;
+    if (SharedSerialConnection::DiscoverAuto(args[2], port, names, error, nullptr, 0, &labels, &instance)) {
+        auto ports = nlohmann::json::array();
+        for (size_t i = 0; i < names.size(); ++i)
+            ports.push_back({{"name", WideToMultiByte(names[i], CP_UTF8)},
+                             {"label", WideToMultiByte(i < labels.size() ? labels[i] : names[i], CP_UTF8)}});
+        result = {{"port", port}, {"instance", instance}, {"ports", ports}};
+    } else {
+        result = {{"error", WideToMultiByte(error, CP_UTF8)}};
+    }
+    const auto json = result.dump();
+    return std::fwrite(json.data(), 1, json.size(), stdout) == json.size() ? 0 : 1;
 }
 
 static int listPorts() {
@@ -264,6 +308,14 @@ int main() {
         (count == 5 && std::wstring(args[1]) == L"--forget-ssh")) {
         const auto json = serialctl::qt::SshVault::history().dump();
         return std::fwrite(json.data(), 1, json.size(), stdout) == json.size() ? 0 : 1;
+    }
+    if ((count == 3 && std::wstring(args[1]) == L"--discover") ||
+        (count == 6 && std::wstring(args[1]) == L"--shared")) {
+        WSADATA startup{};
+        if (WSAStartup(MAKEWORD(2, 2), &startup)) return 1;
+        const int code = sharedSerial(args, count == 3);
+        WSACleanup();
+        return code;
     }
     if (count == 2 && std::wstring(args[1]) == L"--ports") return listPorts();
     if (count == 8 && std::wstring(args[1]) == L"--serial") return openSerial(args);

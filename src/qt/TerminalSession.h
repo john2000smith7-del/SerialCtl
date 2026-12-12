@@ -71,7 +71,7 @@ public:
     void connectCmd();
     void connectSsh(const QString& host, int port, const QString& user, const QString& password, bool save);
     void answerIdentity(bool accept);
-    void connectSerial(const QStringList& settings, const QString& label);
+    void connectSerial(const QStringList& settings, const QString& label, bool shared = false);
     static void launch(QProcess& process, const QStringList& args);
     void disconnectSession();
     Q_INVOKABLE void reconnect();
