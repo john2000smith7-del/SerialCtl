@@ -29,6 +29,17 @@ class SftpDialogs : public QObject {
     }
 
 public:
+    Q_INVOKABLE QString serialFile(bool receive) {
+        if (!receive) return QFileDialog::getOpenFileName(nullptr, tr("选择发送文件"));
+        const auto path = QFileDialog::getSaveFileName(nullptr, tr("选择新的接收文件"), {}, {}, nullptr,
+                                                       QFileDialog::DontConfirmOverwrite);
+        if (!path.isEmpty() && QFileInfo::exists(path)) {
+            QMessageBox::information(nullptr, tr("串口文件传输"), tr("文件已存在，请选择新的文件名。"));
+            return {};
+        }
+        return path;
+    }
+
     Q_INVOKABLE QVariantList uploads(const QVariantList& urls, const QStringList& existing,
                                      const QString& destination) {
         QStringList paths;

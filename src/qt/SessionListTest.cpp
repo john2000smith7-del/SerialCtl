@@ -78,6 +78,47 @@ int main(int argc, char** argv) {
         second->sendText(QStringLiteral("中文二").toUtf8());
         CHECK(waitFor([&]{ return contains(first, L"中文一") && contains(second, L"中文二"); }));
         CHECK(!contains(first, L"中文二") && !contains(second, L"中文一"));
+        if (qEnvironmentVariable("SERIALCTL_TEST_XFER") == "1") {
+            QTemporaryDir folder;
+            CHECK(folder.isValid());
+            QByteArray bytes;
+            for (int i = 0; i < 4197; ++i) bytes.append(char(i));
+            QFile source(folder.filePath("发送.bin"));
+            CHECK(source.open(QIODevice::WriteOnly) && source.write(bytes) == bytes.size());
+            source.close();
+            CHECK(waitFor([&]{ return first->transfer()["supported"].toBool() && second->transfer()["supported"].toBool(); }));
+            for (int mode = 0; mode < 4; ++mode) {
+                QFile target(folder.filePath(QString("收到%1.bin").arg(mode)));
+                second->transferAction("start", target.fileName(), mode, true, bytes.size());
+                CHECK(second->transferring());
+                second->runSelection("blocked", 0, 7, 100);
+                CHECK(!second->running());
+                second->sendText("blocked");
+                first->transferAction("start", source.fileName(), mode);
+                CHECK(first->transferring());
+                const bool done = waitFor([&]{ return !first->transferring() && !second->transferring(); }, 15000);
+                qInfo() << mode << first->transfer()["note"] << second->transfer()["note"];
+                CHECK(done && first->transfer()["success"].toBool() && second->transfer()["success"].toBool());
+                CHECK(target.open(QIODevice::ReadOnly) && target.readAll() == bytes);
+                CHECK(!contains(second, L"blocked"));
+            }
+            QFile raw(folder.filePath("raw.bin"));
+            second->transferAction("start", raw.fileName(), 0, true);
+            first->transferAction("start", source.fileName(), 0);
+            CHECK(waitFor([&]{ return !first->transferring() && second->transfer()["bytes"].toInt() == bytes.size(); }));
+            second->transferAction("finish");
+            CHECK(waitFor([&]{ return !second->transferring(); }) && second->transfer()["success"].toBool());
+            CHECK(raw.open(QIODevice::ReadOnly) && raw.readAll() == bytes);
+            second->transferAction("start", source.fileName(), 0, true);
+            CHECK(waitFor([&]{ return !second->transferring(); }) && !second->transfer()["success"].toBool());
+            CHECK(source.open(QIODevice::ReadOnly) && source.readAll() == bytes);
+            second->transferAction("start", folder.filePath("cancel.bin"), 0, true);
+            CHECK(second->transferring());
+            second->transferAction("cancel");
+            CHECK(waitFor([&]{ return !second->transferring(); }) && second->transfer()["cancelled"].toBool());
+            second->sendText("resumed");
+            CHECK(waitFor([&]{ return contains(second, L"resumed"); }));
+        }
         sessions.closeAll();
         sessions.closeAll();
         CHECK(!sessions.busy() && sessions.rowCount() == 0);

@@ -19,6 +19,7 @@ namespace serialctl::qt {
 class TerminalSession : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList files READ files NOTIFY filesChanged)
+    Q_PROPERTY(QVariantMap transfer READ transfer NOTIFY transferChanged)
     Q_PROPERTY(QVariantMap sftp READ sftp NOTIFY sftpChanged)
     Q_PROPERTY(bool logging READ logging NOTIFY loggingChanged)
     Q_PROPERTY(QString logLabel READ logLabel NOTIFY loggingChanged)
@@ -40,6 +41,9 @@ public:
     ~TerminalSession() override;
 
     QVariantList files() const { return files_; }
+    QVariantMap transfer() const { return transfer_; }
+    bool transferring() const { return transfer_.value("busy").toBool(); }
+    Q_INVOKABLE void transferAction(QString op, QString path = {}, int mode = 0, bool receive = false, qint64 length = 0);
     QVariantMap sftp() const { return sftp_; }
     Q_INVOKABLE void fileAction(QVariantMap request);
     bool available() const;
@@ -86,6 +90,7 @@ signals:
     void logOpened(const QString& directory);
     void logMessage(const QString& text);
     void filesChanged();
+    void transferChanged();
     void sftpChanged();
     void stateChanged();
     void identityChanged(const QString& previous, const QString& next);
@@ -94,7 +99,7 @@ signals:
 
 private:
     QVariantList files_;
-    QVariantMap sftp_;
+    QVariantMap transfer_, sftp_;
     QTimer poll_, observe_;
     QString pendingOsc_, lastPrompt_;
     void observeDirectory();

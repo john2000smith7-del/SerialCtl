@@ -417,9 +417,15 @@ ApplicationWindow {
                 width: parent.width
                 height: parent.height - y
             }
+            SerialTransferPane {
+                y: 38
+                visible: sidePanel.tab === 2 && root.terminalSession.serial
+                width: parent.width
+                height: parent.height - y
+            }
             SftpPane {
                 y: 38
-                visible: sidePanel.tab !== 0
+                visible: sidePanel.tab === 1 || (sidePanel.tab === 2 && !root.terminalSession.serial)
                 transfers: sidePanel.tab === 2
                 width: parent.width
                 height: parent.height - y

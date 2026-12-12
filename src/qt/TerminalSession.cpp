@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QDataStream>
 #include <QFileInfo>
+#include <QDir>
 #include <QTime>
 #include <QSaveFile>
 #include <QJsonDocument>
@@ -25,7 +26,10 @@ TerminalSession::TerminalSession(QObject* parent) : QObject(parent) {
     observe_.setSingleShot(true);
     connect(&observe_, &QTimer::timeout, this, &TerminalSession::observeDirectory);
     poll_.setSingleShot(true);
-    connect(&poll_, &QTimer::timeout, this, [this] { fileAction({{"op","poll"}}); });
+    connect(&poll_, &QTimer::timeout, this, [this] {
+        if (serial()) transferAction("poll");
+        else fileAction({{"op","poll"}});
+    });
     next_.setSingleShot(true);
     next_.setTimerType(Qt::PreciseTimer);
     connect(&next_, &QTimer::timeout, this, [this] {
@@ -187,6 +191,8 @@ void TerminalSession::finish(const QString& reason) {
     observe_.stop();
     pendingOsc_.clear();
     lastPrompt_.clear();
+    transfer_.clear();
+    emit transferChanged();
     sftp_.clear();
     files_.clear();
     next_.stop();
@@ -203,6 +209,38 @@ void TerminalSession::finish(const QString& reason) {
 
 void TerminalSession::disconnectSession() {
     if (connected_ || connecting_) finish(tr("已断开"));
+}
+
+void TerminalSession::transferAction(QString op, QString path, int mode, bool receive, qint64 length) {
+    if (!connected_ || !serial()) return;
+    const QString localPath = path;
+    QVariantMap request{{"op",op}};
+    if (op == "start") {
+        if (!transfer_.value("supported").toBool() || transferring() || running_ || path.isEmpty() ||
+            mode < 0 || mode > 3 || length < 0 || length > 4294967296LL) return;
+#ifdef Q_OS_WIN
+        path = QDir::toNativeSeparators(path);
+#else
+        path = "Z:" + path.replace('/', '\\');
+#endif
+        request.insert("path", path);
+        request.insert("protocol", mode);
+        request.insert("receive", receive);
+        request.insert("length", length);
+    } else if (op != "poll" && (!transferring() || (op != "cancel" && op != "finish"))) return;
+    QByteArray frame;
+    QDataStream stream(&frame, QIODevice::WriteOnly);
+    stream.setByteOrder(QDataStream::LittleEndian);
+    stream << quint32(protocol::Transfer) << QJsonDocument::fromVariant(request).toJson(QJsonDocument::Compact);
+    if (host_.write(frame) != frame.size()) {
+        finish(tr("传输组件通信失败"));
+        return;
+    }
+    if (op == "start") {
+        transfer_ = {{"supported",true}, {"busy",true}, {"localPath",localPath}, {"protocol",mode},
+                     {"receive",receive}, {"length",length}, {"note",tr("正在启动传输")}};
+        emit transferChanged();
+    }
 }
 
 void TerminalSession::fileAction(QVariantMap request) {
@@ -228,7 +266,14 @@ void TerminalSession::readStatus() {
     host_.setReadChannel(QProcess::StandardError);
     while (host_.canReadLine()) {
         const QByteArray line = host_.readLine().trimmed();
-        if (ssh() && connected_ && line.startsWith("SFTP ")) {
+        if (serial() && connected_ && line.startsWith("XFER ")) {
+            const auto path = transfer_.value("localPath");
+            transfer_ = QJsonDocument::fromJson(line.mid(5)).object().toVariantMap();
+            transfer_.insert("localPath", path);
+            if (transferring()) poll_.start(125);
+            else poll_.stop();
+            emit transferChanged();
+        } else if (ssh() && connected_ && line.startsWith("SFTP ")) {
             auto update = QJsonDocument::fromJson(line.mid(5)).object().toVariantMap();
             if (update.isEmpty()) continue;
             if (update.contains("files")) {
@@ -258,6 +303,7 @@ void TerminalSession::readStatus() {
             connected_ = true;
             hadSession_ = true;
             status_ = tr("已连接：") + address_;
+            if (serial()) transferAction("poll");
             sendOptions();
             sendGrid();
             emit stateChanged();
@@ -365,7 +411,7 @@ void TerminalSession::control(quint32 opcode) {
 }
 
 void TerminalSession::runSelection(const QString& text, int start, int end, int interval, bool repeat) {
-    if (!connected_ || running_ || pendingInput_ || text.isEmpty()) return;
+    if (!connected_ || transferring() || running_ || pendingInput_ || text.isEmpty()) return;
     const auto data = text.toUtf8();
     if (data.size() > int(protocol::MaxDocument) || host_.bytesToWrite() > 1024 * 1024) {
         status_ = tr("命令笔记过大或队列已满");
@@ -486,7 +532,7 @@ void TerminalSession::sendEnter() {
 }
 
 void TerminalSession::sendText(const QByteArray& utf8, bool bracketed) {
-    if (cmd_ || !connected_ || utf8.isEmpty()) return;
+    if (cmd_ || !connected_ || transferring() || utf8.isEmpty()) return;
     if (utf8.size() > 1024 * 1024 || host_.bytesToWrite() > 1024 * 1024) {
         status_ = tr("发送内容过大或队列已满");
         emit stateChanged();
@@ -508,7 +554,7 @@ void TerminalSession::sendGrid() {
 }
 
 void TerminalSession::send(const QByteArray& data) {
-    if (cmd_ || !connected_ || data.isEmpty()) return;
+    if (cmd_ || !connected_ || transferring() || data.isEmpty()) return;
     if (data.size() > 1024 * 1024 || host_.bytesToWrite() > 1024 * 1024) {
         status_ = tr("发送内容过大或队列已满");
         emit stateChanged();

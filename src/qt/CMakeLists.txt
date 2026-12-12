@@ -37,6 +37,7 @@ if(WIN32)
     add_executable(serialctl-telnet
         ../sftp/SftpClient.cpp ../sftp/SftpModel.cpp ../sftp/SftpController.cpp
         TelnetHost.cpp TextOptions.h LogHost.h ../logging/SessionLogger.cpp SftpBridge.h SshVault.h NotebookRun.h SessionProtocol.h CmdInput.h
+        TransferBridge.h ../xfer/TransferController.cpp ../xfer/XferEngine.cpp
         ../connections/SerialConnection.cpp ../connections/SerialDevice.cpp ../connections/SerialPorts.cpp
         ../connections/CmdConnection.cpp ../connections/CmdConsoleBridge.cpp
         ../network/SessionService.cpp

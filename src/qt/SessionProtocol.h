@@ -14,5 +14,6 @@ constexpr std::uint32_t Sftp = 0xfffffff7; // byte count followed by UTF-8 JSON
 constexpr std::uint32_t Options = 0xfffffff8; // code page, line ending index, local echo
 constexpr std::uint32_t Text = 0xfffffff9; // UTF-8 length and text
 constexpr std::uint32_t Paste = 0xfffffffa; // Text with terminal bracketed-paste framing
+constexpr std::uint32_t Transfer = 0xfffffffb; // byte count followed by UTF-8 JSON
 constexpr std::uint32_t MaxDocument = 4 * 1024 * 1024;
 }

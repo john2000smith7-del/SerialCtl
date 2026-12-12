@@ -6,6 +6,8 @@
 #include <ws2tcpip.h>
 #include "SshVault.h"
 #include "SftpBridge.h"
+#include "TransferBridge.h"
+#include "XferEngine.h"
 #include "SerialPorts.h"
 #include "CmdConnection.h"
 #include "CmdConsoleBridge.h"
@@ -58,7 +60,8 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
     }
     std::mutex decodeMutex;
     std::wstring startWarning;
-    QueuedConnection connection(std::move(transport));
+    auto owner = std::make_shared<QueuedConnection>(std::move(transport));
+    auto& connection = *owner;
     std::wstring error;
     const auto receive = [&](const Bytes& bytes) {
         const auto cmdPage = cmd ? connection.OutputCodePage() : 0;
@@ -100,6 +103,7 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
     namespace wire = serialctl::qt::protocol;
     serialctl::qt::NotebookRun notebook(connection, cmd, options);
     serialctl::qt::SftpBridge sftp;
+    serialctl::qt::TransferBridge transfer;
     std::uint32_t length;
     while (std::fread(&length, sizeof length, 1, stdin) == 1) {
         if (length == wire::Options) {
@@ -142,12 +146,13 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
             if (options.echo) serialctl::qt::TextOptions::show(text);
             continue;
         }
-        if (login && length == wire::Sftp) {
+        if ((login && length == wire::Sftp) || ((serial || shared) && length == wire::Transfer)) {
             std::uint32_t size;
             if (std::fread(&size, sizeof size, 1, stdin) != 1 || size > 1024 * 1024) return 2;
             std::string request(size, '\0');
             if (std::fread(request.data(), 1, size, stdin) != size || !connection.IsAuthenticated()) break;
-            sftp.handle(request, login->endpoint);
+            if (login) sftp.handle(request, login->endpoint);
+            else transfer.handle(request, owner);
             continue;
         }
         if (cmd && length == wire::Interrupt) {
@@ -293,6 +298,7 @@ int main() {
     int count = 0;
     auto args = CommandLineToArgvW(GetCommandLineW(), &count);
     if (!args) return 2;
+    if (count == 2 && std::wstring(args[1]) == xfer::XferEngineArgument) return xfer::RunXferEngineWorker();
     if (count == 2 && std::wstring(args[1]) == L"--serialctl-cmd-bridge")
         return RunCmdConsoleBridge();
     _setmode(_fileno(stdin), _O_BINARY);

@@ -39,6 +39,13 @@
 - 主机指纹沿用原有信任记录。首次连接自动信任并记录指纹，首次连接应使用可信网络。指纹变化或需重新核验时，核对新旧指纹再确认，默认拒绝。删除密码不会清除主机指纹。
 - Windows 测试 qt_ssh_vault 在进程内将 HKCU 重定向至临时子键，验证密码读写、账号和端口隔离、历史及删除。SSH 命令笔记使用 LF。
 
+## 串口文件传输
+
+- 本地串口和支持 Xfer 的共享串口使用右侧“传输”页。默认 YMODEM 发送，支持 RAW、XMODEM、YMODEM 和 ZMODEM。每个会话拥有独立的 TransferController，切换会话不取消任务。传输期间该会话暂停终端输入和命令笔记发送。
+- 发送时选择已有文件，接收时指定新文件名，已有文件不会被覆盖。RAW 和 XMODEM 可设置 0 至 4 GiB 的接收长度。RAW 长度为 0 时手动结束接收，XMODEM 长度为 0 时可能保留填充字节。取消无法撤回已发送的字节，非空接收残片按原引擎规则保存。
+- serialctl-telnet.exe 同时提供 --xfer-engine 工作进程，Qt 使用该程序的绝对路径调用原生引擎。无需另行部署 Win32 主程序。
+- 在下文的专用共享串口回环环境，同时设置 SERIALCTL_TEST_SHARED=1 和 SERIALCTL_TEST_XFER=1。qt_session_list 将通过两个独立的会话辅助进程互传二进制文件，校验四种协议的接收字节、手动结束 RAW、拒绝覆盖、取消和恢复输入。模拟服务只供隔离测试。
+
 ## SFTP 和传输
 
 每个 SSH 辅助进程复用原 SftpController、SftpClient 和 SftpModel。首次打开 SFTP 页读取目录。双击目录进入，双击文件下载。支持上级、刷新、按名称/大小/修改时间排序、新建目录、重命名、确认删除和文件上传下载。暂不操作符号链接。原会话密码仅供该进程在连接期间建立独立的 PSFTP 连接，取消保存密码也能使用。
@@ -90,7 +97,7 @@ cmake --build build/qt
     app/{CommandMacroController,CommandDocument}.cpp \
     connections/{SerialConnection,SerialDevice,SerialPorts,SharedSerialConnection,TestHelperSerial,NetworkConnect}.cpp \
     connections/{PlinkConnection,QueuedConnection,PuttyHostKey,PasswordPipe,ChildProcess}.cpp \
-    xfer/TransferProtocol.cpp -lws2_32 -lshell32 -ladvapi32 -lole32 -lsetupapi -lcrypt32 -o ../build/qt/serialctl-telnet.exe
+    xfer/{TransferProtocol,TransferController,XferEngine}.cpp -lws2_32 -lshell32 -ladvapi32 -lole32 -lsetupapi -lcrypt32 -o ../build/qt/serialctl-telnet.exe
   x86_64-w64-mingw32-g++ -static -std=c++17 -municode -D_WIN32_WINNT=0x0601 \
     -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN -Iapp -Iplatform \
     qt/WineDocument.cpp app/CommandDocument.cpp -lole32 -o ../build/qt/serialctl-document.exe
