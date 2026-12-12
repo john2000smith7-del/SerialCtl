@@ -47,19 +47,20 @@ ApplicationWindow {
         }
     }
     Popup {
-        id: notice
+        id: statusPopup
         x: (root.width - width) / 2
         y: root.height - height - 26
         padding: 12
         closePolicy: Popup.NoAutoClose
         background: Rectangle { color: theme.ink; radius: 10 }
-        contentItem: Text { text: notebook.status; color: theme.field; textFormat: Text.PlainText }
-        Timer { id: hideNotice; interval: 2800; onTriggered: notice.close() }
-        function show() { open(); hideNotice.restart() }
+        property string message
+        contentItem: Text { text: statusPopup.message; color: theme.field; textFormat: Text.PlainText }
+        Timer { id: hideNotice; interval: 2800; onTriggered: statusPopup.close() }
+        function show(value) { message = value || notebook.status; open(); hideNotice.restart() }
         Component.onCompleted: if (notebook.status.length) Qt.callLater(show)
         Connections {
             target: notebook
-            function onStatusChanged() { notice.show() }
+            function onStatusChanged() { statusPopup.show() }
         }
     }
 
@@ -72,7 +73,15 @@ ApplicationWindow {
     color: theme.window
     font.family: uiFontFamily
     font.pixelSize: 15
-    Palette { id: theme }
+    property int themeMode: 0
+    property bool timestamps: true
+    property bool rightPaste: true
+    Palette { id: theme; mode: root.themeMode }
+    TerminalMenu { id: terminalMenu }
+    onTerminalSessionChanged: {
+        if (searchBar) searchBar.dismiss()
+        if (terminalMenu) terminalMenu.close()
+    }
     property bool collapsed: false
     readonly property bool autoCollapse: width < left.width + 774
     property bool leftCollapsed: false
@@ -152,7 +161,8 @@ ApplicationWindow {
         glyph: 8
         iconSize: 18
         toolbar: true
-        enabled: false
+        hint: "终端设置"
+        onClicked: terminalMenu.show(terminals.itemAt(sessions.selected), Qt.point(x, y + height + 6))
     }
     Tool {
         x: root.width - 44
@@ -162,7 +172,7 @@ ApplicationWindow {
         toolbar: true
         glyph: theme.christmas ? -1 : theme.dark ? 7 : 6
         hint: "切换主题"
-        onClicked: theme.mode = (theme.mode + 1) % 3
+        onClicked: root.themeMode = (root.themeMode + 1) % 3
         Image {
             anchors.centerIn: parent
             visible: theme.christmas
@@ -340,9 +350,17 @@ ApplicationWindow {
                 session: channel
                 visible: index === sessions.selected
                 enabled: visible
+                id: terminalView
                 dark: theme.dark
+                timestamps: root.timestamps
+                rightPaste: root.rightPaste
+                onSearchRequested: searchBar.openFor(terminalView)
+                onToggleTimestamps: root.timestamps = !root.timestamps
+                onNotice: statusPopup.show(message)
+                onMenuRequested: function(px, py) { terminalMenu.show(terminalView, mapToItem(root.contentItem, px, py)) }
             }
         }
+        TerminalSearchBar { id: searchBar }
     }
     MouseArea {
         x: sidePanel.x - 12

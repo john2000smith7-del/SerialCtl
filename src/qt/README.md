@@ -2,14 +2,21 @@
 
 对照 [V2.0.32 Win32 运行基线](../../docs/reviews/V2.0.32-christmas-theme/win32-baseline-review.md) 开发。独立 CMake 入口，原 Win32 目标、发布和升级流程保持原样。
 
-- Qt 5.15 使用软件场景图。QRC 内嵌 QML、原工具栏图标、节日装饰及红围巾猫图集。默认圣诞主题，依次切换到深色、浅色、圣诞。主题在本次运行内生效。
+- Qt 5.15 使用软件场景图。QRC 内嵌 QML、原工具栏图标、节日装饰及红围巾猫图集。默认圣诞主题，依次切换到深色、浅色、圣诞。正常退出后记住主题和侧栏状态。
 - 左侧连接列表与中间终端支持多个 SSH、Telnet、本地串口和 CMD 会话。后台进程直接编译原 PlinkConnection（同 Win32 Telnet 入口）、QueuedConnection 和解码器。Qt 通过 QProcess 管道传输数据和网格大小，终端直接使用 TerminalModel。Telnet 明文传输，请在可信测试网络使用。
 - 每个会话保留独立的日志、滚动位置、选区与编辑状态。切换会话时停止原会话尚未提交的命令。断开后仍可浏览历史，使用重新连接按钮可在原位置恢复会话。全部断开后再次点击可关闭全部条目。
 - 本地 CMD 复用 CmdConnection、CmdConsoleBridge、CmdLineEditor 和 SessionService::CmdBatch。Enter 提交整行，上下方向键浏览历史。多行粘贴在校验完整批次及尾行后提交完整行，未换行的尾部保留为草稿。实际执行环境为启动用户的本地 cmd.exe。
-- 鼠标拖选后自动复制，右键或 Ctrl+Shift+V 粘贴。Shift+PageUp、Shift+PageDown 翻页，Shift+End 回到底部。右栏收展可中途反向，宽度稳定后再重排终端。
+- 鼠标拖选后自动复制，默认右键或 Ctrl+Shift+V 粘贴。Shift+PageUp、Shift+PageDown 翻页，Shift+End 回到底部。右栏收展可中途反向，宽度稳定后再重排终端。
 - 命令笔记支持编辑、Ctrl+S 保存、Ctrl+O 导入、拖放单个文件及导出。Windows 使用原 %APPDATA%/SerialCtl/command-notebook.txt，首次读取兼容 commands.txt。文件读写调用原 CommandDocument。测试时在隔离账号下运行，Linux 可指定独立 XDG_DATA_HOME。
 - Ctrl+Enter 或运行按钮提交当前行或选区覆盖的完整行。右键运行按钮持续发送，再次点击可停止后续提交。持续发送仅对本次计划有效，切换会话或断线即停止。双击命令正文只运行所在行，双击行尾空白不发送。右上角的更多菜单可关闭双击运行，也可选择四档间隔，默认 500 ms。这两项保存在命令笔记同目录的 qt-notebook.ini。提交只表示写入队列，设备执行情况以终端回显为准。每个辅助进程绑定一个会话，调用原 CommandSelection、CommandMacroController 和 QueuedConnection。Qt 计时器接到下一步请求后才开始计时，断开后清除定时器。沿用 Telnet 默认 UTF-8 和 CR。
 - 仍待迁移其余设置持久化、共享串口等功能。
+
+## 终端查找与手动导出
+
+- 点击齿轮、Shift+右键、Shift+F10 或菜单键打开终端菜单。关闭“右键直接粘贴”后，普通右键也会打开菜单。Ctrl+Shift+T 切换毫秒时间戳，Ctrl+Shift+C 清空当前屏幕，保留此前的回滚记录。
+- 终端内 Ctrl+F 打开查找，复用 TerminalSearchEngine 和后台搜索线程。Enter 或下箭头跳到下一处，Shift+Enter 或上箭头跳到上一处，Esc 返回终端。切换会话时关闭查找。
+- 终端内 Ctrl+S 用 UTF-8 原子写入当前屏幕和仍保留的回滚文本，按当前设置决定是否附加时间戳。已清除或已超出缓冲区的内容无法导出。尚未接入持续日志。Ctrl+O 打开上次成功导出的目录。命令笔记内的同名快捷键仍处理笔记。
+- Qt 应用数据目录的 qt-ui.ini 记录上次导出目录，并在正常退出时保存主题、时间戳、右键偏好和两侧栏宽度与收起状态。首次使用默认为圣诞主题。
 
 ## SSH 密码登录
 

@@ -37,6 +37,8 @@ public:
     QVariantMap sftp() const { return sftp_; }
     Q_INVOKABLE void fileAction(QVariantMap request);
     bool available() const;
+    void clearScreen();
+    bool exportLog(const QString& path, bool timestamps) const;
     bool ssh() const { return !user_.isEmpty(); }
     bool serial() const { return !serialArgs_.isEmpty(); }
     bool cmd() const { return cmd_; }

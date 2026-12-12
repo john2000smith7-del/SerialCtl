@@ -1,0 +1,67 @@
+import QtQuick 2.15
+import QtQuick.Controls 2.15
+
+Popup {
+    id: menu
+    property var target: null
+    modal: true
+    focus: true
+    width: 322; height: 342; padding: 14
+    Overlay.modal: Rectangle { color: "transparent" }
+    background: Rectangle { color: theme.panel; radius: 12; border.color: theme.border }
+    function show(view, point) {
+        target = view
+        x = Math.min(point.x, root.width - width - 12)
+        y = Math.min(point.y, root.height - height - 12)
+        open()
+    }
+    Column {
+        width: parent.width
+        spacing: 5
+        Text { text: "终端设置"; color: theme.ink; font.bold: true; height: 24 }
+        Row {
+            width: parent.width
+            Tool {
+                width: 147; label: (selected ? "✓  " : "") + "毫秒时间戳"
+                selected: root.timestamps
+                onClicked: root.timestamps = !root.timestamps
+            }
+            Tool {
+                width: 147; label: (selected ? "✓  " : "") + "右键直接粘贴"
+                selected: root.rightPaste
+                onClicked: root.rightPaste = !root.rightPaste
+            }
+        }
+        Rectangle { width: parent.width; height: 1; color: theme.border }
+        Row {
+            Tool { width: 98; label: "复制"; enabled: !!menu.target; onClicked: { menu.close(); menu.target.copy() } }
+            Tool { width: 98; label: "粘贴"; enabled: !!menu.target && menu.target.session.connected
+                   onClicked: { menu.close(); menu.target.paste() } }
+            Tool { width: 98; label: "全选"; enabled: !!menu.target; onClicked: { menu.close(); menu.target.selectAll() } }
+        }
+        Repeater {
+            model: [["查找终端","Ctrl+F"],["保存日志…","Ctrl+S"],["打开上次保存位置","Ctrl+O"],["清空当前屏幕","Ctrl+Shift+C"]]
+            delegate: ItemDelegate {
+                width: menu.availableWidth; height: 38
+                enabled: !!menu.target
+                opacity: enabled ? 1 : 0.45
+                background: Rectangle { radius: 8; color: parent.hovered || parent.down ? theme.raised : "transparent" }
+                Text { x: 10; anchors.verticalCenter: parent.verticalCenter; text: modelData[0]; color: theme.ink }
+                Text { anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
+                       text: modelData[1]; color: theme.muted; font.pixelSize: 13 }
+                onClicked: {
+                    const view = menu.target
+                    menu.close()
+                    if (index === 0) searchBar.openFor(view)
+                    if (index === 1) view.saveLog()
+                    if (index === 2) view.openLogFolder()
+                    if (index === 3) view.clearScreen()
+                }
+            }
+        }
+        Text {
+            color: theme.muted; font.pixelSize: 12
+            text: "日志包含当前屏幕和保留的回滚记录。\nShift + 右键可随时打开此菜单。"
+        }
+    }
+}

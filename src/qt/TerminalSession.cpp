@@ -4,6 +4,7 @@
 #include <QDataStream>
 #include <QFileInfo>
 #include <QTime>
+#include <QSaveFile>
 #include <QJsonDocument>
 #include <QJsonObject>
 
@@ -283,6 +284,18 @@ void TerminalSession::readStatus() {
         }
     }
     host_.setReadChannel(QProcess::StandardOutput);
+}
+
+void TerminalSession::clearScreen() {
+    model_.ClearCurrentScreen();
+    emit modelChanged();
+}
+
+bool TerminalSession::exportLog(const QString& path, bool timestamps) const {
+    QSaveFile output(path);
+    if (!output.open(QIODevice::WriteOnly)) return false;
+    const auto bytes = QString::fromStdWString(model_.PlainText(timestamps)).toUtf8();
+    return output.write(bytes) == bytes.size() && output.commit();
 }
 
 void TerminalSession::observeDirectory() {

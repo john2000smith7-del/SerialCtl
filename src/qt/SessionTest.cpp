@@ -4,6 +4,8 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QThread>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QDebug>
 
 template<class Condition>
@@ -38,6 +40,16 @@ int main(int argc, char** argv) {
         qCritical() << "UTF-8 receive failed" << session.status();
         return 3;
     }
+    QTemporaryDir logs;
+    const QString path = logs.filePath("回环.log");
+    if (!logs.isValid() || !session.exportLog(path, false)) return 17;
+    QFile log(path);
+    if (!log.open(QIODevice::ReadOnly) || log.readAll() != QStringLiteral("SerialCtl 回环").toUtf8()) return 18;
+    log.close();
+    if (session.exportLog(logs.path(), true) || !session.exportLog(path, true)) return 19;
+    if (!log.open(QIODevice::ReadOnly) ||
+        !log.readAll().endsWith(QStringLiteral(" SerialCtl 回环").toUtf8())) return 20;
+    log.close();
     session.resize(104, 30);
     session.send("keyboard");
     QByteArray received;
@@ -111,5 +123,7 @@ int main(int argc, char** argv) {
         qCritical() << "Remote disconnect not detected";
         return 5;
     }
+    session.clearScreen();
+    if (!session.model().LineText(session.model().CursorDisplayLine()).empty()) return 21;
     return 0;
 }

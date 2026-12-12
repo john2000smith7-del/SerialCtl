@@ -1,5 +1,9 @@
 #include "TerminalView.h"
 #include <QClipboard>
+#include <QDesktopServices>
+#include <QFileDialog>
+#include <QSettings>
+#include <QStandardPaths>
 #include <QMessageBox>
 #include <QPointer>
 #include <QGuiApplication>
@@ -36,6 +40,8 @@ TerminalView::TerminalView() {
     setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
     setFlag(ItemAcceptsInputMethod);
     setClip(true);
+    searchTimer_.setSingleShot(true);
+    connect(&searchTimer_, &QTimer::timeout, this, &TerminalView::refreshSearch);
     connect(this, &QQuickItem::visibleChanged, this, [this] { if (isVisible()) update(); });
     connect(this, &QQuickItem::activeFocusChanged, this, [this] { update(); });
     // Keep the grid stable during the sidebar transition. Reflow only on settle.
@@ -43,17 +49,138 @@ TerminalView::TerminalView() {
     resizeTimer_.setInterval(55);
     connect(&resizeTimer_, &QTimer::timeout, this, [this] {
         if (session_)
-            session_->resize(std::max(1, (int(width()) - Gutter - 24) / CellWidth),
+            session_->resize(std::max(1, (int(width()) - gutter() - 24) / CellWidth),
                              std::max(1, (int(height()) - 32) / Row));
     });
+}
+
+TerminalView::~TerminalView() {
+    searchWorker_.Stop();
+}
+
+void TerminalView::setTimestamps(bool enabled) {
+    if (timestamps_ == enabled) return;
+    timestamps_ = enabled;
+    resizeTimer_.start();
+    update();
+    emit timestampsChanged();
+}
+
+QString TerminalView::searchCount() const {
+    if (query_.isEmpty()) return {};
+    if (!matches_) return QStringLiteral("…");
+    if (matches_->empty()) return tr("无匹配");
+    return QStringLiteral("%1 / %2").arg(current_ + 1).arg(matches_->size());
+}
+
+void TerminalView::findText(const QString& query) {
+    if (query == query_) return;
+    searchTimer_.stop();
+    searchWorker_.Cancel();
+    query_ = query;
+    matches_.reset();
+    current_ = -1;
+    ++generation_;
+    if (!query_.isEmpty()) searchTimer_.start(90);
+    emit searchChanged();
+    update();
+}
+
+void TerminalView::refreshSearch() {
+    if (!session_ || query_.isEmpty() || !isVisible()) return;
+    searchWorker_.Start([this] {
+        QMetaObject::invokeMethod(this, &TerminalView::acceptSearch, Qt::QueuedConnection);
+    });
+    searchWorker_.Submit(TerminalSearchEngine::CaptureSnapshot(
+        session_->model(), session_, ++generation_, query_.toStdWString()));
+}
+
+void TerminalView::acceptSearch() {
+    const auto result = searchWorker_.ConsumeResult();
+    if (!result || !session_ || result->owner != session_ || result->generation != generation_) return;
+    if (result->modelRevision != session_->model().Revision()) {
+        if (!searchTimer_.isActive()) searchTimer_.start(120);
+        return;
+    }
+    const bool initial = current_ < 0 || !matches_ || matches_->empty();
+    const auto previous = current_ >= 0 ? (*matches_)[current_].startLine : size_t(topLine());
+    matches_ = result->matches;
+    if (initial || current_ >= int(matches_->size()) || (*matches_)[current_].startLine != previous)
+        current_ = TerminalSearchEngine::InitialMatchIndex(*matches_, previous);
+    if (initial && current_ >= 0) revealMatch();
+    else { emit searchChanged(); update(); }
+}
+
+void TerminalView::stepSearch(int delta) {
+    if (!matches_ || matches_->empty()) return;
+    current_ = TerminalSearchEngine::StepMatchIndex(current_, matches_->size(), delta);
+    revealMatch();
+}
+
+void TerminalView::revealMatch() {
+    const int row = int((*matches_)[current_].startLine);
+    const int rows = session_->model().Rows();
+    if (row < topLine() || row >= topLine() + rows) scrollTo(std::max(0, row - rows / 2));
+    emit searchChanged();
+    update();
+}
+
+bool TerminalView::matchAtTop() const {
+    return session_ && current_ >= 0 && int((*matches_)[current_].startLine) < topLine() + 2;
+}
+
+void TerminalView::selectAll() {
+    const auto& model = session_->model();
+    if (!model.DisplayLineCount()) return;
+    start_ = model.CaptureAnchor(0);
+    end_ = model.CaptureAnchor(model.DisplayLineCount() - 1, model.Columns() - 1);
+    update();
+}
+
+void TerminalView::clearScreen() {
+    start_.reset();
+    end_.reset();
+    reading_.reset();
+    session_->clearScreen();
+}
+
+static QString settingsPath() {
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/qt-ui.ini";
+}
+
+void TerminalView::saveLog() {
+    QPointer<TerminalView> view(this);
+    QPointer<TerminalSession> owner(session_);
+    QSettings settings(settingsPath(), QSettings::IniFormat);
+    QDir dir(settings.value("logDirectory", QDir::homePath()).toString());
+    if (!dir.exists()) dir = QDir::home();
+    const QString path = QFileDialog::getSaveFileName(nullptr, tr("保存终端日志"),
+        dir.filePath(tr("SerialCtl-会话日志.log")), tr("日志文件 (*.log);;文本文件 (*.txt);;所有文件 (*)"));
+    if (path.isEmpty() || !view || !owner || view->session() != owner || !view->isVisible()) return;
+    if (!owner->exportLog(path, timestamps_)) {
+        emit notice(tr("日志保存失败，请检查文件路径和写入权限"));
+        return;
+    }
+    settings.setValue("logDirectory", QFileInfo(path).absolutePath());
+    emit notice(tr("已保存当前终端及回滚记录"));
+}
+
+void TerminalView::openLogFolder() {
+    const auto path = QSettings(settingsPath(), QSettings::IniFormat).value("logDirectory").toString();
+    if (path.isEmpty() || !QFileInfo(path).isDir() || !QDesktopServices::openUrl(QUrl::fromLocalFile(path)))
+        emit notice(tr("上次保存位置不可用，请先保存日志"));
 }
 
 void TerminalView::setSession(TerminalSession* session) {
     if (session_ == session) return;
     if (session_) disconnect(session_, nullptr, this, nullptr);
+    findText({});
     session_ = session;
     if (session_) {
-        connect(session_, &TerminalSession::modelChanged, this, [this] { if (isVisible()) update(); });
+        connect(session_, &TerminalSession::modelChanged, this, [this] {
+            if (!query_.isEmpty() && !searchTimer_.isActive()) searchTimer_.start(160);
+            if (isVisible()) update();
+        });
         connect(session_, &TerminalSession::stateChanged, this, [this] {
             if (session_->connecting()) {
                 reading_.reset();
@@ -92,13 +219,14 @@ int TerminalView::topLine() const {
 void TerminalView::scrollTo(int line) {
     if (line >= lastTop()) reading_.reset();
     else reading_ = session_->model().CaptureAnchor(std::max(0, line));
+    if (current_ >= 0) emit searchChanged();
     update();
 }
 
 TerminalView::Anchor TerminalView::hit(QPointF point) const {
     const auto& model = session_->model();
     int row = std::clamp((int(point.y()) - 16) / Row, 0, model.Rows() - 1);
-    int col = std::clamp((int(point.x()) - Gutter) / CellWidth, 0, model.Columns() - 1);
+    int col = std::clamp((int(point.x()) - gutter()) / CellWidth, 0, model.Columns() - 1);
     return model.CaptureAnchor(topLine() + row, col);
 }
 
@@ -123,6 +251,9 @@ void TerminalView::paint(QPainter* p) {
         last = model.LocateAnchor(*end_);
         if (first > last) std::swap(first, last);
     }
+    const auto spans = matches_ ? TerminalSearchEngine::CollectVisibleHighlights(
+        *matches_, current_, top, top + model.Rows()) : std::vector<TerminalSearchHighlightSpan>{};
+    auto span = spans.begin();
     for (int row = 0; row < model.Rows(); ++row) {
         const size_t index = top + row;
         if (index >= model.DisplayLineCount()) break;
@@ -130,8 +261,8 @@ void TerminalView::paint(QPainter* p) {
         const int y = 16 + row * Row;
         p->setFont(stamp);
         p->setPen(dark_ ? QColor("#98989d") : QColor("#74877e"));
-        if (!model.AlternateScreen())
-            p->drawText(QRect(6, y, Gutter - 18, Row), Qt::AlignVCenter | Qt::AlignRight,
+        if (timestamps_ && !model.AlternateScreen())
+            p->drawText(QRect(6, y, gutter() - 18, Row), Qt::AlignVCenter | Qt::AlignRight,
                         QString::fromStdWString(line.timestamp));
         for (int col = 0; col < int(line.cells.size()); ++col) {
             const auto& cell = line.cells[col];
@@ -139,15 +270,21 @@ void TerminalView::paint(QPainter* p) {
             const auto& style = cell.attributes;
             const bool selected = start_ && end_ && first <= Cell(index,col) && Cell(index,col) <= last;
             const bool wide = col + 1 < int(line.cells.size()) && line.cells[col+1].continuation;
-            QRect rect(Gutter + col * CellWidth, y, wide ? CellWidth * 2 : CellWidth, Row);
+            QRect rect(gutter() + col * CellWidth, y, wide ? CellWidth * 2 : CellWidth, Row);
             auto fg = ink(style.foreground, text, dark_, style.bold);
             auto bg = ink(style.background, base, dark_);
             if (style.inverse) std::swap(fg, bg);
-            if (selected) {
+            while (span != spans.end() && (span->line < index ||
+                   (span->line == index && span->endColumn <= col))) ++span;
+            const bool match = span != spans.end() && span->line == index && span->startColumn <= col;
+            if (match) {
+                bg = QColor(span->current ? "#ffb357" : "#ffed9a");
+                fg = QColor("#252014");
+            } else if (selected) {
                 bg = QColor("#235a47");
                 fg = Qt::white;
             }
-            if (selected || style.inverse || style.background.kind != TerminalColor::Kind::Default)
+            if (match || selected || style.inverse || style.background.kind != TerminalColor::Kind::Default)
                 p->fillRect(rect, bg);
             if (cell.character == L' ') continue;
             font.setBold(style.bold);
@@ -157,7 +294,7 @@ void TerminalView::paint(QPainter* p) {
             p->drawText(rect, Qt::AlignCenter | Qt::TextDontClip, QString::fromWCharArray(&cell.character, 1));
         }
         if (hasActiveFocus() && session_->connected() && index == model.CursorDisplayLine() && model.CursorVisible())
-            p->fillRect(Gutter + model.CursorColumn() * CellWidth, y + Row - 3, CellWidth, 2, text);
+            p->fillRect(gutter() + model.CursorColumn() * CellWidth, y + Row - 3, CellWidth, 2, text);
     }
     if (lastTop()) {
         const int track = int(height()) - 16;
@@ -177,6 +314,7 @@ void TerminalView::copy() {
 }
 
 void TerminalView::paste() {
+    if (!session_ || !session_->connected()) return;
     auto data = QGuiApplication::clipboard()->text().toUtf8();
     if (data.isEmpty()) return;
     if (session_->cmd()) {
@@ -204,7 +342,9 @@ void TerminalView::paste() {
 void TerminalView::mousePressEvent(QMouseEvent* event) {
     forceActiveFocus();
     if (event->button() == Qt::RightButton) {
-        paste();
+        if (!rightPaste_ || event->modifiers().testFlag(Qt::ShiftModifier))
+            emit menuRequested(event->x(), event->y());
+        else paste();
         return;
     }
     scrolling_ = lastTop() && event->x() >= width() - 16;
@@ -248,6 +388,15 @@ void TerminalView::keyPressEvent(QKeyEvent* event) {
     const auto& model = session_->model();
     const auto flags = event->modifiers();
     const int key = event->key();
+    if (key == Qt::Key_Menu || (key == Qt::Key_F10 && flags == Qt::ShiftModifier))
+        return emit menuRequested(12,12);
+    if (flags == Qt::ControlModifier && key == Qt::Key_F) return emit searchRequested();
+    if (flags == Qt::ControlModifier && key == Qt::Key_S) return saveLog();
+    if (flags == Qt::ControlModifier && key == Qt::Key_O) return openLogFolder();
+    if (flags == (Qt::ControlModifier | Qt::ShiftModifier)) {
+        if (key == Qt::Key_T) { if (!event->isAutoRepeat()) emit toggleTimestamps(); return; }
+        if (key == Qt::Key_C) { if (!event->isAutoRepeat()) clearScreen(); return; }
+    }
     if (event->matches(QKeySequence::Copy) && end_) return copy();
     if ((key == Qt::Key_V && flags == (Qt::ControlModifier | Qt::ShiftModifier)) ||
         (key == Qt::Key_Insert && flags == Qt::ShiftModifier)) return paste();

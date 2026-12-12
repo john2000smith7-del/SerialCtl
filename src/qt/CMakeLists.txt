@@ -33,6 +33,7 @@ target_link_libraries(serialctl-qt PRIVATE qt_sessions qt_notebook Qt5::Core Qt5
 
 if(WIN32)
     set_target_properties(serialctl-qt PROPERTIES WIN32_EXECUTABLE ON)
+    target_compile_definitions(serialctl-qt PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0601)
     add_executable(serialctl-telnet
         ../sftp/SftpClient.cpp ../sftp/SftpModel.cpp ../sftp/SftpController.cpp
         TelnetHost.cpp SftpBridge.h SshVault.h NotebookRun.h SessionProtocol.h CmdInput.h

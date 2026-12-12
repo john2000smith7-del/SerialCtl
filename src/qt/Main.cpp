@@ -6,6 +6,7 @@
 #include <QApplication>
 #include <QMessageBox>
 #include <QStandardPaths>
+#include <QSettings>
 #include "Notebook.h"
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -71,8 +72,23 @@ int main(int argc, char** argv) {
     engine.addImageProvider("utility", new UtilityIcons);
     engine.rootContext()->setContextProperty(QStringLiteral("sessions"), &sessions);
     engine.rootContext()->setContextProperty(QStringLiteral("uiFontFamily"), family);
+    QSettings settings(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/qt-ui.ini",
+                       QSettings::IniFormat);
+    QVariantMap initial;
+    for (auto key : {"timestamps", "rightPaste", "collapsed", "leftCollapsed"})
+        initial.insert(key, settings.value(key, key == QStringLiteral("timestamps") || key == QStringLiteral("rightPaste")).toBool());
+    initial.insert("themeMode", qBound(0, settings.value("themeMode", 0).toInt(), 2));
+    initial.insert("preferredLeft", qBound(178, settings.value("preferredLeft", 178).toInt(), 360));
+    initial.insert("preferredWidth", qBound(260, settings.value("preferredWidth", 348).toInt(), 650));
+    engine.setInitialProperties(initial);
     engine.load(QUrl(QStringLiteral("qrc:/qml/Main.qml")));
     if (engine.rootObjects().isEmpty())
         return 1;
+    auto* root = engine.rootObjects().first();
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, root, [&settings,root,initial] {
+        for (auto it = initial.cbegin(); it != initial.cend(); ++it)
+            settings.setValue(it.key(), root->property(it.key().toLatin1().constData()));
+        settings.sync();
+    });
     return app.exec();
 }
