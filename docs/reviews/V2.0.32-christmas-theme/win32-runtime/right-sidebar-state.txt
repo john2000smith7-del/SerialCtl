@@ -1,0 +1,1 @@
+RightPanelCollapsed=0 (expanded) -> 1 (collapsed) -> 0 (reexpanded)
