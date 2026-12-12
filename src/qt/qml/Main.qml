@@ -229,7 +229,7 @@ ApplicationWindow {
                     Icon {
                         x: 10
                         y: 12
-                        glyph: channel.cmd ? 4 : channel.serial ? 1 : 2
+                        glyph: channel.ssh ? 0 : channel.cmd ? 4 : channel.serial ? 1 : 2
                         toolbar: true
                         white: chosen || theme.dark
                         width: 24

@@ -13,7 +13,7 @@ namespace serialctl::qt {
 // next to its queue. Only the Qt UI owns the inter-step timer.
 class NotebookRun {
 public:
-    explicit NotebookRun(QueuedConnection& connection, bool cmd) : connection_(connection), cmd_(cmd) {}
+    explicit NotebookRun(QueuedConnection& connection, bool cmd, bool ssh) : connection_(connection), cmd_(cmd), ssh_(ssh) {}
     ~NotebookRun() { cancel(); }
 
     void begin(const std::wstring& text, unsigned start, unsigned end, unsigned interval) {
@@ -31,7 +31,7 @@ public:
         const auto now = GetTickCount64();
         if (fingerprint == previous_ && now - previousAt_ < std::max<DWORD>(350, GetDoubleClickTime()))
             return done(L"已忽略重复提交");
-        if (!macro_.BeginPlan(std::move(plan), Session, CP_UTF8, cmd_ ? L"\r\n" : L"\r"))
+        if (!macro_.BeginPlan(std::move(plan), Session, CP_UTF8, cmd_ ? L"\r\n" : ssh_ ? L"\n" : L"\r"))
             return done(L"无法建立发送计划");
         previous_ = std::move(fingerprint);
         previousAt_ = now;
@@ -85,7 +85,7 @@ private:
     }
     static constexpr std::uint64_t Session = 1;
     QueuedConnection& connection_;
-    bool cmd_;
+    bool cmd_, ssh_;
     CommandMacroController macro_;
     std::shared_ptr<std::atomic_bool> permit_;
     std::wstring previous_;

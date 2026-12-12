@@ -6,9 +6,38 @@ Popup {
     property int mode: 2
     readonly property bool ssh: mode === 0
     readonly property bool serial: mode === 1
+    property var retry: null
+    property string message: ""
+    readonly property bool remembered: remember.checked && !retry && sessions.history.some(function(row) {
+        return row.host === host.text.trim().toLowerCase() && row.port === Number(port.text) && row.user === user.text.trim()
+    })
     signal connected()
+    Connections {
+        target: sessions.current
+        function onPasswordNeeded(server, number, login, save, reason) {
+            if (box.visible) return
+            box.showFor(0)
+            box.retry = sessions.current
+            host.text = server
+            port.text = String(number)
+            user.text = login
+            remember.checked = save
+            box.message = reason
+            password.input.forceActiveFocus()
+        }
+    }
+    function resetIdentity() {
+        history.index = 0
+        password.text = ""
+        retry = null
+        message = ""
+    }
     function showFor(kind) {
         mode = kind
+        resetIdentity()
+        user.text = ""
+        remember.checked = true
+        if (ssh) sessions.refreshHistory()
         host.text = "127.0.0.1"
         port.text = ssh ? "22" : "23"
         if (serial) sessions.refreshPorts()
@@ -31,14 +60,56 @@ Popup {
         y: 23
         ConnectionChoice {
             visible: box.ssh
+            id: history
             label: "历史连接"
             width: 305
-            model: ["历史连接…"]
-            enabled: false
+            model: ["历史连接…"].concat(sessions.history.map(function(row) {
+                return row.user + "@" + row.host + ":" + row.port
+            }))
+            input.onActivated: {
+                box.message = ""
+                box.retry = null
+                password.text = ""
+                if (index < 1) return
+                const row = sessions.history[index - 1]
+                host.text = row.host
+                port.text = String(row.port)
+                user.text = row.user
+                connectButton.forceActiveFocus()
+            }
         }
-        Tool { visible: box.ssh; x: 332; y: 22; glyph: 3; enabled: false; hint: "删除历史连接" }
+        Tool {
+            visible: box.ssh; x: 332; y: 22; glyph: 3
+            enabled: history.index > 0
+            hint: "删除历史连接及已保存的密码"
+            onClicked: removal.open()
+        }
+        Popup {
+            id: removal
+            width: 370; height: 134; y: 85; padding: 16; focus: true; modal: true
+            background: Rectangle { color: theme.panel; radius: 10; border.color: theme.border }
+            Column {
+                spacing: 8
+                Text { text: "删除这条连接和已保存的密码？"; color: theme.ink }
+                Text { text: history.input.currentText; textFormat: Text.PlainText; width: 330; elide: Text.ElideMiddle; color: theme.muted }
+                Row {
+                    spacing: 18
+                    Tool { label: "取消"; width: 155; selected: true; onClicked: removal.close() }
+                    Tool {
+                        label: "删除"; ink: theme.danger; width: 155
+                        onClicked: {
+                            sessions.forget(history.index - 1)
+                            box.resetIdentity()
+                            user.text = ""
+                            removal.close()
+                        }
+                    }
+                }
+            }
+        }
         ConnectionField {
             id: host
+            input.onTextEdited: box.resetIdentity()
             y: box.ssh ? 72 : 0
             label: "主机"
             input.maximumLength: 253
@@ -46,6 +117,7 @@ Popup {
         }
         ConnectionField {
             id: port
+            input.onTextEdited: box.resetIdentity()
             x: 198
             y: host.y
             label: "端口"
@@ -57,6 +129,7 @@ Popup {
         }
         ConnectionField {
             id: user
+            input.onTextEdited: box.resetIdentity()
             visible: box.ssh
             y: 144
             label: "用户名"
@@ -70,19 +143,21 @@ Popup {
             y: 144
             label: "密码"
             input.echoMode: TextInput.Password
-            input.readOnly: true
+            input.maximumLength: 1024
+            input.placeholderText: box.remembered ? "已保存，留空直接登录" : ""
+            input.onAccepted: if (connectButton.enabled) connectButton.clicked()
         }
         CheckBox {
+            id: remember
             visible: box.ssh
             y: 215
             leftPadding: 0
-            enabled: false
             checked: true
             text: "成功后保存连接"
             palette.windowText: theme.ink
             indicator: Rectangle {
-                width: 16; height: 16; y: (parent.height-height)/2; radius: 2; color: theme.accent
-                Text { anchors.centerIn: parent; text: "✓"; color: "white" }
+                width: 16; height: 16; y: (parent.height-height)/2; radius: 2; color: remember.checked ? theme.accent : theme.field; border.color: theme.accent
+                Text { anchors.centerIn: parent; visible: remember.checked; text: "✓"; color: "white" }
             }
         }
     }
@@ -122,7 +197,7 @@ Popup {
         x: 21; y: box.height - 87
         color: theme.danger
         font.pixelSize: 13
-        text: box.serial ? sessions.scanError : box.ssh ? "SSH 主机核验尚未接入，登录暂不可用" :
+        text: box.serial ? sessions.scanError : box.ssh ? box.message || sessions.historyError :
               !root.terminalSession.available ? "未找到可用的 Telnet 组件" : ""
     }
     Tool {
@@ -143,13 +218,18 @@ Popup {
         ink: enabled ? theme.ink : theme.muted
         enabled: box.serial ? sessions.ports.length > 0 && device.index >= 0 &&
                               /^[1-9][0-9]*$/.test(baud.input.editText) && Number(baud.input.editText) <= 2147483647
-                            : !box.ssh && root.terminalSession.available && host.text.trim().length > 0 &&
+                            : (!box.ssh || (user.text.trim().length > 0 && !/[\s@]/.test(host.text.trim()) &&
+                              (password.text.length > 0 || box.remembered))) &&
+                              root.terminalSession.available && host.text.trim().length > 0 &&
                               !host.text.trim().startsWith("-") && port.input.acceptableInput
         onClicked: {
             if (box.serial) {
                 if (!sessions.openSerial(device.index, Number(baud.input.editText), bits.index + 5,
                                          parity.index, stop.index, flow.index)) return
-            } else if (!box.ssh) sessions.openTelnet(host.text, Number(port.text))
+            } else if (box.ssh) {
+                sessions.openSsh(host.text, Number(port.text), user.text, password.text, remember.checked, box.retry)
+                password.text = ""
+            } else sessions.openTelnet(host.text, Number(port.text))
             box.close()
             box.connected()
         }

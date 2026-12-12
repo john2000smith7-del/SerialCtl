@@ -17,6 +17,7 @@ namespace serialctl::qt {
 class TerminalSession : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool available READ available CONSTANT)
+    Q_PROPERTY(bool ssh READ ssh NOTIFY stateChanged)
     Q_PROPERTY(bool serial READ serial NOTIFY stateChanged)
     Q_PROPERTY(bool cmd READ cmd NOTIFY stateChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY stateChanged)
@@ -30,6 +31,7 @@ public:
     ~TerminalSession() override;
 
     bool available() const;
+    bool ssh() const { return !user_.isEmpty(); }
     bool serial() const { return !serialArgs_.isEmpty(); }
     bool cmd() const { return cmd_; }
     bool connected() const { return connected_; }
@@ -43,6 +45,8 @@ public:
 
     Q_INVOKABLE void connectTelnet(const QString& host, int port);
     void connectCmd();
+    void connectSsh(const QString& host, int port, const QString& user, const QString& password, bool save);
+    void answerIdentity(bool accept);
     void connectSerial(const QStringList& settings, const QString& label);
     static void launch(QProcess& process, const QStringList& args);
     void disconnectSession();
@@ -55,10 +59,16 @@ public:
 
 signals:
     void stateChanged();
+    void identityChanged(const QString& previous, const QString& next);
+    void passwordNeeded(const QString& host, int port, const QString& user, bool save, const QString& reason);
     void modelChanged();
 
 private:
-    void start();
+    void start(const QString& password = {});
+    QString user_;
+    bool save_ = false;
+    bool verifying_ = false;
+    bool retry_ = false;
     CmdLineEditor draft_;
     bool cmd_ = false;
     struct KeyStroke { int key; QString text; Qt::KeyboardModifiers flags; };

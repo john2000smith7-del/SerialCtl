@@ -2,6 +2,7 @@
 // Binary stdin framing is defined in SessionProtocol.h.
 // stdout: decoded UTF-8. stderr: connection state and diagnostics.
 #include "SerialConnection.h"
+#include "SshVault.h"
 #include "SerialPorts.h"
 #include "CmdConnection.h"
 #include "CmdConsoleBridge.h"
@@ -18,7 +19,28 @@
 
 using namespace serialctl;
 
-static int run(std::unique_ptr<IConnection> transport, bool cmd = false) {
+struct SshLogin {
+    serialctl::qt::SshVault vault;
+    std::wstring password;
+    bool save;
+    void clear() {
+        if (!password.empty()) SecureZeroMemory(password.data(), password.size()*sizeof(wchar_t));
+        password.clear();
+    }
+    ~SshLogin() { clear(); }
+};
+
+static bool confirmIdentity(const HostKeyChallenge& challenge) {
+    if (challenge.reason == HostKeyReason::FirstConnection && challenge.previousFingerprint.empty())
+        return true;
+    nlohmann::json keys = {{"old", WideToMultiByte(challenge.previousFingerprint, CP_UTF8)},
+                           {"next", WideToMultiByte(challenge.fingerprint, CP_UTF8)}};
+    std::fprintf(stderr, "VERIFY %s\n", keys.dump().c_str());
+    std::fflush(stderr);
+    return std::fgetc(stdin) == 'Y';
+}
+
+static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogin* login = nullptr) {
     TerminalDecoder decoder;
     QueuedConnection connection(std::move(transport));
     std::wstring error;
@@ -37,13 +59,21 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false) {
         }
     };
     if (!connection.Start(receive, status, error)) {
-        status(error, true);
+        if (login && IsPuttyAuthenticationFailure(error)) std::fputs("AUTH_FAILED\n", stderr);
+        else status(error, true);
         return 1;
     }
+    bool saveFailed = false;
+    if (login) {
+        if (!connection.IsAuthenticated()) return 1;
+        if (login->save) saveFailed = !login->vault.save(login->password);
+        login->clear();
+    }
     std::fputs("CONNECTED\n", stderr);
+    if (saveFailed) std::fputs("SAVE_FAILED\n", stderr);
     std::fflush(stderr);
     namespace wire = serialctl::qt::protocol;
-    serialctl::qt::NotebookRun notebook(connection, cmd);
+    serialctl::qt::NotebookRun notebook(connection, cmd, login != nullptr);
     std::uint32_t length;
     while (std::fread(&length, sizeof length, 1, stdin) == 1) {
         if (cmd && length == wire::Interrupt) {
@@ -130,6 +160,31 @@ static int openSerial(wchar_t** args) {
     return run(std::make_unique<SerialConnection>(config));
 }
 
+static int openSsh(wchar_t** args) {
+    const std::wstring host = args[2], user = args[4];
+    const auto port = std::wcstol(args[3], nullptr, 10);
+    if (host.empty() || host.front() == L'-' || host.size() > 253 ||
+        host.find_first_of(L" \r\n\t@") != std::wstring::npos ||
+        port < 1 || port > 65535 || user.empty() || user.size() > 128) return 2;
+    SshLogin login{{host, static_cast<unsigned>(port), user}, {}, std::wstring(args[7]) == L"1"};
+    std::uint32_t size = 0;
+    if (std::fread(&size, sizeof size, 1, stdin) != 1 || size > 4096) return 2;
+    if (size) {
+        Bytes bytes(size);
+        const bool complete = std::fread(bytes.data(), 1, size, stdin) == size;
+        if (complete) login.password = MultiByteToWide(bytes.data(), bytes.size(), CP_UTF8);
+        SecureZeroMemory(bytes.data(), bytes.size());
+        if (!complete || login.password.empty()) return 2;
+    } else if (!login.save || !login.vault.load(login.password)) {
+        std::fputs("NEED_PASSWORD\n", stderr);
+        return 1;
+    }
+    if (login.password.find_first_of(L"\r\n") != std::wstring::npos ||
+        login.password.find(L'\0') != std::wstring::npos) return 2;
+    return run(std::make_unique<PlinkConnection>(host, static_cast<unsigned short>(port), user, login.password,
+        int(std::wcstol(args[5], nullptr, 10)), int(std::wcstol(args[6], nullptr, 10)), confirmIdentity), false, &login);
+}
+
 int main() {
     int count = 0;
     auto args = CommandLineToArgvW(GetCommandLineW(), &count);
@@ -138,6 +193,16 @@ int main() {
         return RunCmdConsoleBridge();
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
+    if (count == 8 && std::wstring(args[1]) == L"--ssh") return openSsh(args);
+    if (count == 5 && std::wstring(args[1]) == L"--forget-ssh") {
+        serialctl::qt::SshVault vault(args[2], std::wcstoul(args[3], nullptr, 10), args[4]);
+        if (!vault.forget()) return 1;
+    }
+    if ((count == 2 && std::wstring(args[1]) == L"--ssh-history") ||
+        (count == 5 && std::wstring(args[1]) == L"--forget-ssh")) {
+        const auto json = serialctl::qt::SshVault::history().dump();
+        return std::fwrite(json.data(), 1, json.size(), stdout) == json.size() ? 0 : 1;
+    }
     if (count == 2 && std::wstring(args[1]) == L"--ports") return listPorts();
     if (count == 8 && std::wstring(args[1]) == L"--serial") return openSerial(args);
     if (count == 2 && std::wstring(args[1]) == L"--cmd") {

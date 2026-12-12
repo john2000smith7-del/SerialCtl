@@ -34,7 +34,7 @@ target_link_libraries(serialctl-qt PRIVATE qt_sessions qt_notebook Qt5::Core Qt5
 if(WIN32)
     set_target_properties(serialctl-qt PROPERTIES WIN32_EXECUTABLE ON)
     add_executable(serialctl-telnet
-        TelnetHost.cpp NotebookRun.h SessionProtocol.h CmdInput.h
+        TelnetHost.cpp SshVault.h NotebookRun.h SessionProtocol.h CmdInput.h
         ../connections/SerialConnection.cpp ../connections/SerialDevice.cpp ../connections/SerialPorts.cpp
         ../connections/CmdConnection.cpp ../connections/CmdConsoleBridge.cpp
         ../network/SessionService.cpp
@@ -53,7 +53,7 @@ if(WIN32)
         "${SERIALCTL_SOURCE_DIR}/xfer"
     )
     target_compile_definitions(serialctl-telnet PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0601)
-    target_link_libraries(serialctl-telnet PRIVATE ws2_32 shell32 advapi32 ole32 setupapi)
+    target_link_libraries(serialctl-telnet PRIVATE ws2_32 shell32 advapi32 ole32 setupapi crypt32)
     if(CMAKE_SIZEOF_VOID_P EQUAL 8)
         set(putty_arch x64)
     else()
@@ -72,9 +72,19 @@ if(MSVC)
     target_compile_options(serialctl-qt PRIVATE /utf-8)
 endif()
 
-option(SERIALCTL_QT_TESTS "Build notebook, Telnet and CMD integration tests" OFF)
+option(SERIALCTL_QT_TESTS "Build Qt integration tests" OFF)
 if(SERIALCTL_QT_TESTS)
     enable_testing()
+    if(WIN32)
+        add_executable(qt_ssh_vault_test SshVaultTest.cpp)
+        target_include_directories(qt_ssh_vault_test PRIVATE ../platform ../../third_party/json)
+        target_compile_definitions(qt_ssh_vault_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0601)
+        target_link_libraries(qt_ssh_vault_test PRIVATE advapi32 crypt32)
+        if(MSVC)
+            target_compile_options(qt_ssh_vault_test PRIVATE /utf-8)
+        endif()
+        add_test(NAME qt_ssh_vault COMMAND qt_ssh_vault_test)
+    endif()
     add_executable(qt_notebook_test NotebookTest.cpp)
     target_link_libraries(qt_notebook_test PRIVATE qt_notebook)
     if(MSVC)

@@ -3,6 +3,7 @@
 
 #include <QFontDatabase>
 #include <QApplication>
+#include <QMessageBox>
 #include <QStandardPaths>
 #include "Notebook.h"
 #include <QQmlApplicationEngine>
@@ -45,6 +46,21 @@ int main(int argc, char** argv) {
     }
 
     serialctl::qt::SessionList sessions;
+    QObject::connect(&sessions, &serialctl::qt::SessionList::challenge, &app,
+        [](serialctl::qt::TerminalSession* session, const QString& previous, const QString& next) {
+            auto* prompt = new QMessageBox(QMessageBox::Warning, QStringLiteral("核对 SSH 主机身份"),
+                QStringLiteral("服务器 %1 的身份需要重新核验。请通过独立渠道核对新指纹后再继续。"
+                               "\n\n原指纹\n%2\n\n新指纹\n%3\n\n是否信任新指纹？")
+                    .arg(session->address(), previous, next), QMessageBox::Yes | QMessageBox::No);
+            prompt->setTextFormat(Qt::PlainText);
+            prompt->setDefaultButton(QMessageBox::No);
+            prompt->setAttribute(Qt::WA_DeleteOnClose);
+            QObject::connect(prompt, &QMessageBox::finished, session, [session](int result) {
+                session->answerIdentity(result == QMessageBox::Yes);
+            });
+            QObject::connect(session, &QObject::destroyed, prompt, &QMessageBox::close);
+            prompt->open();
+        });
     QCoreApplication::setApplicationName("SerialCtl");
     serialctl::qt::Notebook notebook(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
     QQmlApplicationEngine engine;

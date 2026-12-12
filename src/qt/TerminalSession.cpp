@@ -4,6 +4,8 @@
 #include <QDataStream>
 #include <QFileInfo>
 #include <QTime>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 namespace serialctl::qt {
 
@@ -27,6 +29,10 @@ TerminalSession::TerminalSession(QObject* parent) : QObject(parent) {
         readStatus();
         if (connected_ || connecting_) finish(tr("已断开"));
         emit stateChanged();
+        if (retry_) {
+            retry_ = false;
+            emit passwordNeeded(hostName_, port_, user_, save_, status_);
+        }
     });
 }
 
@@ -56,6 +62,7 @@ void TerminalSession::connectTelnet(const QString& host, int port) {
         emit stateChanged();
         return;
     }
+    user_.clear();
     serialArgs_.clear();
     hostName_ = name;
     port_ = port;
@@ -66,6 +73,7 @@ void TerminalSession::connectTelnet(const QString& host, int port) {
 
 void TerminalSession::connectCmd() {
     if (connected_ || connecting_) return;
+    user_.clear();
     serialArgs_.clear();
     cmd_ = true;
     address_ = tr("本地 CMD");
@@ -74,6 +82,7 @@ void TerminalSession::connectCmd() {
 
 void TerminalSession::connectSerial(const QStringList& settings, const QString& label) {
     if (connected_ || connecting_ || settings.size() != 6) return;
+    user_.clear();
     serialArgs_ = QStringList{"--serial"} + settings;
     cmd_ = false;
     address_ = label;
@@ -84,7 +93,26 @@ void TerminalSession::reconnect() {
     if (!address_.isEmpty() && !connected_ && !connecting_) start();
 }
 
-void TerminalSession::start() {
+void TerminalSession::connectSsh(const QString& host, int port, const QString& user,
+                                 const QString& password, bool save) {
+    if (connected_ || connecting_ || user.isEmpty()) return;
+    serialArgs_.clear();
+    cmd_ = false;
+    hostName_ = host;
+    user_ = user;
+    port_ = port;
+    save_ = save;
+    address_ = QStringLiteral("%1@%2:%3").arg(user, host).arg(port);
+    start(password);
+}
+
+void TerminalSession::answerIdentity(bool accept) {
+    if (!verifying_ || !connecting_) return;
+    verifying_ = false;
+    host_.write(accept ? "Y" : "N", 1);
+}
+
+void TerminalSession::start(const QString& password) {
     if (host_.state() != QProcess::NotRunning) {
         status_ = tr("正在断开，请稍后重试");
         emit stateChanged();
@@ -111,7 +139,18 @@ void TerminalSession::start() {
     if (hadSession_) model_.BeginConnection();
     emit modelChanged();
     emit stateChanged();
-    if (serial()) launch(host_, serialArgs_);
+    if (ssh()) {
+        launch(host_, {"--ssh", hostName_, QString::number(port_), user_,
+                       QString::number(model_.Columns()), QString::number(model_.Rows()), save_ ? "1" : "0"});
+        auto secret = password.toUtf8();
+        QByteArray header;
+        QDataStream stream(&header, QIODevice::WriteOnly);
+        stream.setByteOrder(QDataStream::LittleEndian);
+        stream << quint32(secret.size());
+        host_.write(header);
+        if (!secret.isEmpty()) host_.write(secret.constData(), secret.size());
+        secret.fill(0);
+    } else if (serial()) launch(host_, serialArgs_);
     else if (cmd_) launch(host_, {"--cmd"});
     else launch(host_, {hostName_, QString::number(port_), QString::number(model_.Columns()), QString::number(model_.Rows())});
 }
@@ -125,6 +164,7 @@ void TerminalSession::launch(QProcess& process, const QStringList& args) {
 }
 
 void TerminalSession::finish(const QString& reason) {
+    verifying_ = false;
     next_.stop();
     running_ = stopping_ = false;
     deferred_.clear();
@@ -143,7 +183,19 @@ void TerminalSession::readStatus() {
     host_.setReadChannel(QProcess::StandardError);
     while (host_.canReadLine()) {
         const QByteArray line = host_.readLine().trimmed();
-        if (line == "CONNECTED" && connecting_) {
+        if (ssh() && connecting_ && line.startsWith("VERIFY ")) {
+            const auto challenge = QJsonDocument::fromJson(line.mid(7)).object();
+            verifying_ = true;
+            const auto next = challenge["next"].toString();
+            if (next.isEmpty()) answerIdentity(false);
+            else emit identityChanged(challenge["old"].toString(), next);
+        } else if (ssh() && connecting_ && (line == "AUTH_FAILED" || line == "NEED_PASSWORD")) {
+            retry_ = true;
+            finish(line == "AUTH_FAILED" ? tr("认证失败，请输入新密码") : tr("请输入登录密码"));
+        } else if (ssh() && connected_ && line == "SAVE_FAILED") {
+            status_ = tr("SSH 已连接，凭据保存失败");
+            emit stateChanged();
+        } else if (line == "CONNECTED" && connecting_) {
             connecting_ = false;
             connected_ = true;
             hadSession_ = true;

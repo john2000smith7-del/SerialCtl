@@ -7,12 +7,20 @@ class SessionList : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(TerminalSession* current READ current NOTIFY currentChanged)
     Q_PROPERTY(int selected READ selected NOTIFY currentChanged)
+    Q_PROPERTY(QVariantList history READ history NOTIFY historyChanged)
+    Q_PROPERTY(QString historyError READ historyError NOTIFY historyChanged)
     Q_PROPERTY(QStringList ports READ ports NOTIFY portsChanged)
     Q_PROPERTY(bool scanning READ scanning NOTIFY portsChanged)
     Q_PROPERTY(QString scanError READ scanError NOTIFY portsChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY availabilityChanged)
 public:
     SessionList();
+    QVariantList history() const { return history_; }
+    QString historyError() const { return historyError_; }
+    Q_INVOKABLE void refreshHistory();
+    Q_INVOKABLE void forget(int index);
+    Q_INVOKABLE void openSsh(const QString& host, int port, const QString& user, const QString& password,
+                             bool save, TerminalSession* retry);
     QStringList ports() const { return labels_; }
     bool scanning() const { return scanning_; }
     QString scanError() const { return scanError_; }
@@ -32,9 +40,14 @@ public:
     Q_INVOKABLE void closeAll();
 signals:
     void portsChanged();
+    void historyChanged();
+    void challenge(TerminalSession* session, const QString& previous, const QString& next);
     void currentChanged();
     void availabilityChanged();
 private:
+    QProcess historyProcess_;
+    QVariantList history_;
+    QString historyError_;
     QProcess scan_;
     bool scanning_ = false;
     QString scanError_;

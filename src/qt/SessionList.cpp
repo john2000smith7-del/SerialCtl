@@ -7,6 +7,22 @@
 
 namespace serialctl::qt {
 SessionList::SessionList() {
+    connect(&historyProcess_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+            [this](int code, QProcess::ExitStatus status) {
+        const auto doc = QJsonDocument::fromJson(historyProcess_.readAllStandardOutput());
+        if (code || status != QProcess::NormalExit || !doc.isArray())
+            historyError_ = tr("无法读取或更新 SSH 连接记录");
+        else {
+            historyError_.clear();
+            history_ = doc.array().toVariantList();
+        }
+        emit historyChanged();
+    });
+    connect(&historyProcess_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart) return;
+        historyError_ = tr("无法启动 SSH 连接组件");
+        emit historyChanged();
+    });
     connect(&scan_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error != QProcess::FailedToStart) return;
         scanning_ = false;
@@ -45,6 +61,28 @@ SessionList::SessionList() {
     });
 }
 
+void SessionList::refreshHistory() {
+    if (historyProcess_.state() == QProcess::NotRunning)
+        TerminalSession::launch(historyProcess_, {"--ssh-history"});
+}
+
+void SessionList::forget(int index) {
+    if (index < 0 || index >= history_.size() || historyProcess_.state() != QProcess::NotRunning) return;
+    const auto row = history_.at(index).toMap();
+    TerminalSession::launch(historyProcess_, {"--forget-ssh", row["host"].toString(),
+                                             row["port"].toString(), row["user"].toString()});
+}
+
+void SessionList::openSsh(const QString& host, int port, const QString& user, const QString& password,
+                          bool save, TerminalSession* retry) {
+    const auto name = host.trimmed(), account = user.trimmed();
+    if (name.isEmpty() || name.startsWith('-') || name.contains('@') || account.isEmpty() ||
+        port <= 0 || port > 65535 || password.size() > 1024) return;
+    const bool reuse = retry && items_.contains(retry) && retry->ssh() && !retry->connecting() && !retry->connected();
+    if (reuse) select(items_.indexOf(retry));
+    (reuse ? retry : append())->connectSsh(name, port, account, password, save);
+}
+
 void SessionList::refreshPorts() {
     if (scanning_) return;
     names_.clear();
@@ -78,6 +116,9 @@ TerminalSession* SessionList::append() {
     auto* item = new TerminalSession(this);
     item->resize(current()->model().Columns(), current()->model().Rows());
     connect(item, &TerminalSession::stateChanged, this, &SessionList::availabilityChanged);
+    connect(item, &TerminalSession::identityChanged, this, [this,item](const QString& oldKey, const QString& next) {
+        emit challenge(item, oldKey, next);
+    });
     const int row = items_.size();
     beginInsertRows({}, row, row);
     items_.append(item);
