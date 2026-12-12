@@ -24,6 +24,7 @@ public:
         HFONT font = nullptr, smallFont = nullptr;
         PerformanceMetrics* performance = nullptr;
         std::wstring_view emptyHint{};
+        bool christmas = false;
     };
     auto& Metrics() { return controller_.Metrics(); }
     const auto& Metrics() const { return controller_.Metrics(); }
@@ -58,7 +59,7 @@ private:
         size_t anchorLine = 0, focusLine = 0;
         int anchorColumn = 0, focusColumn = 0;
         bool selection = false, newOutput = false, focused = false;
-        bool dark = false, timestamps = false, liveMonitor = false;
+        bool dark = false, timestamps = false, liveMonitor = false, christmas = false;
         int mode = -1;
         HFONT font = nullptr, smallFont = nullptr;
         std::wstring draft;

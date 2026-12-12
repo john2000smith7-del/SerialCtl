@@ -7,6 +7,7 @@
 #include "../power/RemotePowerProtocol.h"
 #include "TerminalViewportGeometry.h"
 #include "UiDialogViewport.h"
+#include "UiChristmasArt.h"
 #include "UiPasswordPrompt.h"
 #include "SshCredentials.h"
 #include "UiPopupMenu.h"
@@ -961,6 +962,7 @@ bool MainWindow::Create(HINSTANCE instance, int showCommand) {
     ApplyDarkTitleBar(window_, darkMode_);
     ShowWindow(window_, showCommand);
     UpdateWindow(window_);
+    if (UiIsChristmas()) aiPet_.StartChristmasOpening();
     return true;
 }
 
@@ -2011,6 +2013,20 @@ LRESULT CALLBACK MainWindow::OverlayListSubclassProc(HWND window, UINT message, 
         RemovePropW(window, L"OverlayScrollVisible");
     } else if (message == WM_PAINT) {
         DrawOverlayScrollbar(window, self->darkMode_);
+        if (window == self->connectionList_ && UiIsChristmas() && !self->leftPanelCollapsed_) {
+            RECT client{}, lastRow{};
+            GetClientRect(window, &client);
+            const int count = static_cast<int>(SendMessageW(window, LB_GETCOUNT, 0, 0));
+            if (count > 0) SendMessageW(window, LB_GETITEMRECT, count - 1, reinterpret_cast<LPARAM>(&lastRow));
+            const int width = Ui::Scale(48), height = Ui::Scale(26);
+            const int bottom = client.bottom - Ui::Gap, left = Ui::Gap;
+            if (left + width + Ui::Gap <= client.right && bottom - height >= lastRow.bottom + Ui::Gap) {
+                if (HDC dc = GetDC(window)) {
+                    UiDrawChristmasArt(dc, ChristmasArt::Holly, {left, bottom - height, left + width, bottom}, .82f);
+                    ReleaseDC(window, dc);
+                }
+            }
+        }
     } else if (message == LB_SETTOPINDEX ||
                (message == WM_KEYDOWN &&
                 (SendMessageW(window, LB_GETTOPINDEX, 0, 0) != prevKeyTop ||
@@ -2477,14 +2493,15 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     case WM_CREATE: {
         wchar_t measure[2]{};
         measurePaint_ = GetEnvironmentVariableW(L"SERIALCTL_UI_METRICS", measure, 2) > 0;
-    }
         ScaleUiMetrics(window_);
-        LoadUiState();
+        const bool useChristmasDefaults = LoadUiState();
         CreateControls();
         LoadCommands();
         RefreshCommandList();
         RefreshConnectionList();
         ApplyTheme();
+        if (useChristmasDefaults) SaveUiState();
+    }
         sessionService_.ObserveInputWithCodePage([this](const std::string &id, const Bytes &bytes,
                                                        const std::string &source, unsigned codePage) {
             // Accepted input is queued for publication before the writer wakes,
@@ -2952,7 +2969,11 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             if (id >= IdSsh && id <= IdTelnet) {
                 OpenConnectionDialog(id - IdSsh);
             }
-            else if (id == IdTheme) { darkMode_ = !darkMode_; ApplyTheme(); }
+            else if (id == IdTheme) {
+                SetThemeMode(UiNextTheme(UiCurrentTheme));
+                ApplyTheme();
+                SaveUiState();
+            }
             else if (id == IdSettings) ShowSettings();
             else if (id == IdUpdateRestart && reinterpret_cast<HWND>(lParam) == updateRestartButton_)
                 InstallStartupUpdate();
@@ -4089,6 +4110,20 @@ void MainWindow::PaintWindow(HDC dc) {
     const RECT toolbar = NavigationFrame(compactNavigation_, compactNavigationWidth_);
     if (RectVisible(dc, &toolbar))
         DrawRoundedBox(dc, toolbar, UiCapsuleRadius(toolbar), colors.panel, UiPanelBorder(darkMode_));
+    if (UiIsChristmas() && !IsWindowVisible(commandHint_)) {
+        const int settingsLeft = client.right - Ui::Gap * 2 - Ui::IconButtonSize * 2;
+        const int updateReserve = readyUpdate_ ? Ui::Scale(UpdateRestartWidth96) + Ui::Gap : 0;
+        const int left = toolbar.right + Ui::Gap;
+        const int right = settingsLeft - updateReserve - Ui::Gap;
+        if (right - left >= Ui::Scale(84)) {
+            const auto top = (toolbar.top + toolbar.bottom - Ui::Scale(38)) / 2;
+            UiDrawChristmasArt(dc, ChristmasArt::Garland,
+                {left, top, std::min<long>(right, left + Ui::Scale(246)), top + Ui::Scale(38)});
+            if (right - left >= Ui::Scale(316))
+                UiDrawChristmasArt(dc, ChristmasArt::Holly,
+                    {right - Ui::Scale(39), top + Ui::Scale(9), right, top + Ui::Scale(29)});
+        }
+    }
 
     const MainLayoutMetrics layout = GetMainLayoutMetrics(client.right, client.bottom, SidebarWidth(),
                                                           SidebarCollapsed(), rightPanelAnimatedWidth_, LiveMonitorPage(), LeftWidth());
@@ -4595,9 +4630,12 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
             const int size = Ui::Scale(Ui::UtilityGlyphSize);
             const int left = (rect.left + rect.right - size) / 2;
             const int top = (rect.top + rect.bottom - size) / 2;
-            toolbarIcons_.Draw(dc, id == IdSettings ? ToolbarIcon::Settings
-                                      : darkMode_ ? ToolbarIcon::Sun : ToolbarIcon::Moon,
-                               {left, top, left + size, top + size}, darkMode_);
+            const RECT icon{left, top, left + size, top + size};
+            if (id == IdTheme && UiIsChristmas())
+                UiDrawChristmasArt(dc, ChristmasArt::Tree, icon);
+            else
+                toolbarIcons_.Draw(dc, id == IdSettings ? ToolbarIcon::Settings
+                                       : darkMode_ ? ToolbarIcon::Sun : ToolbarIcon::Moon, icon, darkMode_);
             UiButtonKeyboardFocus(dc, rect, item.itemState, Ui::Dpi, UiFocusInk(darkMode_));
             return;
         }
@@ -5024,7 +5062,13 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
     }
 }
 
+void MainWindow::SetThemeMode(UiThemeMode mode) {
+    UiCurrentTheme = mode;
+    darkMode_ = mode == UiThemeMode::Dark;
+}
+
 void MainWindow::ApplyTheme() {
+    terminalViewport_.InvalidateRenderFrames();
     if (boardSmokePane_.Handle()) boardSmokePane_.Theme(darkMode_, Ui::Dpi, uiFont_, terminalFont_);
     xferPane_.Theme(darkMode_,Ui::Dpi,smallFont_);
     tftpPane_.Theme(darkMode_,Ui::Dpi,smallFont_);
@@ -5060,7 +5104,8 @@ void MainWindow::ApplyTheme() {
     } else {
         UiClearControlBackdrop(powerMonitorTarget_);
     }
-    SetWindowTextW(themeButton_, darkMode_ ? L"浅色" : L"深色");
+    SetWindowTextW(themeButton_, darkMode_ ? L"切换到浅色主题"
+        : UiIsChristmas() ? L"切换到深色主题" : L"切换到圣诞浅色主题");
     // Theme changes can occur inside the theme button's native notification.
     // Commit parent and children together; do not leave the pressed/focused
     // button or an inset edit frame using the previous palette until focus loss.
@@ -9462,6 +9507,7 @@ TerminalViewport::Options MainWindow::TerminalViewportOptions() const {
         darkMode_, timestampEnabled_, LiveMonitorPage() || boardSmokeVisible_, measurePaint_,
         ShowingAiExecTerminal() ? -1 : (activeSession_ ? activeSession_->mode : -1),
         terminalFont_, smallFont_, &performanceMetrics_};
+    options.christmas = UiIsChristmas();
     if (ShowingAiExecTerminal()) {
         const auto* activeCard = ActiveAiCard();
         options.emptyHint = (!activeCard || activeCard->execHistory.empty())
@@ -10389,7 +10435,7 @@ std::wstring MainWindow::ReadManualLogPath(const std::wstring& settings) {
     return std::filesystem::path(path).is_absolute() && !LocalFileNameOf(path).empty() ? path : std::wstring{};
 }
 
-void MainWindow::LoadUiState() {
+bool MainWindow::LoadUiState() {
     if (uiSettingsPath_.empty()) {
         std::wstring directory = DirectoryOf(DefaultCommandsPath());
         if (directory.empty()) {
@@ -10400,6 +10446,9 @@ void MainWindow::LoadUiState() {
         uiSettingsPath_ = JoinLocalPath(directory, L"settings.ini");
     }
     const std::wstring &path = uiSettingsPath_;
+    const auto savedTheme = GetPrivateProfileIntW(L"Theme", L"Mode", 3, path.c_str());
+    const bool useChristmasDefaults = savedTheme > static_cast<UINT>(UiThemeMode::Christmas);
+    SetThemeMode(useChristmasDefaults ? UiThemeMode::Christmas : static_cast<UiThemeMode>(savedTheme));
     wchar_t aliases[32768]{};
     const auto aliasLength = GetPrivateProfileStringW(L"ConnectionCards", L"Aliases", L"{}", aliases,
         static_cast<DWORD>(std::size(aliases)), path.c_str());
@@ -10434,6 +10483,12 @@ void MainWindow::LoadUiState() {
     petSettings_.roaming = GetPrivateProfileIntW(L"Pet",L"Roaming",0,path.c_str()) != 0;
     petSettings_.x = static_cast<int>(GetPrivateProfileIntW(L"Pet", L"X", 500, path.c_str()));
     petSettings_.y = static_cast<int>(GetPrivateProfileIntW(L"Pet", L"Y", 500, path.c_str()));
+    if (useChristmasDefaults) {
+        petSettings_.character = pet::Character::RedScarfCat;
+        petSettings_.enabled = true;
+        petSettings_.opening = true;
+        petSettings_.desktop = true;
+    }
     petSettings_.Normalize();
     const bool logical = GetPrivateProfileIntW(L"Layout", L"LayoutVersion", 0, path.c_str()) >= 2;
     const int savedDpi = std::clamp(static_cast<int>(GetPrivateProfileIntW(
@@ -10493,6 +10548,7 @@ void MainWindow::LoadUiState() {
     mcpAuthToken_ = WideToMultiByte(mcpTokenBuf, CP_UTF8);
     OperationAuditLogger::Instance().SetAutoDeleteOnExit(
         GetPrivateProfileIntW(L"Audit", L"AutoDeleteOnExit", 0, path.c_str()) != 0);
+    return useChristmasDefaults;
 }
 
 void MainWindow::SaveUiState() {
@@ -10586,6 +10642,8 @@ void MainWindow::SaveUiState() {
         const auto value=preset.second.first+"|"+std::to_string(preset.second.second);
         snapshot.entries.push_back({L"BootPresets",preset.first,MultiByteToWide(reinterpret_cast<const uint8_t*>(value.data()),value.size(),CP_UTF8)});
     }
+    // Save the new mode after the pet preferences it also marks as migrated.
+    add(L"Theme", L"Mode", static_cast<int>(UiCurrentTheme));
     uiSettingsWriter_.Submit(std::move(snapshot));
     SetTimer(window_,SettingsWriteTimerId,250,nullptr);
 }
@@ -14082,7 +14140,7 @@ Json MainWindow::McpExecute(const std::string& method, const Json& params) {
     }
     if (method == "ui.theme") {
         bool dark = params.value("dark", true);
-        darkMode_ = dark;
+        SetThemeMode(dark ? UiThemeMode::Dark : UiThemeMode::Light);
         ApplyTheme();
         return {{"ok", true}, {"darkMode", darkMode_}};
     }

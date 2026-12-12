@@ -16,7 +16,22 @@ namespace serialctl {
 struct UiColors {
     COLORREF surface, raised, field, text, muted, border, accent, danger, window, accentSoft;
 };
-inline UiColors UiTheme(bool dark) {
+enum class UiThemeMode { Light, Dark, Christmas };
+// Legacy controls accept a dark flag. The UI thread supplies the seasonal
+// light palette; asynchronous terminal frames carry an explicit palette flag.
+inline thread_local UiThemeMode UiCurrentTheme = UiThemeMode::Light;
+
+constexpr UiThemeMode UiNextTheme(UiThemeMode mode) {
+    return mode == UiThemeMode::Christmas ? UiThemeMode::Dark
+        : mode == UiThemeMode::Dark ? UiThemeMode::Light : UiThemeMode::Christmas;
+}
+inline bool UiIsChristmas() { return UiCurrentTheme == UiThemeMode::Christmas; }
+inline UiColors UiTheme(bool dark, bool christmas = UiIsChristmas()) {
+    if (!dark && christmas) {
+        return {RGB(255, 252, 247), RGB(238, 240, 233), RGB(255, 255, 255), RGB(37, 53, 46),
+                RGB(82, 99, 90), RGB(222, 217, 204), RGB(35, 90, 71), RGB(166, 56, 68),
+                RGB(246, 243, 236), RGB(228, 238, 231)};
+    }
     return dark ? UiColors{RGB(36, 36, 38), RGB(44, 44, 46),  RGB(20, 20, 22),  RGB(245, 245, 247), RGB(152, 152, 157),
                            RGB(58, 58, 60), RGB(31, 79, 216), RGB(255, 69, 58), RGB(28, 28, 30),    RGB(31, 55, 80)}
                 : UiColors{RGB(255, 255, 255), RGB(242, 242, 247), RGB(255, 255, 255), RGB(29, 29, 31),
@@ -87,7 +102,7 @@ inline bool UiTryAcquireActionCooldown(HWND hwnd, UINT_PTR actionId = 0, ULONGLO
     return true;
 }
 inline COLORREF UiAccentInset() {
-    return RGB(25, 63, 175);
+    return UiIsChristmas() ? RGB(26, 71, 55) : RGB(25, 63, 175);
 }
 struct UiButtonColors {
     COLORREF fill, border, ink;
@@ -102,8 +117,8 @@ inline UiButtonColors UiButtonVisual(const UiColors &c, bool enabled, bool press
         return {c.accent, c.accent, RGB(255, 255, 255)};
     return {hovered ? c.surface : c.raised, c.border, c.text};
 }
-inline COLORREF UiAccentInk(bool dark) {
-    return dark ? RGB(101, 149, 255) : RGB(31, 79, 216);
+inline COLORREF UiAccentInk(bool dark, bool christmas = UiIsChristmas()) {
+    return dark ? RGB(101, 149, 255) : christmas ? RGB(35, 90, 71) : RGB(31, 79, 216);
 }
 inline COLORREF UiFocusInk(bool dark, bool inverse = false) {
     return inverse ? RGB(255, 255, 255) : UiAccentInk(dark);
@@ -131,6 +146,7 @@ inline void UiButtonKeyboardFocus(HDC dc, RECT rect, UINT state, int dpi, COLORR
         // One quiet cue, not a second closed frame inside the button. Keep
         // keyboard focus visible without leaving a blue box after mouse input.
         const COLORREF neutral = color == RGB(255, 255, 255) ? color
+            : UiIsChristmas() ? UiAccentInk(false)
             : color == UiAccentInk(true) ? RGB(152, 152, 157) : RGB(110, 110, 115);
         const int center = (rect.left + rect.right) / 2;
         const int half = MulDiv(6, dpi, 96), height = std::max(1, MulDiv(2, dpi, 96));
@@ -140,7 +156,7 @@ inline void UiButtonKeyboardFocus(HDC dc, RECT rect, UINT state, int dpi, COLORR
     }
 }
 inline COLORREF UiPanelBorder(bool dark) {
-    return dark ? RGB(52, 52, 56) : RGB(229, 229, 234);
+    return dark ? RGB(52, 52, 56) : UiIsChristmas() ? RGB(222, 217, 204) : RGB(229, 229, 234);
 }
 inline UiButtonColors UiFlatIconVisual(const UiColors &c, COLORREF base, bool enabled,
                                        bool pressed, bool hovered) {

@@ -473,6 +473,17 @@ void AiPetPane::Present(bool aiPage, bool available) {
         Tick();
     }
 }
+void AiPetPane::StartChristmasOpening() {
+    const auto &settings = Preferences();
+    if (!window_ || !settings.desktop || !settings.enabled || !settings.opening ||
+        settings.character != pet::Character::RedScarfCat)
+        return;
+    seenAi_ = true;
+    Present(false, false);
+    model_.Play(pet::Action::Treat, GetTickCount64(), true);
+    Tick();
+}
+
 void AiPetPane::Theme(bool dark) {
     dark_ = dark;
     if (window_)

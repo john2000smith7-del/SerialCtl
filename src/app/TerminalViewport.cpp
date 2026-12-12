@@ -1,4 +1,5 @@
 #include "TerminalViewport.h"
+#include "UiChristmasArt.h"
 #include "SerialShortcut.h"
 #include "TerminalViewportGeometry.h"
 #include "PerformanceMetrics.h"
@@ -213,7 +214,7 @@ bool TerminalViewport::FrameKey::CompatibleWith(const FrameKey& other) const {
                anchorLine == other.anchorLine && focusLine == other.focusLine &&
                anchorColumn == other.anchorColumn && focusColumn == other.focusColumn &&
                selection == other.selection && newOutput == other.newOutput &&
-               focused == other.focused && dark == other.dark &&
+               focused == other.focused && dark == other.dark && christmas == other.christmas &&
                timestamps == other.timestamps && liveMonitor == other.liveMonitor &&
                mode == other.mode && font == other.font && smallFont == other.smallFont &&
                draft == other.draft && draftCursor == other.draftCursor &&
@@ -234,7 +235,8 @@ struct RenderFrameParams {
     size_t cursorLine = 0;
     int cursorColumn = 0;
     bool vScrollVisible = false, hScrollVisible = false;
-    bool liveMonitor = false;
+    bool liveMonitor = false, christmas = false;
+    int dpi = 96;
     RECT vThumb{}, hThumb{}, newOutputRect{};
     HFONT font = nullptr, smallFont = nullptr;
     int radius3 = 3, radiusCard = 6, outerRadius = 8;
@@ -244,7 +246,7 @@ struct RenderFrameParams {
 template <typename LineAt>
 void RenderTerminalSurface(HDC buffer, const RECT& client, const RenderFrameParams& p,
                            const LineAt& lineAt, std::uint64_t& gdiCalls) {
-    const auto colors = UiTheme(p.dark);
+    const auto colors = UiTheme(p.dark, p.christmas);
     HBRUSH dcBrush = reinterpret_cast<HBRUSH>(GetStockObject(DC_BRUSH));
     int savedCard = 0;
     if (p.liveMonitor) {
@@ -265,6 +267,18 @@ void RenderTerminalSurface(HDC buffer, const RECT& client, const RenderFramePara
         SetDCBrushColor(buffer, colors.field);
         FillRect(buffer, &client, dcBrush);
         gdiCalls = 1;
+    }
+
+    // The watermark belongs to the viewport, never to terminal cells or history.
+    // Paint before text and colored runs so selection and explicit backgrounds cover it.
+    const bool watermark = p.christmas && !p.liveMonitor &&
+        client.right >= MulDiv(280, p.dpi, 96) && client.bottom >= MulDiv(160, p.dpi, 96);
+    if (watermark) {
+        const int size = MulDiv(92, p.dpi, 96);
+        const int right = client.right - MulDiv(27, p.dpi, 96);
+        const int bottom = client.bottom - MulDiv(22, p.dpi, 96) - (p.hScrollVisible ? p.scrollbarLaneWidth : 0);
+        UiDrawChristmasArt(buffer, ChristmasArt::Tree, {right - size, bottom - size, right, bottom}, .38f);
+        ++gdiCalls;
     }
 
     if (p.totalLines > 0 || p.drawCursor) {
@@ -330,13 +344,16 @@ void RenderTerminalSurface(HDC buffer, const RECT& client, const RenderFramePara
                         background = p.dark ? RGB(92, 78, 28) : RGB(255, 243, 176);
                         foreground = p.dark ? RGB(255, 243, 184) : RGB(29, 29, 31);
                     }
-                    struct Visual { COLORREF foreground, background; bool bold, underline; };
-                    return Visual{foreground, background, value.attributes.bold, value.attributes.underline};
+                    const bool opaque = background != colors.field ||
+                        (watermark && (selected || matchKind || value.attributes.inverse ||
+                                       value.attributes.background.kind != TerminalColor::Kind::Default));
+                    struct Visual { COLORREF foreground, background; bool bold, underline, opaque; };
+                    return Visual{foreground, background, value.attributes.bold, value.attributes.underline, opaque};
                 };
                 const auto runVisual = visual(cell, column);
                 const auto sameVisual = [](const auto& left, const auto& right) {
                     return left.foreground == right.foreground && left.background == right.background &&
-                        left.bold == right.bold && left.underline == right.underline;
+                        left.bold == right.bold && left.underline == right.underline && left.opaque == right.opaque;
                 };
                 const int runStart = viewColumn;
                 text.clear();
@@ -357,7 +374,7 @@ void RenderTerminalSurface(HDC buffer, const RECT& client, const RenderFramePara
                 const int runRight = viewColumn;
                 RECT runRect{p.textLeft + runStart * p.cellWidth, y,
                     p.textLeft + runRight * p.cellWidth, y + p.lineHeight};
-                if (runVisual.background != colors.field) {
+                if (runVisual.opaque) {
                     SetDCBrushColor(buffer, runVisual.background);
                     FillRect(buffer, &runRect, dcBrush);
                     ++gdiCalls;
@@ -412,7 +429,7 @@ void RenderTerminalSurface(HDC buffer, const RECT& client, const RenderFramePara
         if (p.showNewOutput) {
             const RECT& notification = p.newOutputRect;
             DrawRoundedBox(buffer, notification, p.radiusCard, colors.accentSoft, colors.accent);
-            DrawTextSimple(buffer, L"↓  新输出", notification, UiAccentInk(p.dark),
+            DrawTextSimple(buffer, L"↓  新输出", notification, UiAccentInk(p.dark, p.christmas),
                 p.smallFont, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             gdiCalls += 2;
         }
@@ -643,7 +660,7 @@ void TerminalViewport::Paint(HDC dc, HWND terminal_, State* activeSession_, cons
     RECT client{};
     GetClientRect(terminal_, &client);
     if (client.right <= 0 || client.bottom <= 0) return;
-    const auto theme = UiTheme(options.dark);
+    const auto theme = UiTheme(options.dark, options.christmas);
     const auto colors = theme;
     HDC buffer = paintBuffer_.Get(dc, client.right, client.bottom, Ui::Dpi);
     if (!buffer) buffer = dc;
@@ -660,7 +677,7 @@ void TerminalViewport::Paint(HDC dc, HWND terminal_, State* activeSession_, cons
         activeSession_ ? activeSession_->terminalHorizontalOffset : 0, Metrics(),
         input.anchorLine, input.focusLine, input.anchorColumn, input.focusColumn, input.selectionActive,
         activeSession_ && activeSession_->terminalHasNewOutput, focused, options.dark, options.timestamps,
-        options.liveMonitor, options.mode, options.font, options.smallFont, draft, std::wstring(options.emptyHint),
+        options.liveMonitor, options.christmas, options.mode, options.font, options.smallFont, draft, std::wstring(options.emptyHint),
         draftCursor, effectiveSearchRevision};
     const bool reusable = buffer != dc && displayed_ && *displayed_ == key;
     if (reusable) {
@@ -764,6 +781,8 @@ void TerminalViewport::Paint(HDC dc, HWND terminal_, State* activeSession_, cons
         params.selectionStartColumn = selectionStartColumn;
         params.selectionEndColumn = selectionEndColumn;
         params.dark = options.dark;
+        params.christmas = options.christmas;
+        params.dpi = Ui::Dpi;
         params.showTimestamps = showTimestamps;
         params.selectionActive = input.selectionActive;
         params.drawCursor = focused && model.CursorVisible() && activeSession_->terminalScrollOffset == 0;
@@ -864,6 +883,8 @@ void TerminalViewport::Paint(HDC dc, HWND terminal_, State* activeSession_, cons
         emptyParams.width = client.right;
         emptyParams.height = client.bottom;
         emptyParams.dark = options.dark;
+        emptyParams.christmas = options.christmas;
+        emptyParams.dpi = Ui::Dpi;
         emptyParams.liveMonitor = options.liveMonitor;
         emptyParams.outerRadius = Ui::Scale(8);
         RenderTerminalSurface(buffer, client, emptyParams,
