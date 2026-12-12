@@ -1,5 +1,9 @@
 # SerialCtl 版本历史
 
+## V3.0.0
+
+- 从 V2.0.32 开发线建立 Qt 迁移基线。见 [V3.0.0 开发说明](docs/package/RELEASE-NOTES-V3.0.0.md)。
+
 ## V2.0.32
 
 - V2.0.32 新增圣诞浅色主题，沿用右上角按钮切换圣诞浅色、深色和普通浅色。 见 [V2.0.32 发布说明](docs/package/RELEASE-NOTES-V2.0.32.md)。
