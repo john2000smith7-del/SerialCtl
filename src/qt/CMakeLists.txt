@@ -35,6 +35,7 @@ if(WIN32)
     set_target_properties(serialctl-qt PROPERTIES WIN32_EXECUTABLE ON)
     add_executable(serialctl-telnet
         TelnetHost.cpp NotebookRun.h SessionProtocol.h CmdInput.h
+        ../connections/SerialConnection.cpp ../connections/SerialDevice.cpp ../connections/SerialPorts.cpp
         ../connections/CmdConnection.cpp ../connections/CmdConsoleBridge.cpp
         ../network/SessionService.cpp
         ../app/CommandMacroController.cpp ../app/CommandDocument.cpp
@@ -52,7 +53,7 @@ if(WIN32)
         "${SERIALCTL_SOURCE_DIR}/xfer"
     )
     target_compile_definitions(serialctl-telnet PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0601)
-    target_link_libraries(serialctl-telnet PRIVATE ws2_32 shell32 advapi32 ole32)
+    target_link_libraries(serialctl-telnet PRIVATE ws2_32 shell32 advapi32 ole32 setupapi)
     if(CMAKE_SIZEOF_VOID_P EQUAL 8)
         set(putty_arch x64)
     else()

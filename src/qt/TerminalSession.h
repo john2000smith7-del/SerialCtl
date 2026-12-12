@@ -17,6 +17,7 @@ namespace serialctl::qt {
 class TerminalSession : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool available READ available CONSTANT)
+    Q_PROPERTY(bool serial READ serial NOTIFY stateChanged)
     Q_PROPERTY(bool cmd READ cmd NOTIFY stateChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY stateChanged)
     Q_PROPERTY(bool connecting READ connecting NOTIFY stateChanged)
@@ -29,6 +30,7 @@ public:
     ~TerminalSession() override;
 
     bool available() const;
+    bool serial() const { return !serialArgs_.isEmpty(); }
     bool cmd() const { return cmd_; }
     bool connected() const { return connected_; }
     bool connecting() const { return connecting_; }
@@ -41,6 +43,8 @@ public:
 
     Q_INVOKABLE void connectTelnet(const QString& host, int port);
     void connectCmd();
+    void connectSerial(const QStringList& settings, const QString& label);
+    static void launch(QProcess& process, const QStringList& args);
     void disconnectSession();
     Q_INVOKABLE void reconnect();
     void cmdKey(int key, const QString& text, Qt::KeyboardModifiers flags);
@@ -61,6 +65,7 @@ private:
     QQueue<KeyStroke> deferred_;
     std::optional<CmdLineEditor::PastePlan> pendingInput_;
     void submitCmd(CmdLineEditor::PastePlan plan);
+    QStringList serialArgs_;
     QString hostName_;
     int port_ = 0;
     void control(quint32 opcode);

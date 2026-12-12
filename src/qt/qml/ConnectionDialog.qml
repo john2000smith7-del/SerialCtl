@@ -1,0 +1,157 @@
+import QtQuick 2.15
+import QtQuick.Controls 2.15
+
+Popup {
+    id: box
+    property int mode: 2
+    readonly property bool ssh: mode === 0
+    readonly property bool serial: mode === 1
+    signal connected()
+    function showFor(kind) {
+        mode = kind
+        host.text = "127.0.0.1"
+        port.text = ssh ? "22" : "23"
+        if (serial) sessions.refreshPorts()
+        open()
+        if (serial) location.input.forceActiveFocus()
+        else { host.input.forceActiveFocus(); host.input.selectAll() }
+    }
+    onClosed: password.text = ""
+    anchors.centerIn: parent
+    modal: true
+    focus: true
+    width: 417
+    height: serial ? 404 : ssh ? 378 : 187
+    padding: 0
+    Overlay.modal: Rectangle { color: "transparent" }
+    background: Rectangle { color: theme.panel; border.color: theme.border; radius: 10 }
+    Item {
+        visible: !box.serial
+        x: 21
+        y: 23
+        ConnectionChoice {
+            visible: box.ssh
+            label: "历史连接"
+            width: 305
+            model: ["历史连接…"]
+            enabled: false
+        }
+        Tool { visible: box.ssh; x: 332; y: 22; glyph: 3; enabled: false; hint: "删除历史连接" }
+        ConnectionField {
+            id: host
+            y: box.ssh ? 72 : 0
+            label: "主机"
+            input.maximumLength: 253
+            input.onAccepted: port.input.forceActiveFocus()
+        }
+        ConnectionField {
+            id: port
+            x: 198
+            y: host.y
+            label: "端口"
+            input.validator: IntValidator { bottom: 1; top: 65535 }
+            input.onAccepted: {
+                if (box.ssh) user.input.forceActiveFocus()
+                else if (connectButton.enabled) connectButton.clicked()
+            }
+        }
+        ConnectionField {
+            id: user
+            visible: box.ssh
+            y: 144
+            label: "用户名"
+            input.maximumLength: 128
+            input.onAccepted: password.input.forceActiveFocus()
+        }
+        ConnectionField {
+            id: password
+            visible: box.ssh
+            x: 198
+            y: 144
+            label: "密码"
+            input.echoMode: TextInput.Password
+            input.readOnly: true
+        }
+        CheckBox {
+            visible: box.ssh
+            y: 215
+            leftPadding: 0
+            enabled: false
+            checked: true
+            text: "成功后保存连接"
+            palette.windowText: theme.ink
+            indicator: Rectangle {
+                width: 16; height: 16; y: (parent.height-height)/2; radius: 2; color: theme.accent
+                Text { anchors.centerIn: parent; text: "✓"; color: "white" }
+            }
+        }
+    }
+    Item {
+        visible: box.serial
+        x: 21
+        y: 23
+        ConnectionChoice { id: location; width: 90; label: "连接方式"; model: ["本地"] }
+        ConnectionChoice {
+            id: device
+            x: 112
+            width: 263
+            label: "串口"
+            model: sessions.ports.length ? sessions.ports : [sessions.scanning ? "正在查找串口…" : "未检测到串口"]
+            input.enabled: sessions.ports.length > 0
+        }
+        ConnectionChoice {
+            id: baud
+            y: 72
+            label: "波特率"
+            model: ["9600", "38400", "57600", "115200", "230400", "460800", "921600", "1500000"]
+            index: 3
+            input.editable: true
+            input.validator: IntValidator { bottom: 1; top: 2147483647 }
+        }
+        ConnectionChoice { id: bits; x: 198; y: 72; label: "数据位"; model: ["5","6","7","8"]; index: 3 }
+        ConnectionChoice { id: parity; y: 144; label: "校验"; model: ["无","奇","偶"] }
+        ConnectionChoice { id: stop; x: 198; y: 144; label: "停止位"; model: ["1","1.5","2"] }
+        ConnectionChoice { id: flow; y: 216; label: "流控"; model: ["无","CTS/RTS","XON/XOFF"] }
+        Tool {
+            x: 275; y: 236; width: 100; label: "重新查找"
+            enabled: !sessions.scanning
+            onClicked: sessions.refreshPorts()
+        }
+    }
+    Text {
+        x: 21; y: box.height - 87
+        color: theme.danger
+        font.pixelSize: 13
+        text: box.serial ? sessions.scanError : box.ssh ? "SSH 主机核验尚未接入，登录暂不可用" :
+              !root.terminalSession.available ? "未找到可用的 Telnet 组件" : ""
+    }
+    Tool {
+        x: box.serial ? 21 : 144
+        y: box.height - 55
+        label: "取消"; selected: true; width: box.serial ? 115 : 119; height: 38
+        onClicked: box.close()
+    }
+    Tool {
+        id: connectButton
+        x: box.serial ? 281 : 277
+        y: box.height - 55
+        width: box.serial ? 115 : 119
+        height: 38
+        label: "连接"
+        primary: enabled
+        selected: !enabled
+        ink: enabled ? theme.ink : theme.muted
+        enabled: box.serial ? sessions.ports.length > 0 && device.index >= 0 &&
+                              /^[1-9][0-9]*$/.test(baud.input.editText) && Number(baud.input.editText) <= 2147483647
+                            : !box.ssh && root.terminalSession.available && host.text.trim().length > 0 &&
+                              !host.text.trim().startsWith("-") && port.input.acceptableInput
+        onClicked: {
+            if (box.serial) {
+                if (!sessions.openSerial(device.index, Number(baud.input.editText), bits.index + 5,
+                                         parity.index, stop.index, flow.index)) return
+            } else if (!box.ssh) sessions.openTelnet(host.text, Number(port.text))
+            box.close()
+            box.connected()
+        }
+    }
+}

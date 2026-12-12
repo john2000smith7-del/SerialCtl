@@ -91,11 +91,6 @@ ApplicationWindow {
         const view = terminals.itemAt(sessions.selected)
         if (view) view.forceActiveFocus()
     }
-    function openTelnet() {
-        dialog.open()
-        host.forceActiveFocus()
-        host.selectAll()
-    }
     Rectangle {
         id: toolbar
         x: 12
@@ -118,9 +113,9 @@ ApplicationWindow {
                     compact: root.narrow
                     width: compact ? 48 : [96,94,108,100,94,84,94][index]
                     height: 36
-                    enabled: index === 2 || index === 3
+                    enabled: index <= 3
                     onClicked: {
-                        if (index === 2) root.openTelnet()
+                        if (index < 3) dialog.showFor(index)
                         else {
                             sessions.openCmd()
                             root.focusTerminal()
@@ -234,7 +229,7 @@ ApplicationWindow {
                     Icon {
                         x: 10
                         y: 12
-                        glyph: channel.cmd ? 4 : 2
+                        glyph: channel.cmd ? 4 : channel.serial ? 1 : 2
                         toolbar: true
                         white: chosen || theme.dark
                         width: 24
@@ -447,72 +442,8 @@ ApplicationWindow {
             }
         }
     }
-    Popup {
+    ConnectionDialog {
         id: dialog
-        anchors.centerIn: parent
-        modal: true
-        width: 416
-        height: 188
-        padding: 20
-        background: Rectangle { color: theme.panel; radius: 12; border.color: theme.border }
-        Column {
-            spacing: 12
-            Text { text: terminalSession.available ? "新建 Telnet 连接" : "未找到可用的 Telnet 组件"; color: theme.ink }
-            Row {
-                spacing: 20
-                Column {
-                    Text { text: "主机"; color: theme.ink }
-                    TextField {
-                        id: host
-                        width: 178
-                        height: 32
-                        text: "127.0.0.1"
-                        color: theme.ink
-                        selectionColor: theme.accent
-                        background: Rectangle {
-                            color: theme.field
-                            radius: 8
-                            border.color: host.activeFocus ? theme.accent : theme.border
-                        }
-                        onAccepted: port.forceActiveFocus()
-                    }
-                }
-                Column {
-                    Text { text: "端口"; color: theme.ink }
-                    TextField {
-                        id: port
-                        width: 178
-                        text: "23"
-                        height: 32
-                        color: theme.ink
-                        selectionColor: theme.accent
-                        background: Rectangle {
-                            color: theme.field
-                            radius: 8
-                            border.color: port.activeFocus ? theme.accent : theme.border
-                        }
-                        validator: IntValidator { bottom: 1; top: 65535 }
-                        onAccepted: if (connectButton.enabled) connectButton.clicked()
-                    }
-                }
-            }
-            Row {
-                anchors.right: parent.right
-                spacing: 12
-                Tool { label: "取消"; selected: true; width: 120; onClicked: dialog.close() }
-                Tool {
-                    id: connectButton
-                    width: 120
-                    label: "连接"
-                    primary: true
-                    enabled: terminalSession.available && host.text.trim().length > 0 && !host.text.trim().startsWith("-") && port.acceptableInput
-                    onClicked: {
-                        dialog.close()
-                        sessions.openTelnet(host.text, Number(port.text))
-                        root.focusTerminal()
-                    }
-                }
-            }
-        }
+        onConnected: root.focusTerminal()
     }
 }

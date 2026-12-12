@@ -56,6 +56,7 @@ void TerminalSession::connectTelnet(const QString& host, int port) {
         emit stateChanged();
         return;
     }
+    serialArgs_.clear();
     hostName_ = name;
     port_ = port;
     cmd_ = false;
@@ -65,8 +66,17 @@ void TerminalSession::connectTelnet(const QString& host, int port) {
 
 void TerminalSession::connectCmd() {
     if (connected_ || connecting_) return;
+    serialArgs_.clear();
     cmd_ = true;
     address_ = tr("本地 CMD");
+    start();
+}
+
+void TerminalSession::connectSerial(const QStringList& settings, const QString& label) {
+    if (connected_ || connecting_ || settings.size() != 6) return;
+    serialArgs_ = QStringList{"--serial"} + settings;
+    cmd_ = false;
+    address_ = label;
     start();
 }
 
@@ -80,7 +90,7 @@ void TerminalSession::start() {
         emit stateChanged();
         return;
     }
-    if (!QFileInfo::exists(helperPath()) || (!cmd_ && !available())) {
+    if (!QFileInfo::exists(helperPath()) || (!cmd_ && !serial() && !available())) {
         status_ = tr("缺少连接组件");
         emit stateChanged();
         return;
@@ -101,11 +111,16 @@ void TerminalSession::start() {
     if (hadSession_) model_.BeginConnection();
     emit modelChanged();
     emit stateChanged();
-    const QStringList args = cmd_ ? QStringList{"--cmd"} : QStringList{hostName_, QString::number(port_), QString::number(model_.Columns()), QString::number(model_.Rows())};
+    if (serial()) launch(host_, serialArgs_);
+    else if (cmd_) launch(host_, {"--cmd"});
+    else launch(host_, {hostName_, QString::number(port_), QString::number(model_.Columns()), QString::number(model_.Rows())});
+}
+
+void TerminalSession::launch(QProcess& process, const QStringList& args) {
 #ifdef _WIN32
-    host_.start(helperPath(), args);
+    process.start(helperPath(), args);
 #else
-    host_.start(qEnvironmentVariable("SERIALCTL_WINE"), QStringList{helperPath()} + args);
+    process.start(qEnvironmentVariable("SERIALCTL_WINE"), QStringList{helperPath()} + args);
 #endif
 }
 
@@ -159,6 +174,9 @@ void TerminalSession::readStatus() {
         } else if (line.startsWith("DONE ") && running_) {
             next_.stop();
             running_ = stopping_ = false;
+            status_ = QString::fromUtf8(line.mid(5));
+            emit stateChanged();
+        } else if (line.startsWith("WARN ") && connected_) {
             status_ = QString::fromUtf8(line.mid(5));
             emit stateChanged();
         } else if (line.startsWith("ERROR ") && (connected_ || connecting_)) {

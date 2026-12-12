@@ -3,13 +3,20 @@
 对照 [V2.0.32 Win32 运行基线](../../docs/reviews/V2.0.32-christmas-theme/win32-baseline-review.md) 开发。独立 CMake 入口，原 Win32 目标、发布和升级流程保持原样。
 
 - Qt 5.15 使用软件场景图。QRC 内嵌 QML、原工具栏图标、节日装饰及红围巾猫图集。默认圣诞主题，依次切换到深色、浅色、圣诞。主题在本次运行内生效。
-- 左侧连接列表与中间终端支持多个 Telnet 和本地 CMD 会话。后台进程直接编译原 PlinkConnection（同 Win32 Telnet 入口）、QueuedConnection 和解码器。Qt 通过 QProcess 管道传输数据和网格大小，终端直接使用 TerminalModel。Telnet 明文传输，请在可信测试网络使用。
+- 左侧连接列表与中间终端支持多个 Telnet、本地串口和 CMD 会话。后台进程直接编译原 PlinkConnection（同 Win32 Telnet 入口）、QueuedConnection 和解码器。Qt 通过 QProcess 管道传输数据和网格大小，终端直接使用 TerminalModel。Telnet 明文传输，请在可信测试网络使用。
 - 每个会话保留独立的日志、滚动位置、选区与编辑状态。切换会话时停止原会话尚未提交的命令。断开后仍可浏览历史，使用重新连接按钮可在原位置恢复会话。全部断开后再次点击可关闭全部条目。
 - 本地 CMD 复用 CmdConnection、CmdConsoleBridge、CmdLineEditor 和 SessionService::CmdBatch。Enter 提交整行，上下方向键浏览历史。多行粘贴在校验完整批次及尾行后提交完整行，未换行的尾部保留为草稿。实际执行环境为启动用户的本地 cmd.exe。
 - 鼠标拖选后自动复制，右键或 Ctrl+Shift+V 粘贴。Shift+PageUp、Shift+PageDown 翻页，Shift+End 回到底部。右栏收展可中途反向，宽度稳定后再重排终端。
 - 命令笔记支持编辑、Ctrl+S 保存、Ctrl+O 导入、拖放单个文件及导出。Windows 使用原 %APPDATA%/SerialCtl/command-notebook.txt，首次读取兼容 commands.txt。文件读写调用原 CommandDocument。测试时在隔离账号下运行，Linux 可指定独立 XDG_DATA_HOME。
 - Ctrl+Enter 或运行按钮提交当前行或选区覆盖的完整行。再次点击可停止后续提交。右上角的更多菜单提供四档间隔，默认 500 ms。提交只表示写入队列，设备执行情况以终端回显为准。每个辅助进程绑定一个会话，调用原 CommandSelection、CommandMacroController 和 QueuedConnection。Qt 计时器接到下一步请求后才开始计时，断开后清除定时器。沿用 Telnet 默认 UTF-8 和 CR。
-- 仍待迁移双击执行、持续重复发送、设置持久化、SSH、串口、SFTP 和传输。
+- 仍待迁移双击执行、持续重复发送、设置持久化、SSH 登录、共享串口、SFTP 和传输。
+
+## 连接弹窗与串口验证
+
+- 依据 V2.0.32 在 96 DPI 下的实际弹窗布局实现。串口 417 × 404，SSH 417 × 378，Telnet 417 × 187。SSH 目前仅用于界面审查，密码输入、保存历史和登录均未启用。PlinkConnection 的核验调用未转发主机密钥确认回调，接入前需先确定后端处理方案。
+- 本地串口复用 EnumerateSerialPorts、SerialConnection、SerialDevice。异步查询，显示设备描述，打开原始 COM 名称。默认 115200、8 位、无校验、1 位停止、无流控。可以重新查找串口。超过 4096 字节的串口粘贴默认取消，确认后再次核对会话。
+- qt_session_list 常规运行只枚举端口。只有显式指定 SERIALCTL_TEST_LOOP_PORT 时才会打开对应显示名称的端口并发送测试数据。仅在专用回环设备上启用。默认发送 16 字节，设置 SERIALCTL_TEST_LOOP_BYTES=16384 后发送带零字节填充的独立大包用例。两项分别报告。
+- Wine 联调可显式指定与启动脚本相同的 WINEPREFIX。Linux 端在原生枚举结果外补充该前缀 dosdevices 下指向有效设备的 com 数字链接。当前 Wine 与伪终端组合下，16 字节写入能到达对端，短回显 10 秒内未交给终端。累计 16384 字节时能收到回显。尚待 Windows 物理回环验证。
 
 ## Windows 构建目标
 
@@ -38,8 +45,9 @@ cmake --build build/qt
     -Inetwork -I../third_party/json -Iapp -Iconnections -Iplatform -Iterminal -Ixfer \
     qt/TelnetHost.cpp network/SessionService.cpp connections/{CmdConnection,CmdConsoleBridge}.cpp \
     app/{CommandMacroController,CommandDocument}.cpp \
+    connections/{SerialConnection,SerialDevice,SerialPorts}.cpp \
     connections/{PlinkConnection,QueuedConnection,PuttyHostKey,PasswordPipe,ChildProcess}.cpp \
-    xfer/TransferProtocol.cpp -lws2_32 -lshell32 -ladvapi32 -lole32 -o ../build/qt/serialctl-telnet.exe
+    xfer/TransferProtocol.cpp -lws2_32 -lshell32 -ladvapi32 -lole32 -lsetupapi -o ../build/qt/serialctl-telnet.exe
   x86_64-w64-mingw32-g++ -static -std=c++17 -municode -D_WIN32_WINNT=0x0601 \
     -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN -Iapp -Iplatform \
     qt/WineDocument.cpp app/CommandDocument.cpp -lole32 -o ../build/qt/serialctl-document.exe

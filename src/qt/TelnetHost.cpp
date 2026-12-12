@@ -1,6 +1,8 @@
 // Isolate the original Windows transport and decoder from Qt's UI thread.
 // Binary stdin framing is defined in SessionProtocol.h.
 // stdout: decoded UTF-8. stderr: connection state and diagnostics.
+#include "SerialConnection.h"
+#include "SerialPorts.h"
 #include "CmdConnection.h"
 #include "CmdConsoleBridge.h"
 #include "QueuedConnection.h"
@@ -16,12 +18,8 @@
 
 using namespace serialctl;
 
-static int run(const wchar_t* host, unsigned short port, int cols, int rows) {
+static int run(std::unique_ptr<IConnection> transport, bool cmd = false) {
     TerminalDecoder decoder;
-    const bool cmd = !host;
-    std::unique_ptr<IConnection> transport;
-    if (cmd) transport = std::make_unique<CmdConnection>();
-    else transport = std::make_unique<PlinkConnection>(host, port, cols, rows, PlinkConnection::Protocol::Telnet);
     QueuedConnection connection(std::move(transport));
     std::wstring error;
     const auto receive = [&](const Bytes& bytes) {
@@ -29,9 +27,12 @@ static int run(const wchar_t* host, unsigned short port, int cols, int rows) {
         std::fwrite(text.data(), 1, text.size(), stdout);
         std::fflush(stdout);
     };
-    const auto status = [&connection](const std::wstring& message, bool failed) {
+    const bool serial = dynamic_cast<SerialConnection*>(connection.Transport()) != nullptr;
+    const auto status = [&connection, serial](const std::wstring& message, bool failed) {
         if (failed || !connection.Transport()->IsConnected()) {
-            std::fprintf(stderr, "ERROR %s\n", WideToMultiByte(message, CP_UTF8).c_str());
+            // SerialDevice reports recoverable line errors while the queue remains connected.
+            const bool warning = serial && connection.IsConnected();
+            std::fprintf(stderr, "%s %s\n", warning ? "WARN" : "ERROR", WideToMultiByte(message, CP_UTF8).c_str());
             std::fflush(stderr);
         }
     };
@@ -98,6 +99,37 @@ static int run(const wchar_t* host, unsigned short port, int cols, int rows) {
     return 0;
 }
 
+static int listPorts() {
+    auto list = nlohmann::json::array();
+    for (const auto& info : EnumerateSerialPorts()) {
+        list.push_back({{"name", WideToMultiByte(info.port, CP_UTF8)},
+                        {"label", WideToMultiByte(SerialPortDisplayName(info), CP_UTF8)}});
+    }
+    const auto json = list.dump();
+    return std::fwrite(json.data(), 1, json.size(), stdout) == json.size() ? 0 : 1;
+}
+
+static int openSerial(wchar_t** args) {
+    SerialSettings config;
+    config.portName = args[2];
+    if (config.portName.rfind(L"COM", 0) != 0 || config.portName.size() <= 3 ||
+        config.portName.find_first_not_of(L"0123456789", 3) != std::wstring::npos) return 2;
+    unsigned long values[5]{};
+    for (int i = 0; i < 5; ++i) {
+        const std::wstring field(args[i + 3]);
+        if (field.empty() || field.find_first_not_of(L"0123456789") != std::wstring::npos) return 2;
+        values[i] = std::wcstoul(field.c_str(), nullptr, 10);
+    }
+    if (!values[0] || values[0] > INT_MAX || values[1] < 5 || values[1] > 8 ||
+        values[2] > 2 || values[3] > 2 || values[4] > 2) return 2;
+    config.baudRate = values[0];
+    config.dataBits = static_cast<BYTE>(values[1]);
+    config.parity = static_cast<BYTE>(values[2]);
+    config.stopBits = static_cast<BYTE>(values[3]);
+    config.flowControl = values[4];
+    return run(std::make_unique<SerialConnection>(config));
+}
+
 int main() {
     int count = 0;
     auto args = CommandLineToArgvW(GetCommandLineW(), &count);
@@ -106,9 +138,11 @@ int main() {
         return RunCmdConsoleBridge();
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
+    if (count == 2 && std::wstring(args[1]) == L"--ports") return listPorts();
+    if (count == 8 && std::wstring(args[1]) == L"--serial") return openSerial(args);
     if (count == 2 && std::wstring(args[1]) == L"--cmd") {
         LocalFree(args);
-        return run(nullptr, 0, 0, 0);
+        return run(std::make_unique<CmdConnection>(), true);
     }
     if (count != 5) return 2;
     const auto cols = std::wcstol(args[3], nullptr, 10);
@@ -118,7 +152,8 @@ int main() {
     if (port < 1 || port > 65535) return 2;
     WSADATA startup{};
     if (WSAStartup(MAKEWORD(2, 2), &startup)) return 1;
-    const int result = run(args[1], static_cast<unsigned short>(port), cols, rows);
+    const int result = run(std::make_unique<PlinkConnection>(args[1], static_cast<unsigned short>(port),
+                                                              cols, rows, PlinkConnection::Protocol::Telnet));
     LocalFree(args);
     WSACleanup();
     return result;

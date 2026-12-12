@@ -36,6 +36,30 @@ int main(int argc, char** argv) {
     QTcpServer server;
     CHECK(server.listen(QHostAddress::LocalHost));
     CHECK(!sessions.busy() && sessions.selected() == -1);
+    CHECK(!sessions.openSerial(-1, 115200, 8, 0, 0, 0));
+    sessions.refreshPorts();
+    CHECK(waitFor([&]{ return !sessions.scanning(); }));
+    CHECK(sessions.scanError().isEmpty());
+    const auto loop = qEnvironmentVariable("SERIALCTL_TEST_LOOP_PORT");
+    if (!loop.isEmpty()) {
+        const int index = sessions.ports().indexOf(loop);
+        CHECK(index >= 0);
+        CHECK(!sessions.openSerial(index, 0, 8, 0, 0, 0));
+        CHECK(!sessions.openSerial(index, 115200, 8, 3, 0, 0));
+        CHECK(sessions.openSerial(index, 115200, 8, 0, 0, 0));
+        auto* port = sessions.current();
+        CHECK(waitFor([&]{ return port->connected() || !port->connecting(); }));
+        CHECK(port->connected() && port->serial());
+        const bool block = qEnvironmentVariable("SERIALCTL_TEST_LOOP_BYTES") == "16384";
+        const QByteArray token = "SERIAL_LOOP_OK\r\n";
+        QByteArray packet = token;
+        if (block) packet = QByteArray(16384 - token.size(), '\0') + token;
+        port->send(packet);
+        CHECK(waitFor([&]{ return contains(port, L"SERIAL_LOOP_OK"); }));
+        sessions.closeCurrent();
+        sessions.closeCurrent();
+        CHECK(!sessions.busy() && sessions.rowCount() == 0);
+    }
     sessions.openTelnet("127.0.0.1", server.serverPort());
     auto* first = sessions.current();
     CHECK(waitFor([&]{ return first->connected() && server.hasPendingConnections(); }));

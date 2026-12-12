@@ -1,5 +1,7 @@
 #include "TerminalView.h"
 #include <QClipboard>
+#include <QMessageBox>
+#include <QPointer>
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QPainter>
@@ -184,6 +186,15 @@ void TerminalView::paste() {
         return session_->insertCmd(QString::fromUtf8(data));
     }
     if (session_->model().BracketedPaste()) data = "\033[200~" + data + "\033[201~";
+    if (session_->serial() && data.size() > 4096) {
+        QPointer<TerminalView> view(this);
+        QPointer<TerminalSession> target(session_);
+        const auto choice = QMessageBox::question(nullptr, tr("串口大文本粘贴确认"),
+            tr("即将向串口粘贴 %1 字节，可能阻塞或冲击下位机缓冲区。是否继续？").arg(data.size()),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (choice != QMessageBox::Yes || !view || !target || !view->isVisible() ||
+            view->session() != target || !target->connected()) return;
+    }
     start_.reset();
     end_.reset();
     scrollTo(lastTop());
