@@ -313,7 +313,7 @@ ApplicationWindow {
         id: center
         x: left.x + left.width + 12
         y: left.y
-        width: right.x - x - 12
+        width: sidePanel.x - x - 12
         height: left.height
         radius: 12
         border.color: theme.border
@@ -345,17 +345,18 @@ ApplicationWindow {
         }
     }
     MouseArea {
-        x: right.x - 12
-        y: right.y
+        x: sidePanel.x - 12
+        y: sidePanel.y
         width: 12
-        height: right.height
+        height: sidePanel.height
         enabled: !root.collapsed && root.progress === 0
         cursorShape: Qt.SplitHCursor
         onPositionChanged: if (pressed)
             root.preferredWidth = Math.max(260, Math.min(650, root.width - mapToItem(root.contentItem, mouse.x, 0).x - 18))
     }
     Rectangle {
-        id: right
+        id: sidePanel
+        property int tab: 0
         x: root.width - width - 12
         y: left.y
         width: Math.round(root.expanded + (48 - root.expanded) * root.progress)
@@ -379,15 +380,26 @@ ApplicationWindow {
                     Tool {
                         width: Math.min(72, (root.expanded - 72) / 3)
                         label: modelData
-                        selected: index === 0
-                        enabled: index === 0
-                        onClicked: notes.focusEditor()
+                        selected: sidePanel.tab === index
+                        onClicked: {
+                            sidePanel.tab = index
+                            if (index === 0) notes.focusEditor()
+                            else root.focusTerminal()
+                        }
                     }
                 }
             }
             NotebookPane {
                 id: notes
+                visible: sidePanel.tab === 0
                 y: 38
+                width: parent.width
+                height: parent.height - y
+            }
+            SftpPane {
+                y: 38
+                visible: sidePanel.tab !== 0
+                transfers: sidePanel.tab === 2
                 width: parent.width
                 height: parent.height - y
             }

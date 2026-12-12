@@ -3,6 +3,7 @@
 // stdout: decoded UTF-8. stderr: connection state and diagnostics.
 #include "SerialConnection.h"
 #include "SshVault.h"
+#include "SftpBridge.h"
 #include "SerialPorts.h"
 #include "CmdConnection.h"
 #include "CmdConsoleBridge.h"
@@ -21,9 +22,10 @@ using namespace serialctl;
 
 struct SshLogin {
     serialctl::qt::SshVault vault;
-    std::wstring password;
+    SftpController::Endpoint endpoint;
     bool save;
     void clear() {
+        auto& password = endpoint.password;
         if (!password.empty()) SecureZeroMemory(password.data(), password.size()*sizeof(wchar_t));
         password.clear();
     }
@@ -66,16 +68,24 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
     bool saveFailed = false;
     if (login) {
         if (!connection.IsAuthenticated()) return 1;
-        if (login->save) saveFailed = !login->vault.save(login->password);
-        login->clear();
+        if (login->save) saveFailed = !login->vault.save(login->endpoint.password);
     }
     std::fputs("CONNECTED\n", stderr);
     if (saveFailed) std::fputs("SAVE_FAILED\n", stderr);
     std::fflush(stderr);
     namespace wire = serialctl::qt::protocol;
     serialctl::qt::NotebookRun notebook(connection, cmd, login != nullptr);
+    serialctl::qt::SftpBridge sftp;
     std::uint32_t length;
     while (std::fread(&length, sizeof length, 1, stdin) == 1) {
+        if (login && length == wire::Sftp) {
+            std::uint32_t size;
+            if (std::fread(&size, sizeof size, 1, stdin) != 1 || size > 1024 * 1024) return 2;
+            std::string request(size, '\0');
+            if (std::fread(request.data(), 1, size, stdin) != size || !connection.IsAuthenticated()) break;
+            sftp.handle(request, login->endpoint);
+            continue;
+        }
         if (cmd && length == wire::Interrupt) {
             if (connection.Interrupt(error)) {
                 notebook.stop();
@@ -167,22 +177,22 @@ static int openSsh(wchar_t** args) {
     if (host.empty() || host.front() == L'-' || host.size() > 253 ||
         host.find_first_of(L" \r\n\t@") != std::wstring::npos ||
         port < 1 || port > 65535 || user.empty() || user.size() > 128) return 2;
-    SshLogin login{{host, static_cast<unsigned>(port), user}, {}, std::wstring(args[7]) == L"1"};
+    SshLogin login{{host, static_cast<unsigned>(port), user}, {host, static_cast<unsigned short>(port), user, {}}, std::wstring(args[7]) == L"1"};
     std::uint32_t size = 0;
     if (std::fread(&size, sizeof size, 1, stdin) != 1 || size > 4096) return 2;
     if (size) {
         Bytes bytes(size);
         const bool complete = std::fread(bytes.data(), 1, size, stdin) == size;
-        if (complete) login.password = MultiByteToWide(bytes.data(), bytes.size(), CP_UTF8);
+        if (complete) login.endpoint.password = MultiByteToWide(bytes.data(), bytes.size(), CP_UTF8);
         SecureZeroMemory(bytes.data(), bytes.size());
-        if (!complete || login.password.empty()) return 2;
-    } else if (!login.save || !login.vault.load(login.password)) {
+        if (!complete || login.endpoint.password.empty()) return 2;
+    } else if (!login.save || !login.vault.load(login.endpoint.password)) {
         std::fputs("NEED_PASSWORD\n", stderr);
         return 1;
     }
-    if (login.password.find_first_of(L"\r\n") != std::wstring::npos ||
-        login.password.find(L'\0') != std::wstring::npos) return 2;
-    return run(std::make_unique<PlinkConnection>(host, static_cast<unsigned short>(port), user, login.password,
+    if (login.endpoint.password.find_first_of(L"\r\n") != std::wstring::npos ||
+        login.endpoint.password.find(L'\0') != std::wstring::npos) return 2;
+    return run(std::make_unique<PlinkConnection>(host, static_cast<unsigned short>(port), user, login.endpoint.password,
         int(std::wcstol(args[5], nullptr, 10)), int(std::wcstol(args[6], nullptr, 10)), confirmIdentity), false, &login);
 }
 

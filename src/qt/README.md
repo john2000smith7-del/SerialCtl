@@ -9,7 +9,7 @@
 - 鼠标拖选后自动复制，右键或 Ctrl+Shift+V 粘贴。Shift+PageUp、Shift+PageDown 翻页，Shift+End 回到底部。右栏收展可中途反向，宽度稳定后再重排终端。
 - 命令笔记支持编辑、Ctrl+S 保存、Ctrl+O 导入、拖放单个文件及导出。Windows 使用原 %APPDATA%/SerialCtl/command-notebook.txt，首次读取兼容 commands.txt。文件读写调用原 CommandDocument。测试时在隔离账号下运行，Linux 可指定独立 XDG_DATA_HOME。
 - Ctrl+Enter 或运行按钮提交当前行或选区覆盖的完整行。右键运行按钮持续发送，再次点击可停止后续提交。持续发送仅对本次计划有效，切换会话或断线即停止。双击命令正文只运行所在行，双击行尾空白不发送。右上角的更多菜单可关闭双击运行，也可选择四档间隔，默认 500 ms。这两项保存在命令笔记同目录的 qt-notebook.ini。提交只表示写入队列，设备执行情况以终端回显为准。每个辅助进程绑定一个会话，调用原 CommandSelection、CommandMacroController 和 QueuedConnection。Qt 计时器接到下一步请求后才开始计时，断开后清除定时器。沿用 Telnet 默认 UTF-8 和 CR。
-- 仍待迁移其余设置持久化、共享串口、SFTP 和传输。
+- 仍待迁移其余设置持久化、共享串口、多选批量文件操作和终端目录跟随。
 
 ## SSH 密码登录
 
@@ -17,6 +17,14 @@
 - Qt 独立使用 `HKCU\Software\SerialCtl\Qt\SSH\v1`，不读取、迁移或删除旧版密码。主机、端口、用户名作为可枚举的索引，密码由当前 Windows 用户的 DPAPI 加密。密码经管道传递，历史列表仅返回连接索引。
 - 主机指纹沿用原有信任记录。首次连接自动信任并记录指纹，首次连接应使用可信网络。指纹变化或需重新核验时，核对新旧指纹再确认，默认拒绝。删除密码不会清除主机指纹。
 - Windows 测试 qt_ssh_vault 在进程内将 HKCU 重定向至临时子键，验证密码读写、账号和端口隔离、历史及删除。SSH 命令笔记使用 LF。
+
+## SFTP 和传输
+
+每个 SSH 辅助进程复用原 SftpController、SftpClient 和 SftpModel。首次打开 SFTP 页读取目录。双击目录进入，双击文件下载。支持上级、刷新、按名称/大小/修改时间排序、新建目录、重命名、确认删除和单文件上传下载。暂不操作符号链接。原会话密码仅供该进程在连接期间建立独立的 PSFTP 连接，取消保存密码也能使用。
+
+传输页显示当前 SSH 会话的任务，切换会话不改变任务归属。可取消任务、重试不覆盖目标的失败或取消任务、清理已结束记录。覆盖目标需确认，重试覆盖操作请重新选择文件。断开会话会取消其任务并清空本次历史。原生 Windows 与 Wine 均需要匹配架构的 plink.exe、psftp.exe 和新版辅助程序。
+
+联调时在隔离 Windows 账号或 Wine 前缀中安装 Python 3.10+ 和 Paramiko，执行 `python src/qt/SftpLoopback.py build/qt/serialctl-telnet.exe`。测试使用随机回环端口和临时目录，验证目录操作、同名保护、二进制文件往返、取消和重试。会留下该回环端口的信任指纹。Wine 下可能无法获取 Windows 进程 I/O 计数，未收到进度时只显示活动指示。
 
 ## 连接弹窗与串口验证
 
@@ -36,7 +44,7 @@ ctest --test-dir build/qt -C Release --output-on-failure
 windeployqt --release --qmldir src/qt/qml build/qt/Release/serialctl-qt.exe
 ```
 
-保留同目录下的 serialctl-telnet.exe 和 plink.exe。测试另需 Qt Network。上述 Windows 构建、Win7 SP1 真机、不同 DPI、完整打包及升级均待验证。
+保留同目录下的 serialctl-telnet.exe、plink.exe 和 psftp.exe。测试另需 Qt Network。上述 Windows 构建、Win7 SP1 真机、不同 DPI、完整打包及升级均待验证。
 
 ## Linux 与 Wine 联调
 
@@ -49,8 +57,8 @@ cmake --build build/qt
   cd src
   x86_64-w64-mingw32-g++ -static -std=c++17 -D_WIN32_WINNT=0x0601 \
     -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN \
-    -Inetwork -I../third_party/json -Iapp -Iconnections -Iplatform -Iterminal -Ixfer \
-    qt/TelnetHost.cpp network/SessionService.cpp connections/{CmdConnection,CmdConsoleBridge}.cpp \
+    -Isftp -Inetwork -I../third_party/json -Iapp -Iconnections -Iplatform -Iterminal -Ixfer \
+    qt/TelnetHost.cpp sftp/{SftpClient,SftpModel,SftpController}.cpp network/SessionService.cpp connections/{CmdConnection,CmdConsoleBridge}.cpp \
     app/{CommandMacroController,CommandDocument}.cpp \
     connections/{SerialConnection,SerialDevice,SerialPorts}.cpp \
     connections/{PlinkConnection,QueuedConnection,PuttyHostKey,PasswordPipe,ChildProcess}.cpp \
@@ -58,7 +66,7 @@ cmake --build build/qt
   x86_64-w64-mingw32-g++ -static -std=c++17 -municode -D_WIN32_WINNT=0x0601 \
     -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN -Iapp -Iplatform \
     qt/WineDocument.cpp app/CommandDocument.cpp -lole32 -o ../build/qt/serialctl-document.exe
-  cp ../third_party/putty/prebuilt/x64/plink.exe ../build/qt/
+  cp ../third_party/putty/prebuilt/x64/{plink,psftp}.exe ../build/qt/
 )
 export XDG_DATA_HOME="$(mktemp -d)"
 export SERIALCTL_WINE="$(command -v wine)"

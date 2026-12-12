@@ -1,0 +1,223 @@
+"""Opt-in SFTP bridge smoke test. Use a disposable Wine prefix or Windows user."""
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+import paramiko as ssh
+
+
+class Login(ssh.ServerInterface):
+    def __init__(self, secret):
+        self.secret = secret
+        self.probe = threading.Event()
+
+    def check_auth_password(self, user, password):
+        if user == "fixture" and password == self.secret:
+            return ssh.AUTH_SUCCESSFUL
+        return ssh.AUTH_FAILED
+
+    def get_allowed_auths(self, username):
+        return "password"
+
+    def check_channel_request(self, kind, number):
+        return ssh.OPEN_SUCCEEDED
+
+    def check_channel_pty_request(self, *args):
+        return True
+
+    def check_channel_shell_request(self, channel):
+        return True
+
+    def check_channel_exec_request(self, channel, command):
+        self.probe.set()
+        return True
+
+
+class SlowFile(ssh.SFTPHandle):
+    def read(self, offset, length):
+        time.sleep(0.03)
+        return super().read(offset, length)
+
+
+def status(fn):
+    def call(*args):
+        try:
+            return fn(*args)
+        except OSError as error:
+            return ssh.SFTPServer.convert_errno(error.errno)
+    return call
+
+
+class Files(ssh.SFTPServerInterface):
+    def __init__(self, server, root):
+        super().__init__(server)
+        self.root = root
+
+    def path(self, name):
+        path = (self.root / name.lstrip("/")).resolve()
+        if not path.is_relative_to(self.root):
+            raise PermissionError(13, "Outside fixture")
+        return path
+
+    @status
+    def list_folder(self, name):
+        return [ssh.SFTPAttributes.from_stat(p.stat(), p.name) for p in self.path(name).iterdir()]
+
+    @status
+    def stat(self, name):
+        return ssh.SFTPAttributes.from_stat(self.path(name).stat())
+
+    lstat = stat
+
+    @status
+    def open(self, name, flags, attrs):
+        fd = os.open(self.path(name), flags | getattr(os, "O_BINARY", 0), 0o600)
+        handle = SlowFile(flags)
+        handle.readfile = handle.writefile = os.fdopen(fd, "wb" if flags & os.O_WRONLY else "rb")
+        return handle
+
+    @status
+    def mkdir(self, name, attrs):
+        self.path(name).mkdir()
+        return ssh.SFTP_OK
+
+    @status
+    def rmdir(self, name):
+        self.path(name).rmdir()
+        return ssh.SFTP_OK
+
+    @status
+    def remove(self, name):
+        self.path(name).unlink()
+        return ssh.SFTP_OK
+
+    @status
+    def rename(self, src, dst):
+        if self.path(dst).exists():
+            return ssh.SFTP_FAILURE
+        self.path(src).rename(self.path(dst))
+        return ssh.SFTP_OK
+
+
+def serve(sock, root, secret):
+    key = ssh.RSAKey.generate(2048)
+
+    def handle(client):
+        login = Login(secret)
+        with ssh.Transport(client) as transport:
+            transport.add_server_key(key)
+            transport.set_subsystem_handler("sftp", ssh.SFTPServer, Files, root)
+            try:
+                transport.start_server(server=login)
+                channel = transport.accept(10)
+                while channel and not channel.closed:
+                    if login.probe.wait(0.05):
+                        channel.send_exit_status(0)
+                        channel.shutdown_write()
+                        channel.close()
+                        time.sleep(0.2)
+                        break
+            except (EOFError, OSError):
+                pass
+
+    while True:
+        try:
+            client, _ = sock.accept()
+        except OSError:
+            return
+        threading.Thread(target=handle, args=(client,), daemon=True).start()
+
+
+def exercise(proc, secret, local, remote):
+    def path(name):
+        filename = str(local / name)
+        return filename if os.name == "nt" else "Z:" + filename.replace("/", "\\")
+
+    proc.stdin.write(struct.pack("<I", len(secret)) + secret.encode())
+    proc.stdin.flush()
+    response = proc.stderr.readline().strip()
+    assert response == b"CONNECTED", response
+    state = {"path": "."}
+
+    def send(op, **args):
+        payload = json.dumps(dict(op=op, path=state["path"], **args)).encode()
+        proc.stdin.write(struct.pack("<II", 0xfffffff7, len(payload)) + payload)
+        proc.stdin.flush()
+        line = proc.stderr.readline()
+        assert line.startswith(b"SFTP "), line[:200]
+        state.update(json.loads(line[5:]))
+
+    def run(op, **args):
+        send(op, **args)
+        while state["active"] or state["busy"]:
+            time.sleep(0.1)
+            send("poll")
+        assert not state["error"], state["error"]
+        print("PASS", op)
+
+    run("list")
+    assert "中文.txt" in [row["name"] for row in state["files"]]
+    run("mkdir", target="new")
+    run("rename", name="new", target="renamed")
+    run("open", name="renamed")
+    assert state["path"] == "/renamed"
+    run("up")
+    run("delete", name="renamed")
+    assert not (remote / "renamed").exists()
+    name = "sample data.bin"
+    data = bytes(range(256)) * 100
+    (local / name).write_bytes(data)
+    run("upload", local=path(name))
+    assert (remote / name).read_bytes() == data
+    (local / name).write_bytes(b"replacement")
+    send("upload", local=path(name))
+    assert state["error"] and (remote / name).read_bytes() == data
+    run("download", name=name, local=path("copy.bin"))
+    assert (local / "copy.bin").read_bytes() == data
+    send("download", name="slow.bin", local=path("partial.bin"))
+    number = state["tasks"][-1]["number"]
+    time.sleep(0.65)
+    run("cancel", number=number)
+    assert state["tasks"][-1]["state"] == 4 and not (local / "partial.bin").exists()
+    run("retry", number=number)
+    assert (local / "partial.bin").read_bytes() == (remote / "slow.bin").read_bytes()
+    run("clear")
+    assert not state["tasks"]
+
+
+def main(helper):
+    with tempfile.TemporaryDirectory() as temp, socket.create_server(("127.0.0.1", 0)) as sock:
+        local = Path(temp).resolve()
+        remote = local / "remote"
+        remote.mkdir()
+        (remote / "中文.txt").write_text("sample")
+        (remote / "slow.bin").write_bytes(bytes(4 * 1024 * 1024))
+        secret = secrets.token_hex(16)
+        threading.Thread(target=serve, args=(sock, remote, secret), daemon=True).start()
+        cmd = [] if os.name == "nt" else [os.environ["SERIALCTL_WINE"]]
+        cmd += [str(Path(helper).resolve()), "--ssh", "127.0.0.1", str(sock.getsockname()[1]),
+                "fixture", "80", "24", "0"]
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.PIPE) as proc:
+            timer = threading.Timer(90, proc.kill)
+            timer.start()
+            try:
+                exercise(proc, secret, local, remote)
+                proc.stdin.close()
+                assert proc.wait(timeout=10) == 0
+            finally:
+                timer.cancel()
+                if proc.poll() is None:
+                    proc.kill()
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

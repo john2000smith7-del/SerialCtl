@@ -6,6 +6,7 @@
         <file>qml/ConnectionField.qml</file>
 
         <file>qml/NotebookPane.qml</file>
+        <file>qml/SftpPane.qml</file>
         <file>qml/Icon.qml</file>
         <file>qml/Tool.qml</file>
         <file>qml/Palette.qml</file>

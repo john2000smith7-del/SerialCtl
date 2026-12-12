@@ -1,4 +1,5 @@
 #include "SessionList.h"
+#include "SftpDialogs.h"
 #include "TerminalView.h"
 
 #include <QFontDatabase>
@@ -63,7 +64,9 @@ int main(int argc, char** argv) {
         });
     QCoreApplication::setApplicationName("SerialCtl");
     serialctl::qt::Notebook notebook(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
+    SftpDialogs dialogs;
     QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty(QStringLiteral("sftpDialogs"), &dialogs);
     engine.rootContext()->setContextProperty(QStringLiteral("notebook"), &notebook);
     engine.addImageProvider("utility", new UtilityIcons);
     engine.rootContext()->setContextProperty(QStringLiteral("sessions"), &sessions);

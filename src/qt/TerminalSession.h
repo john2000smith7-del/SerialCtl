@@ -5,6 +5,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QVariantMap>
 #include <QProcess>
 #include <QTextCodec>
 #include <QTimer>
@@ -16,6 +17,8 @@ namespace serialctl::qt {
 
 class TerminalSession : public QObject {
     Q_OBJECT
+    Q_PROPERTY(QVariantList files READ files NOTIFY filesChanged)
+    Q_PROPERTY(QVariantMap sftp READ sftp NOTIFY sftpChanged)
     Q_PROPERTY(bool available READ available CONSTANT)
     Q_PROPERTY(bool ssh READ ssh NOTIFY stateChanged)
     Q_PROPERTY(bool serial READ serial NOTIFY stateChanged)
@@ -30,6 +33,9 @@ public:
     explicit TerminalSession(QObject* parent = nullptr);
     ~TerminalSession() override;
 
+    QVariantList files() const { return files_; }
+    QVariantMap sftp() const { return sftp_; }
+    Q_INVOKABLE void fileAction(QVariantMap request);
     bool available() const;
     bool ssh() const { return !user_.isEmpty(); }
     bool serial() const { return !serialArgs_.isEmpty(); }
@@ -58,12 +64,17 @@ public:
     Q_INVOKABLE void stopSelection();
 
 signals:
+    void filesChanged();
+    void sftpChanged();
     void stateChanged();
     void identityChanged(const QString& previous, const QString& next);
     void passwordNeeded(const QString& host, int port, const QString& user, bool save, const QString& reason);
     void modelChanged();
 
 private:
+    QVariantList files_;
+    QVariantMap sftp_;
+    QTimer poll_;
     void start(const QString& password = {});
     QString user_;
     bool save_ = false;

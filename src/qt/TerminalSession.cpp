@@ -14,6 +14,8 @@ static QString helperPath() {
 }
 
 TerminalSession::TerminalSession(QObject* parent) : QObject(parent) {
+    poll_.setSingleShot(true);
+    connect(&poll_, &QTimer::timeout, this, [this] { fileAction({{"op","poll"}}); });
     next_.setSingleShot(true);
     next_.setTimerType(Qt::PreciseTimer);
     connect(&next_, &QTimer::timeout, this, [this] {
@@ -165,11 +167,16 @@ void TerminalSession::launch(QProcess& process, const QStringList& args) {
 
 void TerminalSession::finish(const QString& reason) {
     verifying_ = false;
+    poll_.stop();
+    sftp_.clear();
+    files_.clear();
     next_.stop();
     running_ = stopping_ = false;
     deferred_.clear();
     pendingInput_.reset();
     connected_ = connecting_ = false;
+    emit filesChanged();
+    emit sftpChanged();
     status_ = reason;
     host_.closeWriteChannel();
     emit stateChanged();
@@ -179,11 +186,37 @@ void TerminalSession::disconnectSession() {
     if (connected_ || connecting_) finish(tr("已断开"));
 }
 
+void TerminalSession::fileAction(QVariantMap request) {
+    if (!ssh() || !connected_) return;
+    if (!request.contains("path")) request.insert("path", sftp_.value("path", "."));
+    const auto data = QJsonDocument::fromVariant(request).toJson(QJsonDocument::Compact);
+    QByteArray frame;
+    QDataStream stream(&frame, QIODevice::WriteOnly);
+    stream.setByteOrder(QDataStream::LittleEndian);
+    stream << quint32(protocol::Sftp) << data;
+    if (host_.write(frame) != frame.size()) {
+        sftp_["error"] = tr("无法提交 SFTP 操作");
+        emit sftpChanged();
+    }
+}
+
 void TerminalSession::readStatus() {
     host_.setReadChannel(QProcess::StandardError);
     while (host_.canReadLine()) {
         const QByteArray line = host_.readLine().trimmed();
-        if (ssh() && connecting_ && line.startsWith("VERIFY ")) {
+        if (ssh() && connected_ && line.startsWith("SFTP ")) {
+            auto update = QJsonDocument::fromJson(line.mid(5)).object().toVariantMap();
+            if (update.isEmpty()) continue;
+            if (update.contains("files")) {
+                files_ = update.take("files").toList();
+                sftp_["loaded"] = true;
+                emit filesChanged();
+            }
+            for (auto it = update.begin(); it != update.end(); ++it) sftp_[it.key()] = it.value();
+            if (sftp_.value("busy").toBool() || sftp_.value("active").toBool()) poll_.start(125);
+            else poll_.stop();
+            emit sftpChanged();
+        } else if (ssh() && connecting_ && line.startsWith("VERIFY ")) {
             const auto challenge = QJsonDocument::fromJson(line.mid(7)).object();
             verifying_ = true;
             const auto next = challenge["next"].toString();

@@ -28,13 +28,14 @@ if(MSVC)
     target_compile_options(qt_sessions PRIVATE /utf-8)
 endif()
 
-add_executable(serialctl-qt Main.cpp TerminalView.cpp TerminalView.h Resources.qrc)
+add_executable(serialctl-qt Main.cpp SftpDialogs.h TerminalView.cpp TerminalView.h Resources.qrc)
 target_link_libraries(serialctl-qt PRIVATE qt_sessions qt_notebook Qt5::Core Qt5::Gui Qt5::Qml Qt5::Quick)
 
 if(WIN32)
     set_target_properties(serialctl-qt PROPERTIES WIN32_EXECUTABLE ON)
     add_executable(serialctl-telnet
-        TelnetHost.cpp SshVault.h NotebookRun.h SessionProtocol.h CmdInput.h
+        ../sftp/SftpClient.cpp ../sftp/SftpModel.cpp ../sftp/SftpController.cpp
+        TelnetHost.cpp SftpBridge.h SshVault.h NotebookRun.h SessionProtocol.h CmdInput.h
         ../connections/SerialConnection.cpp ../connections/SerialDevice.cpp ../connections/SerialPorts.cpp
         ../connections/CmdConnection.cpp ../connections/CmdConsoleBridge.cpp
         ../network/SessionService.cpp
@@ -47,7 +48,7 @@ if(WIN32)
         "${SERIALCTL_SOURCE_DIR}/xfer/TransferProtocol.cpp"
     )
     set_target_properties(serialctl-telnet PROPERTIES AUTOMOC OFF)
-    target_include_directories(serialctl-telnet PRIVATE ../app ../network ../../third_party/json "${SERIALCTL_SOURCE_DIR}/terminal"
+    target_include_directories(serialctl-telnet PRIVATE ../sftp ../app ../network ../../third_party/json "${SERIALCTL_SOURCE_DIR}/terminal"
         "${SERIALCTL_SOURCE_DIR}/connections"
         "${SERIALCTL_SOURCE_DIR}/platform"
         "${SERIALCTL_SOURCE_DIR}/xfer"
@@ -62,7 +63,10 @@ if(WIN32)
     add_custom_command(TARGET serialctl-telnet POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/putty/prebuilt/${putty_arch}/plink.exe"
-            "$<TARGET_FILE_DIR:serialctl-telnet>/plink.exe" VERBATIM)
+            "$<TARGET_FILE_DIR:serialctl-telnet>/plink.exe"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/putty/prebuilt/${putty_arch}/psftp.exe"
+            "$<TARGET_FILE_DIR:serialctl-telnet>/psftp.exe" VERBATIM)
     add_dependencies(serialctl-qt serialctl-telnet)
     if(MSVC)
         target_compile_options(serialctl-telnet PRIVATE /utf-8)
