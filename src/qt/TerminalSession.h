@@ -6,6 +6,7 @@
 #include <QString>
 #include <QProcess>
 #include <QTextCodec>
+#include <QTimer>
 #include <memory>
 
 namespace serialctl::qt {
@@ -15,6 +16,7 @@ class TerminalSession : public QObject {
     Q_PROPERTY(bool available READ available CONSTANT)
     Q_PROPERTY(bool connected READ connected NOTIFY stateChanged)
     Q_PROPERTY(bool connecting READ connecting NOTIFY stateChanged)
+    Q_PROPERTY(bool running READ running NOTIFY stateChanged)
     Q_PROPERTY(QString address READ address NOTIFY stateChanged)
     Q_PROPERTY(QString status READ status NOTIFY stateChanged)
 
@@ -25,6 +27,7 @@ public:
     bool available() const;
     bool connected() const { return connected_; }
     bool connecting() const { return connecting_; }
+    bool running() const { return running_; }
     QString address() const { return address_; }
     QString status() const { return status_; }
     const TerminalModel& model() const { return model_; }
@@ -33,12 +36,18 @@ public:
 
     Q_INVOKABLE void connectTelnet(const QString& host, int port);
     Q_INVOKABLE void disconnectTelnet();
+    Q_INVOKABLE void runSelection(const QString& text, int start, int end, int interval);
+    Q_INVOKABLE void stopSelection();
 
 signals:
     void stateChanged();
     void modelChanged();
 
 private:
+    void control(quint32 opcode);
+    QTimer next_;
+    bool running_ = false;
+    bool stopping_ = false;
     void readOutput();
     void readStatus();
     void sendGrid();

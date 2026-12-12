@@ -1,4 +1,5 @@
 #include "TerminalSession.h"
+#include "SessionProtocol.h"
 #include <QCoreApplication>
 #include <QDataStream>
 #include <QFileInfo>
@@ -11,6 +12,11 @@ static QString helperPath() {
 }
 
 TerminalSession::TerminalSession(QObject* parent) : QObject(parent) {
+    next_.setSingleShot(true);
+    next_.setTimerType(Qt::PreciseTimer);
+    connect(&next_, &QTimer::timeout, this, [this] {
+        if (connected_ && running_ && !stopping_) control(protocol::Next);
+    });
     connect(&host_, &QProcess::readyReadStandardOutput, this, &TerminalSession::readOutput);
     connect(&host_, &QProcess::readyReadStandardError, this, &TerminalSession::readStatus);
     connect(&host_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
@@ -34,7 +40,7 @@ TerminalSession::~TerminalSession() {
 }
 
 bool TerminalSession::available() const {
-    if (!QFileInfo::exists(helperPath())) return false;
+    if (!QFileInfo::exists(helperPath()) || !QFileInfo::exists(QCoreApplication::applicationDirPath() + "/plink.exe")) return false;
 #ifdef _WIN32
     return true;
 #else
@@ -62,7 +68,7 @@ void TerminalSession::connectTelnet(const QString& host, int port) {
     if (hadSession_) model_.BeginConnection();
     emit modelChanged();
     emit stateChanged();
-    const QStringList args{name, QString::number(port)};
+    const QStringList args{name, QString::number(port), QString::number(model_.Columns()), QString::number(model_.Rows())};
 #ifdef _WIN32
     host_.start(helperPath(), args);
 #else
@@ -71,6 +77,8 @@ void TerminalSession::connectTelnet(const QString& host, int port) {
 }
 
 void TerminalSession::finish(const QString& reason) {
+    next_.stop();
+    running_ = stopping_ = false;
     connected_ = connecting_ = false;
     status_ = reason;
     host_.closeWriteChannel();
@@ -91,6 +99,15 @@ void TerminalSession::readStatus() {
             hadSession_ = true;
             status_ = tr("已连接：") + address_;
             sendGrid();
+            emit stateChanged();
+        } else if (line.startsWith("WAIT ") && running_ && !stopping_) {
+            const int interval = line.mid(5).toInt();
+            if (interval > 0 && interval <= 60000) next_.start(interval);
+            else stopSelection();
+        } else if (line.startsWith("DONE ") && running_) {
+            next_.stop();
+            running_ = stopping_ = false;
+            status_ = QString::fromUtf8(line.mid(5));
             emit stateChanged();
         } else if (line.startsWith("ERROR ") && (connected_ || connecting_)) {
             finish(QString::fromUtf8(line.mid(6)));
@@ -115,11 +132,44 @@ void TerminalSession::resize(int columns, int rows) {
     emit modelChanged();
 }
 
+void TerminalSession::control(quint32 opcode) {
+    QByteArray frame;
+    QDataStream stream(&frame, QIODevice::WriteOnly);
+    stream.setByteOrder(QDataStream::LittleEndian);
+    stream << opcode;
+    host_.write(frame);
+}
+
+void TerminalSession::runSelection(const QString& text, int start, int end, int interval) {
+    if (!connected_ || running_ || text.isEmpty()) return;
+    const auto data = text.toUtf8();
+    if (data.size() > int(protocol::MaxDocument) || host_.bytesToWrite() > 1024 * 1024) {
+        status_ = tr("命令笔记过大或队列已满");
+        emit stateChanged();
+        return;
+    }
+    QByteArray frame;
+    QDataStream stream(&frame, QIODevice::WriteOnly);
+    stream.setByteOrder(QDataStream::LittleEndian);
+    stream << quint32(protocol::Begin) << quint32(start) << quint32(end) << quint32(interval) << data;
+    if (host_.write(frame) != frame.size()) return;
+    running_ = true;
+    status_ = tr("正在提交命令");
+    emit stateChanged();
+}
+
+void TerminalSession::stopSelection() {
+    if (!running_ || stopping_) return;
+    stopping_ = true;
+    next_.stop();
+    control(protocol::Stop);
+}
+
 void TerminalSession::sendGrid() {
     QByteArray frame;
     QDataStream stream(&frame, QIODevice::WriteOnly);
     stream.setByteOrder(QDataStream::LittleEndian);
-    stream << quint32(0) << quint32(model_.Columns()) << quint32(model_.Rows());
+    stream << quint32(protocol::Resize) << quint32(model_.Columns()) << quint32(model_.Rows());
     host_.write(frame);
 }
 

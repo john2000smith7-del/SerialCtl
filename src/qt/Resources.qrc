@@ -1,6 +1,7 @@
 <RCC>
     <qresource prefix="/">
         <file>qml/Main.qml</file>
+        <file>qml/NotebookPane.qml</file>
         <file>qml/Icon.qml</file>
         <file>qml/Tool.qml</file>
         <file>qml/Palette.qml</file>

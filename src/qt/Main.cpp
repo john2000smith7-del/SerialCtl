@@ -2,7 +2,9 @@
 #include "TerminalView.h"
 
 #include <QFontDatabase>
-#include <QGuiApplication>
+#include <QApplication>
+#include <QStandardPaths>
+#include "Notebook.h"
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickWindow>
@@ -29,7 +31,7 @@ private:
 int main(int argc, char** argv) {
     QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
     QQuickWindow::setSceneGraphBackend(QStringLiteral("software"));
-    QGuiApplication app(argc, argv);
+    QApplication app(argc, argv);
     qmlRegisterUncreatableType<serialctl::qt::TerminalSession>("SerialCtl", 1, 0, "TerminalSession", "Owned by main");
     qmlRegisterType<serialctl::qt::TerminalView>("SerialCtl", 1, 0, "TerminalView");
 
@@ -43,7 +45,10 @@ int main(int argc, char** argv) {
     }
 
     serialctl::qt::TerminalSession session;
+    QCoreApplication::setApplicationName("SerialCtl");
+    serialctl::qt::Notebook notebook(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
     QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty(QStringLiteral("notebook"), &notebook);
     engine.addImageProvider("utility", new UtilityIcons);
     engine.rootContext()->setContextProperty(QStringLiteral("terminalSession"), &session);
     engine.rootContext()->setContextProperty(QStringLiteral("uiFontFamily"), family);

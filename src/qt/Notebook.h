@@ -1,0 +1,34 @@
+#pragma once
+#include <QObject>
+#include <QUrl>
+
+namespace serialctl::qt {
+class Notebook : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QString text READ text NOTIFY changed)
+    Q_PROPERTY(QString name READ name NOTIFY changed)
+    Q_PROPERTY(QString status READ status NOTIFY statusChanged)
+    Q_PROPERTY(bool dirty READ dirty NOTIFY changed)
+public:
+    explicit Notebook(const QString& directory);
+    QString text() const { return text_; }
+    QString name() const { return name_; }
+    QString status() const { return status_; }
+    bool dirty() const { return imported_ || text_ != saved_; }
+    Q_INVOKABLE void edit(const QString& text);
+    Q_INVOKABLE bool save();
+    Q_INVOKABLE QUrl chooseFile(bool exporting);
+    Q_INVOKABLE bool loadFile(const QUrl& file);
+    Q_INVOKABLE bool exportFile(const QUrl& file);
+signals:
+    void changed();
+    void statusChanged();
+    void loaded();
+private:
+    bool document(const QString& path, QString& text, bool writing);
+    bool report(const QString& status, bool success = false);
+    QString path_, protectedPath_, directory_, text_, saved_, status_;
+    QString name_ = QStringLiteral("命令笔记.txt");
+    bool imported_ = false;
+};
+}

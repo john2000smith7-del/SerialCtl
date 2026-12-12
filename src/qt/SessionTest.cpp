@@ -48,6 +48,46 @@ int main(int argc, char** argv) {
         qCritical() << "Send failed" << session.status();
         return 4;
     }
+    // Only complete selected commands should cross the Telnet connection.
+    const QString plan = QStringLiteral("# 备注\nfirst # ignored\n\nsecond\n[[/macro]]");
+    session.runSelection(plan, 0, plan.size(), 100);
+    if (!waitUntil([&] {
+            received += peer->readAll();
+            return !session.running() && received.contains("second");
+        }) || !received.contains("first") || received.contains("ignored") || received.contains("macro")) {
+        qCritical() << "Selection or comment handling failed" << session.status();
+        return 6;
+    }
+    session.runSelection(plan, 0, plan.size(), 100);
+    if (!waitUntil([&] { return !session.running(); }) ||
+        !session.status().contains(QStringLiteral("重复"))) {
+        qCritical() << "Repeated submission was not filtered" << session.status();
+        return 7;
+    }
+    session.runSelection(QStringLiteral("before\nafter"), 0, 12, 500);
+    if (!waitUntil([&] {
+            received += peer->readAll();
+            return received.contains("before");
+        })) return 8;
+    session.stopSelection();
+    if (!waitUntil([&] { return !session.running(); })) return 9;
+    QElapsedTimer quiet;
+    quiet.start();
+    waitUntil([&] { return quiet.elapsed() > 650; });
+    received += peer->readAll();
+    if (received.contains("after") || received.count("first") != 1) {
+        qCritical() << "Cancelled or duplicate step reached peer";
+        return 10;
+    }
+    QString oversized = QStringLiteral("excess\n").repeated(1001);
+    session.runSelection(oversized, 0, oversized.size(), 100);
+    if (!waitUntil([&] { return !session.running(); }) || !session.status().contains("1000")) return 11;
+    const QString single = QStringLiteral("skip\ncurrent\nunused");
+    session.runSelection(single, 7, 7, 500);
+    if (!waitUntil([&] {
+            received += peer->readAll();
+            return received.contains("current") && !session.running();
+        }) || received.contains("excess") || received.contains("skip") || received.contains("unused")) return 12;
     peer->disconnectFromHost();
     if (!waitUntil([&] { return !session.connected(); })) {
         qCritical() << "Remote disconnect not detected";

@@ -5,7 +5,64 @@ import SerialCtl 1.0
 
 ApplicationWindow {
     id: root
-    onClosing: terminalSession.disconnectTelnet()
+    property bool discardOnClose: false
+    onClosing: {
+        if (notebook.dirty && !discardOnClose) {
+            close.accepted = false
+            confirm.openFor("")
+        } else terminalSession.disconnectTelnet()
+    }
+    Popup {
+        id: confirm
+        property string pending: ""
+        function openFor(path) {
+            pending = path
+            open()
+        }
+        function proceed(saveFirst) {
+            if (saveFirst && !notebook.save()) return
+            close()
+            if (pending.length) notebook.loadFile(pending)
+            else {
+                root.discardOnClose = true
+                root.close()
+            }
+        }
+        anchors.centerIn: parent
+        modal: true
+        focus: true
+        width: 388
+        height: 126
+        padding: 20
+        background: Rectangle { color: theme.panel; radius: 12; border.color: theme.border }
+        Column {
+            spacing: 22
+            Text { text: "命令笔记尚未保存，" + (confirm.pending.length ? "导入" : "退出") + "前是否保存？"; color: theme.ink }
+            Row {
+                spacing: 12
+                Tool { label: "取消"; width: 108; onClicked: confirm.close() }
+                Tool { label: "不保存"; width: 108; onClicked: confirm.proceed(false) }
+                Tool { label: "保存"; primary: true; width: 108; onClicked: confirm.proceed(true) }
+            }
+        }
+    }
+    Popup {
+        id: notice
+        x: (root.width - width) / 2
+        y: root.height - height - 26
+        padding: 12
+        closePolicy: Popup.NoAutoClose
+        background: Rectangle { color: theme.ink; radius: 10 }
+        contentItem: Text { text: notebook.status; color: theme.field; textFormat: Text.PlainText }
+        Timer { id: hideNotice; interval: 2800; onTriggered: notice.close() }
+        function show() { open(); hideNotice.restart() }
+        Component.onCompleted: if (notebook.status.length) Qt.callLater(show)
+        Connections {
+            target: notebook
+            function onStatusChanged() { notice.show() }
+        }
+    }
+
     visible: true
     title: "SerialCtl"
     width: 1292
@@ -25,6 +82,7 @@ ApplicationWindow {
     property bool busy: terminalSession.connected || terminalSession.connecting
     readonly property bool narrow: width < 840
     readonly property int expanded: Math.max(260, Math.min(preferredWidth, width - left.width - 448))
+    onProgressChanged: if (progress > 0 && notes.editing) terminal.forceActiveFocus()
     Behavior on progress {
         NumberAnimation { duration: 200; easing.type: Easing.InOutCubic }
     }
@@ -301,64 +359,15 @@ ApplicationWindow {
                         label: modelData
                         selected: index === 0
                         enabled: index === 0
-                        onClicked: editor.forceActiveFocus()
+                        onClicked: notes.focusEditor()
                     }
                 }
             }
-            Icon { x: 10; y: 46; width: 16; height: 16; glyph: 2 }
-            Text {
-                x: 30
-                y: 42
-                text: "命令笔记.txt"
-                font.pixelSize: 13
-                color: theme.ink
-            }
-            Text { anchors.right: parent.right; y: 42; text: "···"; font.letterSpacing: 8; color: theme.ink }
-            Row {
-                y: 76
-                Repeater {
-                    model: [8,22,23,24]
-                    Tool {
-                        width: (root.expanded - 32) / 4
-                        glyph: modelData
-                        enabled: false
-                    }
-                }
-            }
-            Flickable {
-                y: 118
+            NotebookPane {
+                id: notes
+                y: 38
                 width: parent.width
                 height: parent.height - y
-                clip: true
-                contentWidth: Math.max(width, editor.contentWidth + 52)
-                contentHeight: editor.height
-                boundsBehavior: Flickable.StopAtBounds
-                Column {
-                    Repeater {
-                        model: editor.lineCount
-                        Text {
-                            width: 42
-                            height: editor.lineCount > 0 ? editor.contentHeight / editor.lineCount : 24
-                            horizontalAlignment: Text.AlignRight
-                            text: index + 1
-                            color: theme.muted
-                            font.pixelSize: 15
-                        }
-                    }
-                }
-                TextEdit {
-                    id: editor
-                    x: 50
-                    width: Math.max(100, root.expanded - 82)
-                    text: "# 帮助\nhelp\n\n# 启动信息\nprintenv\nmmc list\n"
-                    color: theme.ink
-                    font.family: Qt.platform.os === "windows" ? "Consolas" : "DejaVu Sans Mono"
-                    font.pixelSize: 16
-                    font.letterSpacing: -1
-                    readOnly: true
-                    selectByMouse: true
-                    wrapMode: TextEdit.NoWrap
-                }
             }
         }
         Tool {
