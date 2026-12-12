@@ -7,5 +7,7 @@ constexpr std::uint32_t Resize = 0;
 constexpr std::uint32_t Begin = 0xfffffff1; // UTF-16 selection endpoints, interval, UTF-8 length + document
 constexpr std::uint32_t Next = 0xfffffff2;
 constexpr std::uint32_t Stop = 0xfffffff3;
+constexpr std::uint32_t Interrupt = 0xfffffff4;
+constexpr std::uint32_t CmdSubmit = 0xfffffff5; // byte counts of completed lines and draft, then UTF-8
 constexpr std::uint32_t MaxDocument = 4 * 1024 * 1024;
 }

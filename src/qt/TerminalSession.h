@@ -1,12 +1,15 @@
 #pragma once
 
 #include "TerminalModel.h"
+#include "CmdLineEditor.h"
 
 #include <QObject>
 #include <QString>
 #include <QProcess>
 #include <QTextCodec>
 #include <QTimer>
+#include <QQueue>
+#include <optional>
 #include <memory>
 
 namespace serialctl::qt {
@@ -14,6 +17,7 @@ namespace serialctl::qt {
 class TerminalSession : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool available READ available CONSTANT)
+    Q_PROPERTY(bool cmd READ cmd NOTIFY stateChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY stateChanged)
     Q_PROPERTY(bool connecting READ connecting NOTIFY stateChanged)
     Q_PROPERTY(bool running READ running NOTIFY stateChanged)
@@ -25,6 +29,7 @@ public:
     ~TerminalSession() override;
 
     bool available() const;
+    bool cmd() const { return cmd_; }
     bool connected() const { return connected_; }
     bool connecting() const { return connecting_; }
     bool running() const { return running_; }
@@ -35,7 +40,12 @@ public:
     void send(const QByteArray& data);
 
     Q_INVOKABLE void connectTelnet(const QString& host, int port);
-    Q_INVOKABLE void disconnectTelnet();
+    void connectCmd();
+    void disconnectSession();
+    Q_INVOKABLE void reconnect();
+    void cmdKey(int key, const QString& text, Qt::KeyboardModifiers flags);
+    void insertCmd(const QString& text);
+    const CmdLineEditor& draft() const { return draft_; }
     Q_INVOKABLE void runSelection(const QString& text, int start, int end, int interval);
     Q_INVOKABLE void stopSelection();
 
@@ -44,6 +54,15 @@ signals:
     void modelChanged();
 
 private:
+    void start();
+    CmdLineEditor draft_;
+    bool cmd_ = false;
+    struct KeyStroke { int key; QString text; Qt::KeyboardModifiers flags; };
+    QQueue<KeyStroke> deferred_;
+    std::optional<CmdLineEditor::PastePlan> pendingInput_;
+    void submitCmd(CmdLineEditor::PastePlan plan);
+    QString hostName_;
+    int port_ = 0;
     void control(quint32 opcode);
     QTimer next_;
     bool running_ = false;

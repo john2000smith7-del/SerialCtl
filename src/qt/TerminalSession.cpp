@@ -49,26 +49,59 @@ bool TerminalSession::available() const {
 }
 
 void TerminalSession::connectTelnet(const QString& host, int port) {
-    if (!available() || connected_ || connecting_) return;
-    if (host_.state() != QProcess::NotRunning) {
-        status_ = tr("正在断开，请稍后重试");
-        emit stateChanged();
-        return;
-    }
+    if (connected_ || connecting_) return;
     const QString name = host.trimmed();
     if (name.isEmpty() || name.startsWith('-') || port < 1 || port > 65535) {
         status_ = tr("请输入主机和有效端口");
         emit stateChanged();
         return;
     }
+    hostName_ = name;
+    port_ = port;
+    cmd_ = false;
     address_ = QStringLiteral("%1:%2").arg(name).arg(port);
+    start();
+}
+
+void TerminalSession::connectCmd() {
+    if (connected_ || connecting_) return;
+    cmd_ = true;
+    address_ = tr("本地 CMD");
+    start();
+}
+
+void TerminalSession::reconnect() {
+    if (!address_.isEmpty() && !connected_ && !connecting_) start();
+}
+
+void TerminalSession::start() {
+    if (host_.state() != QProcess::NotRunning) {
+        status_ = tr("正在断开，请稍后重试");
+        emit stateChanged();
+        return;
+    }
+    if (!QFileInfo::exists(helperPath()) || (!cmd_ && !available())) {
+        status_ = tr("缺少连接组件");
+        emit stateChanged();
+        return;
+    }
+#ifndef _WIN32
+    if (qEnvironmentVariableIsEmpty("SERIALCTL_WINE")) {
+        status_ = tr("缺少 Wine 启动程序");
+        emit stateChanged();
+        return;
+    }
+#endif
+    draft_ = {};
+    deferred_.clear();
+    pendingInput_.reset();
     status_ = tr("正在连接");
     connecting_ = true;
     decoder_.reset(QTextCodec::codecForName("UTF-8")->makeDecoder());
     if (hadSession_) model_.BeginConnection();
     emit modelChanged();
     emit stateChanged();
-    const QStringList args{name, QString::number(port), QString::number(model_.Columns()), QString::number(model_.Rows())};
+    const QStringList args = cmd_ ? QStringList{"--cmd"} : QStringList{hostName_, QString::number(port_), QString::number(model_.Columns()), QString::number(model_.Rows())};
 #ifdef _WIN32
     host_.start(helperPath(), args);
 #else
@@ -79,13 +112,15 @@ void TerminalSession::connectTelnet(const QString& host, int port) {
 void TerminalSession::finish(const QString& reason) {
     next_.stop();
     running_ = stopping_ = false;
+    deferred_.clear();
+    pendingInput_.reset();
     connected_ = connecting_ = false;
     status_ = reason;
     host_.closeWriteChannel();
     emit stateChanged();
 }
 
-void TerminalSession::disconnectTelnet() {
+void TerminalSession::disconnectSession() {
     if (connected_ || connecting_) finish(tr("已断开"));
 }
 
@@ -99,6 +134,23 @@ void TerminalSession::readStatus() {
             hadSession_ = true;
             status_ = tr("已连接：") + address_;
             sendGrid();
+            emit stateChanged();
+        } else if (cmd_ && connected_ && line == "SUBMITTED") {
+            if (!pendingInput_) continue;
+            draft_.CommitPaste(*pendingInput_);
+            pendingInput_.reset();
+            while (!pendingInput_ && !deferred_.isEmpty()) {
+                const auto stroke = deferred_.dequeue();
+                cmdKey(stroke.key, stroke.text, stroke.flags);
+            }
+            emit modelChanged();
+        } else if (cmd_ && connected_ && line == "INTERRUPTED") {
+            draft_.Clear();
+            emit modelChanged();
+        } else if (cmd_ && connected_ && line.startsWith("REJECT ")) {
+            pendingInput_.reset();
+            deferred_.clear();
+            status_ = QString::fromUtf8(line.mid(7));
             emit stateChanged();
         } else if (line.startsWith("WAIT ") && running_ && !stopping_) {
             const int interval = line.mid(5).toInt();
@@ -121,7 +173,7 @@ void TerminalSession::readOutput() {
     if (bytes.isEmpty() || (!connected_ && !connecting_)) return;
     const auto result = model_.Feed(decoder_->toUnicode(bytes).toStdWString(),
                                     QTime::currentTime().toString("hh:mm:ss.zzz").toStdWString());
-    if (!result.response.empty()) send(QByteArray::fromStdString(result.response));
+    if (!cmd_ && !result.response.empty()) send(QByteArray::fromStdString(result.response));
     emit modelChanged();
 }
 
@@ -141,7 +193,7 @@ void TerminalSession::control(quint32 opcode) {
 }
 
 void TerminalSession::runSelection(const QString& text, int start, int end, int interval) {
-    if (!connected_ || running_ || text.isEmpty()) return;
+    if (!connected_ || running_ || pendingInput_ || text.isEmpty()) return;
     const auto data = text.toUtf8();
     if (data.size() > int(protocol::MaxDocument) || host_.bytesToWrite() > 1024 * 1024) {
         status_ = tr("命令笔记过大或队列已满");
@@ -165,6 +217,73 @@ void TerminalSession::stopSelection() {
     control(protocol::Stop);
 }
 
+void TerminalSession::submitCmd(CmdLineEditor::PastePlan plan) {
+    const auto lines = QString::fromStdWString(plan.submitted).toUtf8();
+    const auto tail = QString::fromStdWString(plan.tail).toUtf8();
+    QByteArray frame;
+    QDataStream stream(&frame, QIODevice::WriteOnly);
+    stream.setByteOrder(QDataStream::LittleEndian);
+    stream << quint32(protocol::CmdSubmit) << quint32(lines.size()) << quint32(tail.size());
+    frame.append(lines).append(tail);
+    if (host_.write(frame) == frame.size()) pendingInput_ = std::move(plan);
+}
+
+void TerminalSession::insertCmd(const QString& text) {
+    cmdKey(0, text, {});
+}
+
+void TerminalSession::cmdKey(int key, const QString& text, Qt::KeyboardModifiers flags) {
+    if (!connected_ || !cmd_) return;
+    if (key == Qt::Key_C && flags == Qt::ControlModifier) {
+        deferred_.clear();
+        stopSelection();
+        control(protocol::Interrupt);
+        return;
+    }
+    if (running_ || (flags & (Qt::ControlModifier | Qt::AltModifier))) return;
+    if (text.size() > 65536) {
+        status_ = tr("CMD 粘贴内容过长，未发送");
+        emit stateChanged();
+        return;
+    }
+    if (pendingInput_) {
+        if (deferred_.size() < 256) deferred_.enqueue({key, text, flags});
+        else {
+            status_ = tr("输入队列已满，请等待当前命令提交");
+            emit stateChanged();
+        }
+        return;
+    }
+    using Key = CmdLineEditor::Key;
+    switch (key) {
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+        return submitCmd({draft_.Text() + L"\r\n", {}, 0});
+    case Qt::Key_Left: draft_.Edit(Key::Left); break;
+    case Qt::Key_Right: draft_.Edit(Key::Right); break;
+    case Qt::Key_Up: draft_.Edit(Key::Up); break;
+    case Qt::Key_Down: draft_.Edit(Key::Down); break;
+    case Qt::Key_Home: draft_.Edit(Key::Home); break;
+    case Qt::Key_End: draft_.Edit(Key::End); break;
+    case Qt::Key_Backspace: draft_.Edit(Key::Backspace); break;
+    case Qt::Key_Delete: draft_.Edit(Key::Delete); break;
+    case Qt::Key_Escape: draft_.Clear(); break;
+    default: {
+        if (text.isEmpty()) return;
+        CmdLineEditor::PastePlan plan;
+        if (!draft_.PreparePaste(text.toStdWString(), plan)) {
+            status_ = tr("CMD 输入含控制字符或超长行，已保留草稿");
+            emit stateChanged();
+            return;
+        }
+        if (!plan.submitted.empty()) return submitCmd(std::move(plan));
+        draft_.CommitPaste(plan);
+        break;
+    }
+    }
+    emit modelChanged();
+}
+
 void TerminalSession::sendGrid() {
     QByteArray frame;
     QDataStream stream(&frame, QIODevice::WriteOnly);
@@ -174,7 +293,7 @@ void TerminalSession::sendGrid() {
 }
 
 void TerminalSession::send(const QByteArray& data) {
-    if (!connected_ || data.isEmpty()) return;
+    if (cmd_ || !connected_ || data.isEmpty()) return;
     if (data.size() > 1024 * 1024 || host_.bytesToWrite() > 1024 * 1024) {
         status_ = tr("发送内容过大或队列已满");
         emit stateChanged();

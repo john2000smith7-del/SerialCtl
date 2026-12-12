@@ -34,6 +34,7 @@ TerminalView::TerminalView() {
     setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
     setFlag(ItemAcceptsInputMethod);
     setClip(true);
+    connect(this, &QQuickItem::visibleChanged, this, [this] { if (isVisible()) update(); });
     connect(this, &QQuickItem::activeFocusChanged, this, [this] { update(); });
     // Keep the grid stable during the sidebar transition. Reflow only on settle.
     resizeTimer_.setSingleShot(true);
@@ -50,7 +51,7 @@ void TerminalView::setSession(TerminalSession* session) {
     if (session_) disconnect(session_, nullptr, this, nullptr);
     session_ = session;
     if (session_) {
-        connect(session_, &TerminalSession::modelChanged, this, [this] { update(); });
+        connect(session_, &TerminalSession::modelChanged, this, [this] { if (isVisible()) update(); });
         connect(session_, &TerminalSession::stateChanged, this, [this] {
             if (session_->connecting()) {
                 reading_.reset();
@@ -101,8 +102,11 @@ TerminalView::Anchor TerminalView::hit(QPointF point) const {
 
 void TerminalView::paint(QPainter* p) {
     if (!session_) return;
-    const auto& model = session_->model();
-    const int top = topLine();
+    std::optional<TerminalModel> preview;
+    if (session_->cmd() && session_->connected() && !reading_ && !session_->draft().Text().empty())
+        preview = session_->model().PreviewInput(session_->draft().Text(), session_->draft().Cursor());
+    const auto& model = preview ? *preview : session_->model();
+    const int top = preview ? std::max(0, int(model.DisplayLineCount()) - model.Rows()) : topLine();
     QColor text(dark_ ? "#f5f5f7" : "#25352e");
     QColor base(dark_ ? "#141416" : "#ffffff");
     QFont font("Consolas");
@@ -173,6 +177,12 @@ void TerminalView::copy() {
 void TerminalView::paste() {
     auto data = QGuiApplication::clipboard()->text().toUtf8();
     if (data.isEmpty()) return;
+    if (session_->cmd()) {
+        start_.reset();
+        end_.reset();
+        scrollTo(lastTop());
+        return session_->insertCmd(QString::fromUtf8(data));
+    }
     if (session_->model().BracketedPaste()) data = "\033[200~" + data + "\033[201~";
     start_.reset();
     end_.reset();
@@ -218,7 +228,8 @@ void TerminalView::wheelEvent(QWheelEvent* event) {
 }
 
 void TerminalView::inputMethodEvent(QInputMethodEvent* event) {
-    session_->send(event->commitString().toUtf8());
+    if (session_->cmd()) session_->insertCmd(event->commitString());
+    else session_->send(event->commitString().toUtf8());
     event->accept();
 }
 
@@ -234,6 +245,12 @@ void TerminalView::keyPressEvent(QKeyEvent* event) {
         if (key == Qt::Key_PageDown) return scrollTo(topLine() + model.Rows());
         if (key == Qt::Key_Home) return scrollTo(0);
         if (key == Qt::Key_End) return scrollTo(lastTop());
+    }
+    if (session_->cmd()) {
+        start_.reset();
+        end_.reset();
+        scrollTo(lastTop());
+        return session_->cmdKey(key, event->text(), flags);
     }
     const int modifiers = (flags & Qt::ShiftModifier ? 1 : 0) |
                           (flags & Qt::AltModifier ? 2 : 0) |

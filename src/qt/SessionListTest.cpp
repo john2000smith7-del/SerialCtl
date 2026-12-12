@@ -1,0 +1,112 @@
+#include "SessionList.h"
+#include <QCoreApplication>
+#include <QDebug>
+#include <QElapsedTimer>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QThread>
+
+using serialctl::qt::SessionList;
+using serialctl::qt::TerminalSession;
+
+template<class Condition>
+static bool waitFor(Condition ready, int ms = 10000) {
+    QElapsedTimer clock;
+    clock.start();
+    while (!ready()) {
+        if (clock.elapsed() >= ms) return false;
+        QCoreApplication::processEvents();
+        QThread::msleep(5);
+    }
+    return true;
+}
+
+static bool contains(const TerminalSession* session, const std::wstring& token) {
+    const auto& model = session->model();
+    for (size_t i = 0; i < model.DisplayLineCount(); ++i)
+        if (model.LineText(i).find(token) != std::wstring::npos) return true;
+    return false;
+}
+
+#define CHECK(test) do { if (!(test)) { qCritical() << __LINE__ << #test << sessions.current()->status(); return 1; } } while (false)
+
+int main(int argc, char** argv) {
+    QCoreApplication app(argc, argv);
+    SessionList sessions;
+    QTcpServer server;
+    CHECK(server.listen(QHostAddress::LocalHost));
+    CHECK(!sessions.busy() && sessions.selected() == -1);
+    sessions.openTelnet("127.0.0.1", server.serverPort());
+    auto* first = sessions.current();
+    CHECK(waitFor([&]{ return first->connected() && server.hasPendingConnections(); }));
+    auto* a = server.nextPendingConnection();
+    sessions.openTelnet("127.0.0.1", server.serverPort());
+    auto* second = sessions.current();
+    CHECK(waitFor([&]{ return second->connected() && server.hasPendingConnections(); }));
+    auto* b = server.nextPendingConnection();
+    CHECK(sessions.rowCount() == 2 && first != second && sessions.selected() == 1);
+    a->write("one\r\n");
+    b->write("two\r\n");
+    CHECK(waitFor([&]{ return contains(first, L"one") && contains(second, L"two"); }));
+    CHECK(!contains(first, L"two") && !contains(second, L"one"));
+    sessions.select(0);
+    const QString plan = "first-step\nnever-send";
+    sessions.current()->runSelection(plan, 0, plan.size(), 500);
+    QByteArray readA, readB;
+    CHECK(waitFor([&]{ readA += a->readAll(); return readA.contains("first-step"); }));
+    sessions.select(1);
+    sessions.current()->send("only-second");
+    CHECK(waitFor([&]{ readB += b->readAll(); return readB.contains("only-second") && !first->running(); }));
+    CHECK(!waitFor([&]{
+        readA += a->readAll();
+        readB += b->readAll();
+        return readA.contains("only-second") || readB.contains("first-step") ||
+               readA.contains("never-send") || readB.contains("never-send");
+    }, 800));
+
+    sessions.openCmd();
+    auto* cmd = sessions.current();
+    CHECK(waitFor([&]{ return cmd->connected(); }));
+    cmd->insertCmd("echo QT_SESSION_OK");
+    sessions.select(0);
+    CHECK(cmd->draft().Text() == L"echo QT_SESSION_OK");
+    sessions.select(2);
+    CHECK(sessions.current() == cmd && cmd->cmd());
+    cmd->cmdKey(Qt::Key_Return, {}, {});
+    CHECK(waitFor([&]{ return contains(cmd, L"QT_SESSION_OK") && cmd->draft().Text().empty(); }));
+    cmd->cmdKey(Qt::Key_Up, {}, {});
+    CHECK(cmd->draft().Text() == L"echo QT_SESSION_OK");
+    cmd->cmdKey(Qt::Key_Escape, {}, {});
+    cmd->insertCmd("echo QT_PASTE_A\r\necho QT_PASTE_B\ntail");
+    cmd->insertCmd("-typed");
+    CHECK(waitFor([&]{ return contains(cmd, L"QT_PASTE_A") && contains(cmd, L"QT_PASTE_B")
+                                && cmd->draft().Text() == L"tail-typed"; }));
+    cmd->cmdKey(Qt::Key_Escape, {}, {});
+    cmd->insertCmd("echo ");
+    cmd->insertCmd("NEVER_RUN\n" + QString(8192, 'x'));
+    CHECK(cmd->draft().Text() == L"echo ");
+    cmd->cmdKey(Qt::Key_Escape, {}, {});
+    const QString echo = "echo QT_NOTE_OK";
+    cmd->runSelection(echo, 0, echo.size(), 500);
+    CHECK(waitFor([&]{ return contains(cmd, L"QT_NOTE_OK") && !cmd->running(); }));
+    CHECK(!contains(cmd, L"NEVER_RUN"));
+    sessions.closeCurrent();
+    CHECK(!cmd->connected() && sessions.busy());
+    sessions.closeCurrent();
+    CHECK(sessions.selected() == 1 && sessions.rowCount() == 2 && first->connected() && second->connected());
+    b->disconnectFromHost();
+    CHECK(waitFor([&]{ return !second->connected(); }));
+    CHECK(waitFor([&]{
+        if (!second->connecting() && !second->connected()) second->reconnect();
+        return second->connected() && server.hasPendingConnections();
+    }));
+    auto* again = server.nextPendingConnection();
+    again->write("again\r\n");
+    CHECK(waitFor([&]{ return contains(second, L"again"); }));
+    CHECK(contains(second, L"two") && first->connected());
+    sessions.closeAll();
+    CHECK(!sessions.busy() && sessions.rowCount() == 2);
+    sessions.closeAll();
+    CHECK(sessions.selected() == -1 && sessions.rowCount() == 0);
+    return 0;
+}

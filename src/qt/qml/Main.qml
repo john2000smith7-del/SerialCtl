@@ -10,7 +10,7 @@ ApplicationWindow {
         if (notebook.dirty && !discardOnClose) {
             close.accepted = false
             confirm.openFor("")
-        } else terminalSession.disconnectTelnet()
+        } else sessions.disconnectAll()
     }
     Popup {
         id: confirm
@@ -79,18 +79,19 @@ ApplicationWindow {
     property int preferredWidth: 348
     property int preferredLeft: 178
     property real progress: (collapsed || autoCollapse) ? 1 : 0
+    readonly property TerminalSession terminalSession: sessions.current
     property bool busy: terminalSession.connected || terminalSession.connecting
     readonly property bool narrow: width < 840
     readonly property int expanded: Math.max(260, Math.min(preferredWidth, width - left.width - 448))
-    onProgressChanged: if (progress > 0 && notes.editing) terminal.forceActiveFocus()
+    onProgressChanged: if (progress > 0 && notes.editing) root.focusTerminal()
     Behavior on progress {
         NumberAnimation { duration: 200; easing.type: Easing.InOutCubic }
     }
+    function focusTerminal() {
+        const view = terminals.itemAt(sessions.selected)
+        if (view) view.forceActiveFocus()
+    }
     function openTelnet() {
-        if (busy) {
-            terminal.forceActiveFocus()
-            return
-        }
         dialog.open()
         host.forceActiveFocus()
         host.selectAll()
@@ -117,8 +118,14 @@ ApplicationWindow {
                     compact: root.narrow
                     width: compact ? 48 : [96,94,108,100,94,84,94][index]
                     height: 36
-                    enabled: index === 2
-                    onClicked: root.openTelnet()
+                    enabled: index === 2 || index === 3
+                    onClicked: {
+                        if (index === 2) root.openTelnet()
+                        else {
+                            sessions.openCmd()
+                            root.focusTerminal()
+                        }
+                    }
                 }
             }
         }
@@ -194,53 +201,68 @@ ApplicationWindow {
                 y: 16
                 label: "✕"
                 ink: root.busy ? theme.danger : theme.muted
-                hint: "断开"
-                enabled: root.busy
-                onClicked: terminalSession.disconnectTelnet()
+                hint: root.busy ? "断开" : "关闭"
+                enabled: sessions.selected >= 0
+                onClicked: { sessions.closeCurrent(); root.focusTerminal() }
             }
             Tool {
                 x: 130
                 y: 16
                 glyph: 14
                 hint: "重新连接"
-                enabled: !root.busy
-                onClicked: root.openTelnet()
+                enabled: sessions.selected >= 0 && !root.busy
+                onClicked: { terminalSession.reconnect(); root.focusTerminal() }
             }
-            Rectangle {
+            ListView {
+                id: sessionList
                 x: 16
                 y: 62
                 width: parent.width - 32
-                height: 48
-                radius: 12
-                visible: terminalSession.address.length > 0
-                color: root.busy ? theme.accent : theme.raised
-                Icon {
-                    x: 10
-                    y: 12
-                    glyph: 2
-                    toolbar: true
-                    white: root.busy || theme.dark
-                    width: 24
-                    height: width
-                }
-                Column {
-                    x: 40
-                    y: 4
-                    width: parent.width - 44
-                    Text {
-                        width: parent.width
-                        text: terminalSession.address
-                        color: root.busy ? "white" : theme.ink
-                        elide: Text.ElideRight
-                        font.pixelSize: 13
+                height: Math.max(48, parent.height - y - (pet.visible ? 360 : 148))
+                clip: true
+                spacing: 6
+                model: sessions
+                currentIndex: sessions.selected
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+                delegate: Rectangle {
+                    width: sessionList.width
+                    height: 48
+                    radius: 12
+                    readonly property bool chosen: index === sessions.selected
+                    color: chosen ? theme.accent : theme.raised
+                    Icon {
+                        x: 10
+                        y: 12
+                        glyph: channel.cmd ? 4 : 2
+                        toolbar: true
+                        white: chosen || theme.dark
+                        width: 24
+                        height: width
                     }
-                    Text {
-                        text: terminalSession.connected ? "● 已连接" : terminalSession.connecting ? "连接中" : "已断开"
-                        color: root.busy ? "white" : theme.muted
-                        font.pixelSize: 12
+                    Column {
+                        x: 40
+                        y: 4
+                        width: parent.width - 44
+                        Text {
+                            width: parent.width
+                            text: channel.address
+                            textFormat: Text.PlainText
+                            color: chosen ? "white" : theme.ink
+                            elide: Text.ElideRight
+                            font.pixelSize: 13
+                        }
+                        Text {
+                            text: channel.connected ? "● 已连接" : channel.connecting ? "连接中" : "已断开"
+                            color: chosen ? "white" : theme.muted
+                            font.pixelSize: 12
+                        }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: { sessions.select(index); root.focusTerminal() }
                     }
                 }
-                MouseArea { anchors.fill: parent; onClicked: root.openTelnet() }
             }
             Image {
                 source: "qrc:/art/holly.png"
@@ -264,6 +286,7 @@ ApplicationWindow {
                 width: parent.width - 32
                 height: 74
                 text: terminalSession.status
+                textFormat: Text.PlainText
                 wrapMode: Text.WrapAnywhere
                 elide: Text.ElideRight
                 color: theme.muted
@@ -274,10 +297,10 @@ ApplicationWindow {
                 width: parent.width - 32
                 y: parent.height - 48
                 selected: true
-                label: root.busy ? "全部断开" : "全部关闭"
-                ink: root.busy ? theme.danger : theme.muted
-                enabled: root.busy
-                onClicked: terminalSession.disconnectTelnet()
+                label: sessions.busy ? "全部断开" : "全部关闭"
+                ink: sessions.busy ? theme.danger : theme.muted
+                enabled: sessions.selected >= 0
+                onClicked: sessions.closeAll()
             }
         }
     }
@@ -313,13 +336,17 @@ ApplicationWindow {
             opacity: 0.38
             mipmap: true
         }
-        TerminalView {
-            id: terminal
-            anchors.fill: parent
-            anchors.margins: 2
-            session: terminalSession
-            dark: theme.dark
-            focus: true
+        Repeater {
+            id: terminals
+            model: sessions
+            TerminalView {
+                anchors.fill: parent
+                anchors.margins: 2
+                session: channel
+                visible: index === sessions.selected
+                enabled: visible
+                dark: theme.dark
+            }
         }
     }
     MouseArea {
@@ -478,11 +505,11 @@ ApplicationWindow {
                     width: 120
                     label: "连接"
                     primary: true
-                    enabled: terminalSession.available && host.text.trim().length > 0 && port.acceptableInput
+                    enabled: terminalSession.available && host.text.trim().length > 0 && !host.text.trim().startsWith("-") && port.acceptableInput
                     onClicked: {
                         dialog.close()
-                        terminal.forceActiveFocus()
-                        terminalSession.connectTelnet(host.text, Number(port.text))
+                        sessions.openTelnet(host.text, Number(port.text))
+                        root.focusTerminal()
                     }
                 }
             }

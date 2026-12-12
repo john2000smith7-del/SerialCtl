@@ -20,20 +20,23 @@ if(MSVC)
     target_compile_options(qt_notebook PRIVATE /utf-8)
 endif()
 
-add_executable(serialctl-qt
-    Main.cpp
-    TerminalSession.cpp TerminalSession.h
-    TerminalView.cpp TerminalView.h
-    Resources.qrc
-    "${SERIALCTL_SOURCE_DIR}/terminal/TerminalModel.cpp"
-)
-target_include_directories(serialctl-qt PRIVATE "${SERIALCTL_SOURCE_DIR}/terminal")
-target_link_libraries(serialctl-qt PRIVATE qt_notebook Qt5::Core Qt5::Gui Qt5::Qml Qt5::Quick)
+add_library(qt_sessions STATIC TerminalSession.cpp TerminalSession.h SessionList.cpp SessionList.h
+    "${SERIALCTL_SOURCE_DIR}/terminal/TerminalModel.cpp")
+target_include_directories(qt_sessions PUBLIC "${SERIALCTL_SOURCE_DIR}/terminal")
+target_link_libraries(qt_sessions PUBLIC Qt5::Core)
+if(MSVC)
+    target_compile_options(qt_sessions PRIVATE /utf-8)
+endif()
+
+add_executable(serialctl-qt Main.cpp TerminalView.cpp TerminalView.h Resources.qrc)
+target_link_libraries(serialctl-qt PRIVATE qt_sessions qt_notebook Qt5::Core Qt5::Gui Qt5::Qml Qt5::Quick)
 
 if(WIN32)
     set_target_properties(serialctl-qt PROPERTIES WIN32_EXECUTABLE ON)
     add_executable(serialctl-telnet
-        TelnetHost.cpp NotebookRun.h SessionProtocol.h
+        TelnetHost.cpp NotebookRun.h SessionProtocol.h CmdInput.h
+        ../connections/CmdConnection.cpp ../connections/CmdConsoleBridge.cpp
+        ../network/SessionService.cpp
         ../app/CommandMacroController.cpp ../app/CommandDocument.cpp
         "${SERIALCTL_SOURCE_DIR}/connections/PlinkConnection.cpp"
         "${SERIALCTL_SOURCE_DIR}/connections/QueuedConnection.cpp"
@@ -43,7 +46,7 @@ if(WIN32)
         "${SERIALCTL_SOURCE_DIR}/xfer/TransferProtocol.cpp"
     )
     set_target_properties(serialctl-telnet PROPERTIES AUTOMOC OFF)
-    target_include_directories(serialctl-telnet PRIVATE ../app "${SERIALCTL_SOURCE_DIR}/terminal"
+    target_include_directories(serialctl-telnet PRIVATE ../app ../network ../../third_party/json "${SERIALCTL_SOURCE_DIR}/terminal"
         "${SERIALCTL_SOURCE_DIR}/connections"
         "${SERIALCTL_SOURCE_DIR}/platform"
         "${SERIALCTL_SOURCE_DIR}/xfer"
@@ -68,7 +71,7 @@ if(MSVC)
     target_compile_options(serialctl-qt PRIVATE /utf-8)
 endif()
 
-option(SERIALCTL_QT_TESTS "Run Telnet helper against a local TCP peer" OFF)
+option(SERIALCTL_QT_TESTS "Build notebook, Telnet and CMD integration tests" OFF)
 if(SERIALCTL_QT_TESTS)
     enable_testing()
     add_executable(qt_notebook_test NotebookTest.cpp)
@@ -79,16 +82,19 @@ if(SERIALCTL_QT_TESTS)
     add_test(NAME qt_notebook_io COMMAND qt_notebook_test)
     set_tests_properties(qt_notebook_io PROPERTIES TIMEOUT 90)
     find_package(Qt5 5.15 REQUIRED COMPONENTS Network)
-    add_executable(qt_session_test SessionTest.cpp TerminalSession.cpp TerminalSession.h
-        "${SERIALCTL_SOURCE_DIR}/terminal/TerminalModel.cpp")
-    target_include_directories(qt_session_test PRIVATE "${SERIALCTL_SOURCE_DIR}/terminal")
-    target_link_libraries(qt_session_test PRIVATE Qt5::Core Qt5::Network)
+    add_executable(qt_session_test SessionTest.cpp)
+    add_executable(qt_session_list_test SessionListTest.cpp)
+    foreach(target IN ITEMS qt_session_test qt_session_list_test)
+        target_link_libraries(${target} PRIVATE qt_sessions Qt5::Network)
+        if(WIN32)
+            add_dependencies(${target} serialctl-telnet)
+        endif()
+    endforeach()
     if(MSVC)
         target_compile_options(qt_session_test PRIVATE /utf-8)
-    endif()
-    if(WIN32)
-        add_dependencies(qt_session_test serialctl-telnet)
+        target_compile_options(qt_session_list_test PRIVATE /utf-8)
     endif()
     add_test(NAME qt_telnet_loopback COMMAND qt_session_test)
-    set_tests_properties(qt_telnet_loopback PROPERTIES TIMEOUT 40)
+    add_test(NAME qt_session_list COMMAND qt_session_list_test)
+    set_tests_properties(qt_telnet_loopback qt_session_list PROPERTIES TIMEOUT 60)
 endif()

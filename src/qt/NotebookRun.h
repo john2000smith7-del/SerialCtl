@@ -1,4 +1,5 @@
 #pragma once
+#include "CmdInput.h"
 #include "CommandDocument.h"
 #include "CommandMacroController.h"
 #include "QueuedConnection.h"
@@ -12,7 +13,7 @@ namespace serialctl::qt {
 // next to its queue. Only the Qt UI owns the inter-step timer.
 class NotebookRun {
 public:
-    explicit NotebookRun(QueuedConnection& connection) : connection_(connection) {}
+    explicit NotebookRun(QueuedConnection& connection, bool cmd) : connection_(connection), cmd_(cmd) {}
     ~NotebookRun() { cancel(); }
 
     void begin(const std::wstring& text, unsigned start, unsigned end, unsigned interval) {
@@ -30,7 +31,7 @@ public:
         const auto now = GetTickCount64();
         if (fingerprint == previous_ && now - previousAt_ < std::max<DWORD>(350, GetDoubleClickTime()))
             return done(L"已忽略重复提交");
-        if (!macro_.BeginPlan(std::move(plan), Session, CP_UTF8, L"\r"))
+        if (!macro_.BeginPlan(std::move(plan), Session, CP_UTF8, cmd_ ? L"\r\n" : L"\r"))
             return done(L"无法建立发送计划");
         previous_ = std::move(fingerprint);
         previousAt_ = now;
@@ -43,8 +44,15 @@ public:
         std::wstring command, error;
         if (!macro_.Next(Session, connection_.IsConnected(), command))
             return interrupt(L"连接已变化");
-        const auto bytes = WideToMultiByte(command, macro_.CodePage());
-        if (!connection_.SendConditional(Bytes(bytes.begin(), bytes.end()), error,
+        Bytes bytes;
+        if (cmd_) {
+            bytes = cmdInput(command, connection_.InputCodePage());
+            if (bytes.empty()) return interrupt(L"CMD 编码或命令长度无效");
+        } else {
+            const auto encoded = WideToMultiByte(command, macro_.CodePage());
+            bytes.assign(encoded.begin(), encoded.end());
+        }
+        if (!connection_.SendConditional(bytes, error,
                                         [permit = permit_] { return permit->load(); }))
             return interrupt(error);
         macro_.Accept();
@@ -77,6 +85,7 @@ private:
     }
     static constexpr std::uint64_t Session = 1;
     QueuedConnection& connection_;
+    bool cmd_;
     CommandMacroController macro_;
     std::shared_ptr<std::atomic_bool> permit_;
     std::wstring previous_;

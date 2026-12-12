@@ -1,4 +1,4 @@
-#include "TerminalSession.h"
+#include "SessionList.h"
 #include "TerminalView.h"
 
 #include <QFontDatabase>
@@ -44,13 +44,13 @@ int main(int argc, char** argv) {
         }
     }
 
-    serialctl::qt::TerminalSession session;
+    serialctl::qt::SessionList sessions;
     QCoreApplication::setApplicationName("SerialCtl");
     serialctl::qt::Notebook notebook(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty(QStringLiteral("notebook"), &notebook);
     engine.addImageProvider("utility", new UtilityIcons);
-    engine.rootContext()->setContextProperty(QStringLiteral("terminalSession"), &session);
+    engine.rootContext()->setContextProperty(QStringLiteral("sessions"), &sessions);
     engine.rootContext()->setContextProperty(QStringLiteral("uiFontFamily"), family);
     engine.load(QUrl(QStringLiteral("qrc:/qml/Main.qml")));
     if (engine.rootObjects().isEmpty())
