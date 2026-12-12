@@ -1,6 +1,7 @@
 #pragma once
 
 #include "TerminalModel.h"
+#include "ContinuousLog.h"
 #include "CmdLineEditor.h"
 
 #include <QObject>
@@ -19,6 +20,8 @@ class TerminalSession : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList files READ files NOTIFY filesChanged)
     Q_PROPERTY(QVariantMap sftp READ sftp NOTIFY sftpChanged)
+    Q_PROPERTY(bool logging READ logging NOTIFY loggingChanged)
+    Q_PROPERTY(QString logLabel READ logLabel NOTIFY loggingChanged)
     Q_PROPERTY(bool available READ available CONSTANT)
     Q_PROPERTY(bool ssh READ ssh NOTIFY stateChanged)
     Q_PROPERTY(bool serial READ serial NOTIFY stateChanged)
@@ -38,6 +41,10 @@ public:
     Q_INVOKABLE void fileAction(QVariantMap request);
     bool available() const;
     void clearScreen();
+    bool logging() const { return log_.active(); }
+    QString logLabel() const { return log_.label(); }
+    bool startLog(const QString& path);
+    void stopLog() { log_.stop(); }
     bool exportLog(const QString& path, bool timestamps) const;
     bool ssh() const { return !user_.isEmpty(); }
     bool serial() const { return !serialArgs_.isEmpty(); }
@@ -66,6 +73,9 @@ public:
     Q_INVOKABLE void stopSelection();
 
 signals:
+    void loggingChanged();
+    void logOpened(const QString& directory);
+    void logMessage(const QString& text);
     void filesChanged();
     void sftpChanged();
     void stateChanged();
@@ -101,6 +111,7 @@ private:
     void readStatus();
     void sendGrid();
     void finish(const QString& reason);
+    ContinuousLog log_;
     QProcess host_;
     std::unique_ptr<QTextDecoder> decoder_;
     TerminalModel model_;

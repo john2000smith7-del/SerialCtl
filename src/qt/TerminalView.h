@@ -28,6 +28,7 @@ public:
     Q_INVOKABLE void selectAll();
     Q_INVOKABLE void clearScreen();
     Q_INVOKABLE void saveLog();
+    Q_INVOKABLE void toggleLogging();
     Q_INVOKABLE void openLogFolder();
     Q_INVOKABLE void paste();
     Q_INVOKABLE void copy();

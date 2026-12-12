@@ -20,7 +20,7 @@ if(MSVC)
     target_compile_options(qt_notebook PRIVATE /utf-8)
 endif()
 
-add_library(qt_sessions STATIC TerminalSession.cpp TerminalSession.h SessionList.cpp SessionList.h
+add_library(qt_sessions STATIC ContinuousLog.cpp ContinuousLog.h TerminalSession.cpp TerminalSession.h SessionList.cpp SessionList.h
     "${SERIALCTL_SOURCE_DIR}/terminal/TerminalModel.cpp")
 target_include_directories(qt_sessions PUBLIC "${SERIALCTL_SOURCE_DIR}/terminal")
 target_link_libraries(qt_sessions PUBLIC Qt5::Core)
@@ -36,7 +36,7 @@ if(WIN32)
     target_compile_definitions(serialctl-qt PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0601)
     add_executable(serialctl-telnet
         ../sftp/SftpClient.cpp ../sftp/SftpModel.cpp ../sftp/SftpController.cpp
-        TelnetHost.cpp SftpBridge.h SshVault.h NotebookRun.h SessionProtocol.h CmdInput.h
+        TelnetHost.cpp LogHost.h ../logging/SessionLogger.cpp SftpBridge.h SshVault.h NotebookRun.h SessionProtocol.h CmdInput.h
         ../connections/SerialConnection.cpp ../connections/SerialDevice.cpp ../connections/SerialPorts.cpp
         ../connections/CmdConnection.cpp ../connections/CmdConsoleBridge.cpp
         ../network/SessionService.cpp
@@ -49,7 +49,7 @@ if(WIN32)
         "${SERIALCTL_SOURCE_DIR}/xfer/TransferProtocol.cpp"
     )
     set_target_properties(serialctl-telnet PROPERTIES AUTOMOC OFF)
-    target_include_directories(serialctl-telnet PRIVATE ../sftp ../app ../network ../../third_party/json "${SERIALCTL_SOURCE_DIR}/terminal"
+    target_include_directories(serialctl-telnet PRIVATE ../logging ../sftp ../app ../network ../../third_party/json "${SERIALCTL_SOURCE_DIR}/terminal"
         "${SERIALCTL_SOURCE_DIR}/connections"
         "${SERIALCTL_SOURCE_DIR}/platform"
         "${SERIALCTL_SOURCE_DIR}/xfer"

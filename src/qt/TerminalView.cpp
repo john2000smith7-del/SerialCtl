@@ -165,6 +165,23 @@ void TerminalView::saveLog() {
     emit notice(tr("已保存当前终端及回滚记录"));
 }
 
+void TerminalView::toggleLogging() {
+    if (!session_) return;
+    if (session_->logging()) return session_->stopLog();
+    if (!session_->connected()) return;
+    QPointer<TerminalView> view(this);
+    QPointer<TerminalSession> owner(session_);
+    const auto address = owner->address();
+    QSettings settings(settingsPath(), QSettings::IniFormat);
+    QDir folder(settings.value("logDirectory", QDir::homePath()).toString());
+    if (!folder.exists()) folder = QDir::home();
+    const auto path = QFileDialog::getSaveFileName(nullptr, tr("持续保存日志"),
+        folder.filePath(tr("SerialCtl-持续日志.log")), tr("日志文件 (*.log);;所有文件 (*)"));
+    if (path.isEmpty() || !view || !owner || view->session() != owner || !view->isVisible() ||
+        !owner->connected() || address != owner->address()) return;
+    owner->startLog(path);
+}
+
 void TerminalView::openLogFolder() {
     const auto path = QSettings(settingsPath(), QSettings::IniFormat).value("logDirectory").toString();
     if (path.isEmpty() || !QFileInfo(path).isDir() || !QDesktopServices::openUrl(QUrl::fromLocalFile(path)))
@@ -177,6 +194,12 @@ void TerminalView::setSession(TerminalSession* session) {
     findText({});
     session_ = session;
     if (session_) {
+        connect(session_, &TerminalSession::logOpened, this, [](const QString& directory) {
+            QSettings(settingsPath(), QSettings::IniFormat).setValue("logDirectory", directory);
+        });
+        connect(session_, &TerminalSession::logMessage, this, [this](const QString& text) {
+            if (isVisible()) emit notice(text);
+        });
         connect(session_, &TerminalSession::modelChanged, this, [this] {
             if (!query_.isEmpty() && !searchTimer_.isActive()) searchTimer_.start(160);
             if (isVisible()) update();

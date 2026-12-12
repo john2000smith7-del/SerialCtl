@@ -11,12 +11,19 @@
 - Ctrl+Enter 或运行按钮提交当前行或选区覆盖的完整行。右键运行按钮持续发送，再次点击可停止后续提交。持续发送仅对本次计划有效，切换会话或断线即停止。双击命令正文只运行所在行，双击行尾空白不发送。右上角的更多菜单可关闭双击运行，也可选择四档间隔，默认 500 ms。这两项保存在命令笔记同目录的 qt-notebook.ini。提交只表示写入队列，设备执行情况以终端回显为准。每个辅助进程绑定一个会话，调用原 CommandSelection、CommandMacroController 和 QueuedConnection。Qt 计时器接到下一步请求后才开始计时，断开后清除定时器。沿用 Telnet 默认 UTF-8 和 CR。
 - 仍待迁移其余设置持久化、共享串口等功能。
 
-## 终端查找与手动导出
+## 终端查找与日志
 
 - 点击齿轮、Shift+右键、Shift+F10 或菜单键打开终端菜单。关闭“右键直接粘贴”后，普通右键也会打开菜单。Ctrl+Shift+T 切换毫秒时间戳，Ctrl+Shift+C 清空当前屏幕，保留此前的回滚记录。
 - 终端内 Ctrl+F 打开查找，复用 TerminalSearchEngine 和后台搜索线程。Enter 或下箭头跳到下一处，Shift+Enter 或上箭头跳到上一处，Esc 返回终端。切换会话时关闭查找。
-- 终端内 Ctrl+S 用 UTF-8 原子写入当前屏幕和仍保留的回滚文本，按当前设置决定是否附加时间戳。已清除或已超出缓冲区的内容无法导出。尚未接入持续日志。Ctrl+O 打开上次成功导出的目录。命令笔记内的同名快捷键仍处理笔记。
+- 终端内 Ctrl+S 用 UTF-8 原子写入当前屏幕和仍保留的回滚文本，按当前设置决定是否附加时间戳。已清除或已超出缓冲区的内容无法导出。Ctrl+O 打开上次成功导出的目录。命令笔记内的同名快捷键仍处理笔记。
 - Qt 应用数据目录的 qt-ui.ini 记录上次导出目录，并在正常退出时保存主题、时间戳、右键偏好和两侧栏宽度与收起状态。首次使用默认为圣诞主题。
+
+### 持续保存
+
+- 在已连接的会话中打开齿轮或 Shift+右键菜单，选择“持续保存日志…”。首次写入终端当前屏幕和保留的回滚文本，之后记录 TerminalModel 解析的日志文本，使用 UTF-8 与毫秒时间戳。已滚出缓冲区或在开启前清掉的内容无法补录。终端回显的敏感信息也会被保存，请妥善保管日志。
+- 选择已有文件并确认会覆盖原文件。同一次持续保存期间，清屏不清文件，切换会话不影响记录，原会话断开后重连会继续追加。可在断开后停止。关闭会话或退出应用会结束保存，重启不会自行开启。
+- 每个开启记录的会话用独立的辅助进程调用原 SessionLogger，日志源分卷位于本次记录的临时目录，正常结束后清理。手动导出和其他会话不能复用已占用的目标。队列积压或磁盘写入失败时，请查看会话状态并核对文件。开始时快照超过 16 MiB 会在打开目标前拒绝。主动停止时异步刷新，退出时每个仍在运行的日志进程最多等候 10 秒，超时可能丢失尾部数据。
+- qt_session_list 使用本机回环连接验证双会话隔离、清屏、停止、重连、文件占用、分块与关闭收尾。未验证物理磁盘满、网络共享盘及异常断电。
 
 ## SSH 密码登录
 
@@ -68,8 +75,8 @@ cmake --build build/qt
   cd src
   x86_64-w64-mingw32-g++ -static -std=c++17 -D_WIN32_WINNT=0x0601 \
     -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN \
-    -Isftp -Inetwork -I../third_party/json -Iapp -Iconnections -Iplatform -Iterminal -Ixfer \
-    qt/TelnetHost.cpp sftp/{SftpClient,SftpModel,SftpController}.cpp network/SessionService.cpp connections/{CmdConnection,CmdConsoleBridge}.cpp \
+    -Ilogging -Isftp -Inetwork -I../third_party/json -Iapp -Iconnections -Iplatform -Iterminal -Ixfer \
+    qt/TelnetHost.cpp logging/SessionLogger.cpp sftp/{SftpClient,SftpModel,SftpController}.cpp network/SessionService.cpp connections/{CmdConnection,CmdConsoleBridge}.cpp \
     app/{CommandMacroController,CommandDocument}.cpp \
     connections/{SerialConnection,SerialDevice,SerialPorts}.cpp \
     connections/{PlinkConnection,QueuedConnection,PuttyHostKey,PasswordPipe,ChildProcess}.cpp \

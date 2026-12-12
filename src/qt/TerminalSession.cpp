@@ -15,6 +15,13 @@ static QString helperPath() {
 }
 
 TerminalSession::TerminalSession(QObject* parent) : QObject(parent) {
+    connect(&log_, &ContinuousLog::opened, this, &TerminalSession::logOpened);
+    connect(&log_, &ContinuousLog::changed, this, &TerminalSession::loggingChanged);
+    connect(&log_, &ContinuousLog::message, this, [this](const QString& text) {
+        status_ = text;
+        emit stateChanged();
+        emit logMessage(text);
+    });
     observe_.setSingleShot(true);
     connect(&observe_, &QTimer::timeout, this, &TerminalSession::observeDirectory);
     poll_.setSingleShot(true);
@@ -101,6 +108,7 @@ void TerminalSession::reconnect() {
 void TerminalSession::connectSsh(const QString& host, int port, const QString& user,
                                  const QString& password, bool save) {
     if (connected_ || connecting_ || user.isEmpty()) return;
+    if (logging() && (user_ != user || port_ != port || hostName_ != host)) stopLog();
     serialArgs_.clear();
     cmd_ = false;
     hostName_ = host;
@@ -291,7 +299,15 @@ void TerminalSession::clearScreen() {
     emit modelChanged();
 }
 
+bool TerminalSession::startLog(const QString& path) {
+    if (!connected_ || logging()) return false;
+    auto initial = QString::fromStdWString(model_.PlainText(true)).toUtf8();
+    if (!initial.isEmpty() && !model_.CursorColumn()) initial.append("\r\n");
+    return log_.start(path, initial);
+}
+
 bool TerminalSession::exportLog(const QString& path, bool timestamps) const {
+    if (ContinuousLog::reserved(path)) return false;
     QSaveFile output(path);
     if (!output.open(QIODevice::WriteOnly)) return false;
     const auto bytes = QString::fromStdWString(model_.PlainText(timestamps)).toUtf8();
@@ -313,6 +329,8 @@ void TerminalSession::readOutput() {
     if (bytes.isEmpty() || (!connected_ && !connecting_)) return;
     const auto result = model_.Feed(decoder_->toUnicode(bytes).toStdWString(),
                                     QTime::currentTime().toString("hh:mm:ss.zzz").toStdWString());
+    if (logging() && !result.logText.empty())
+        log_.append(QString::fromStdWString(result.logText).replace("\n", "\r\n").toUtf8());
     if (ssh()) {
         if (!result.workingDirectory.empty()) pendingOsc_ = QString::fromStdWString(result.workingDirectory);
         if (sftp_.contains("loaded") && !observe_.isActive()) observe_.start(100);

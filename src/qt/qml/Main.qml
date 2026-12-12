@@ -258,7 +258,10 @@ ApplicationWindow {
                             font.pixelSize: 13
                         }
                         Text {
-                            text: channel.connected ? "● 已连接" : channel.connecting ? "连接中" : "已断开"
+                            width: parent.width
+                            elide: Text.ElideRight
+                            text: (channel.connected ? "● 已连接" : channel.connecting ? "连接中" : "已断开") +
+                                  (channel.logLabel ? " · " + channel.logLabel : "")
                             color: chosen ? "white" : theme.muted
                             font.pixelSize: 12
                         }

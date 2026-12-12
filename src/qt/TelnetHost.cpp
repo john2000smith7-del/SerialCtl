@@ -12,6 +12,7 @@
 #include "TerminalDecoder.h"
 #include "SessionProtocol.h"
 #include "NotebookRun.h"
+#include "LogHost.h"
 #include <fcntl.h>
 #include <io.h>
 #include <cstdio>
@@ -204,6 +205,8 @@ int main() {
         return RunCmdConsoleBridge();
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
+    if (count == 4 && std::wstring(args[1]) == L"--continuous-log")
+        return serialctl::qt::runLogHost(args[2], args[3]);
     if (count == 8 && std::wstring(args[1]) == L"--ssh") return openSsh(args);
     if (count == 5 && std::wstring(args[1]) == L"--forget-ssh") {
         serialctl::qt::SshVault vault(args[2], std::wcstoul(args[3], nullptr, 10), args[4]);

@@ -6,7 +6,7 @@ Popup {
     property var target: null
     modal: true
     focus: true
-    width: 322; height: 342; padding: 14
+    width: 322; height: 386; padding: 14
     Overlay.modal: Rectangle { color: "transparent" }
     background: Rectangle { color: theme.panel; radius: 12; border.color: theme.border }
     function show(view, point) {
@@ -59,9 +59,18 @@ Popup {
                 }
             }
         }
+        Tool {
+            width: menu.availableWidth
+            enabled: !!menu.target && (menu.target.session.connected || menu.target.session.logging)
+            selected: !!menu.target && menu.target.session.logging
+            opacity: enabled ? 1 : 0.45
+            ink: selected ? theme.danger : theme.accent
+            label: selected ? "停止持续保存" : "持续保存日志…"
+            onClicked: { const view = menu.target; menu.close(); view.toggleLogging() }
+        }
         Text {
             color: theme.muted; font.pixelSize: 12
-            text: "日志包含当前屏幕和保留的回滚记录。\nShift + 右键可随时打开此菜单。"
+            text: "保存当前屏幕及回滚记录。开启持续保存后，\n新输出自动追加，原会话重连后继续。"
         }
     }
 }

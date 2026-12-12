@@ -5,6 +5,8 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QThread>
+#include <QFile>
+#include <QTemporaryDir>
 
 using serialctl::qt::SessionList;
 using serialctl::qt::TerminalSession;
@@ -73,6 +75,46 @@ int main(int argc, char** argv) {
     b->write("two\r\n");
     CHECK(waitFor([&]{ return contains(first, L"one") && contains(second, L"two"); }));
     CHECK(!contains(first, L"two") && !contains(second, L"one"));
+    QTemporaryDir logs;
+    CHECK(logs.isValid());
+    const auto fileA = logs.filePath("A 日志.log");
+    const auto fileB = logs.filePath("B.log");
+    auto readLog = [](const QString& path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    };
+    {
+        serialctl::qt::ContinuousLog writer;
+        const auto boundary = logs.filePath("boundary.log");
+        const QByteArray payload(513 * 1024, 'a');
+        CHECK(writer.start(boundary, payload));
+        CHECK(waitFor([&]{ return readLog(boundary).endsWith(payload); }));
+        writer.append("FINAL-BYTES");
+        // Leave scope without stopping explicitly, just like closing a session.
+    }
+    const auto boundary = logs.filePath("boundary.log");
+    CHECK(readLog(boundary).endsWith("FINAL-BYTES"));
+    serialctl::qt::ContinuousLog oversized;
+    CHECK(!oversized.start(boundary, QByteArray(16 * 1024 * 1024 + 1, 'x')));
+    CHECK(readLog(boundary).endsWith("FINAL-BYTES"));
+    CHECK(!first->startLog(logs.path()));
+    CHECK(first->startLog(fileA));
+    CHECK(!second->startLog(fileA) && !second->exportLog(fileA, true));
+    CHECK(second->startLog(fileB));
+    CHECK(waitFor([&]{ return readLog(fileA).contains("one") && readLog(fileB).contains("two"); }));
+    first->clearScreen();
+    a->write(QStringLiteral("记录中\r\n").toUtf8());
+    b->write("B-MARK\r\n");
+    CHECK(waitFor([&]{ return readLog(fileA).contains(QStringLiteral("记录中").toUtf8()) &&
+                              readLog(fileB).contains("B-MARK"); }));
+    CHECK(readLog(fileA).contains("one") && !readLog(fileA).contains("B-MARK"));
+    CHECK(!readLog(fileB).contains(QStringLiteral("记录中").toUtf8()));
+    first->stopLog();
+    CHECK(waitFor([&]{ return !first->logging(); }));
+    CHECK(first->logLabel().isEmpty());
+    const auto stopped = readLog(fileA);
+    a->write("AFTER-STOP\r\n");
+    CHECK(waitFor([&]{ return contains(first, L"AFTER-STOP"); }));
     sessions.select(0);
     const QString plan = "first-step\nnever-send";
     sessions.current()->runSelection(plan, 0, plan.size(), 500);
@@ -138,6 +180,12 @@ int main(int argc, char** argv) {
     again->write("again\r\n");
     CHECK(waitFor([&]{ return contains(second, L"again"); }));
     CHECK(contains(second, L"two") && first->connected());
+    CHECK(second->logging());
+    second->stopLog();
+    CHECK(waitFor([&]{ return !second->logging(); }));
+    CHECK(second->logLabel().isEmpty() && readLog(fileB).contains("again"));
+    CHECK(readLog(fileA) == stopped);
+    CHECK(!serialctl::qt::ContinuousLog::reserved(fileB));
     sessions.closeAll();
     CHECK(!sessions.busy() && sessions.rowCount() == 2);
     sessions.closeAll();
