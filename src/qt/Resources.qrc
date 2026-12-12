@@ -1,0 +1,15 @@
+<RCC>
+    <qresource prefix="/">
+        <file>qml/Main.qml</file>
+        <file>qml/Icon.qml</file>
+        <file>qml/Tool.qml</file>
+        <file>qml/Palette.qml</file>
+        <file alias="art/toolbar.png">../app/assets/toolbar-black.png</file>
+        <file alias="art/toolbar-dark.png">../app/assets/toolbar-white.png</file>
+        <file alias="art/utilities.png">../app/assets/utility-icons.png</file>
+        <file alias="art/tree.png">../app/assets/christmas-tree.png</file>
+        <file alias="art/cat.png">../app/assets/ai-pet-red-cat.png</file>
+        <file alias="art/holly.png">../app/assets/christmas-holly.png</file>
+        <file alias="art/garland.png">../app/assets/christmas-garland.png</file>
+    </qresource>
+</RCC>
