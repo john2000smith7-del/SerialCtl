@@ -88,6 +88,16 @@ int main(int argc, char** argv) {
                readA.contains("never-send") || readB.contains("never-send");
     }, 800));
 
+    sessions.current()->runSelection("cycle", 0, 0, 150, true);
+    CHECK(waitFor([&]{ readB += b->readAll(); return readB.count("cycle") >= 2; }));
+    sessions.select(0);
+    CHECK(waitFor([&]{ return !second->running(); }));
+    CHECK(!waitFor([&]{
+        readA += a->readAll();
+        readB += b->readAll();
+        return readA.contains("cycle") || readB.count("cycle") > 2;
+    }, 400));
+    sessions.select(1);
     sessions.openCmd();
     auto* cmd = sessions.current();
     CHECK(waitFor([&]{ return cmd->connected(); }));

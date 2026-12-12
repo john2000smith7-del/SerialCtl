@@ -4,11 +4,25 @@ import QtQuick.Controls 2.15
 Item {
     id: pane
     readonly property bool editing: editor.activeFocus
-    property int interval: 500
-    function runSelection() {
+    function runLine(x, y) {
+        if (!terminalSession.connected || terminalSession.running) return
+        const pos = editor.positionAt(x, y)
+        const text = editor.text
+        const start = pos > 0 ? text.lastIndexOf("\n", pos - 1) + 1 : 0
+        const eol = text.indexOf("\n", start)
+        const end = eol < 0 ? text.length : eol
+        const first = text.slice(start, end).search(/\S/)
+        if (first < 0) return
+        const rect = editor.positionToRectangle(start + first)
+        if (y < rect.y || y >= rect.y + rect.height || x < rect.x ||
+            x >= editor.positionToRectangle(end).x) return
+        editor.select(start, end)
+        terminalSession.runSelection(text, start, end, notebook.interval, false)
+    }
+    function runSelection(repeat) {
         if (!terminalSession.connected) return
         if (terminalSession.running) terminalSession.stopSelection()
-        else terminalSession.runSelection(editor.text, editor.selectionStart, editor.selectionEnd, interval)
+        else terminalSession.runSelection(editor.text, editor.selectionStart, editor.selectionEnd, notebook.interval, repeat === true)
     }
     function focusEditor() { editor.forceActiveFocus() }
     function importPath(path) {
@@ -49,13 +63,20 @@ Item {
         onClicked: options.popup()
         Menu {
             id: options
+            MenuItem {
+                text: "正文双击运行"
+                checkable: true
+                checked: notebook.doubleClickRun
+                onTriggered: notebook.doubleClickRun = checked
+            }
+            MenuSeparator {}
             Repeater {
                 model: [100, 500, 1500, 5000]
                 MenuItem {
                     text: "发送间隔 " + modelData + " ms"
                     checkable: true
-                    checked: pane.interval === modelData
-                    onTriggered: pane.interval = modelData
+                    checked: notebook.interval === modelData
+                    onTriggered: notebook.interval = modelData
                 }
             }
         }
@@ -71,8 +92,14 @@ Item {
                 label: stopping ? "■" : ""
                 ink: stopping ? theme.danger : theme.ink
                 opacity: enabled ? 1 : 0.55
-                hint: [stopping ? "停止后续提交" : "运行当前行或选中行  Ctrl+Enter", "保存命令笔记  Ctrl+S", "导入  Ctrl+O", "导出"][index]
+                hint: [stopping ? "停止后续提交" : "运行当前行或选中行  Ctrl+Enter · 右键持续发送", "保存命令笔记  Ctrl+S", "导入  Ctrl+O", "导出"][index]
                 enabled: index === 0 ? terminalSession.connected : index !== 2 || !terminalSession.running
+                MouseArea {
+                    anchors.fill: parent
+                    enabled: index === 0
+                    acceptedButtons: Qt.RightButton
+                    onClicked: pane.runSelection(true)
+                }
                 onClicked: {
                     if (index === 0) pane.runSelection()
                     if (index === 1) notebook.save()
@@ -110,6 +137,11 @@ Item {
             font.letterSpacing: -1
             selectByMouse: true
             wrapMode: TextEdit.NoWrap
+            TapHandler {
+                enabled: notebook.doubleClickRun && terminalSession.connected && !terminalSession.running
+                acceptedButtons: Qt.LeftButton
+                onDoubleTapped: pane.runLine(eventPoint.position.x, eventPoint.position.y)
+            }
             onTextChanged: notebook.edit(text)
             onCursorRectangleChanged: {
                 if (!activeFocus) return
@@ -122,7 +154,7 @@ Item {
                 if (event.key === Qt.Key_S) { event.accepted = true; notebook.save() }
                 if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                     event.accepted = true
-                    pane.runSelection()
+                    if (!event.isAutoRepeat) pane.runSelection()
                 }
                 if (!terminalSession.running && event.key === Qt.Key_O) { event.accepted = true; pane.chooseImport() }
             }

@@ -84,12 +84,13 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
             std::fflush(stderr);
             continue;
         }
-        if (length == wire::Begin) {
+        if (length == wire::Begin || length == wire::BeginRepeat) {
             std::uint32_t request[4];
             if (std::fread(request, sizeof request, 1, stdin) != 1 || request[3] > wire::MaxDocument) return 2;
             Bytes data(request[3]);
             if (std::fread(data.data(), 1, data.size(), stdin) != data.size()) break;
-            notebook.begin(MultiByteToWide(data.data(), data.size(), CP_UTF8), request[0], request[1], request[2]);
+            notebook.begin(MultiByteToWide(data.data(), data.size(), CP_UTF8), request[0], request[1], request[2],
+                           length == wire::BeginRepeat);
             continue;
         }
         if (length == wire::Next) { notebook.next(); continue; }

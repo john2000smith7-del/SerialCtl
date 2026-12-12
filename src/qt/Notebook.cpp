@@ -1,6 +1,7 @@
 #include "Notebook.h"
 #include <QCoreApplication>
 #include <QDir>
+#include <QSettings>
 #include <QFileDialog>
 #include <QProcess>
 #include <QUuid>
@@ -10,8 +11,37 @@
 
 namespace serialctl::qt {
 
+static bool validInterval(int value) {
+    return value == 100 || value == 500 || value == 1500 || value == 5000;
+}
+
+void Notebook::setDoubleClickRun(bool enabled) {
+    if (doubleClickRun_ == enabled) return;
+    doubleClickRun_ = enabled;
+    saveOptions();
+}
+
+void Notebook::setInterval(int value) {
+    if (!validInterval(value) || interval_ == value) return;
+    interval_ = value;
+    saveOptions();
+}
+
+void Notebook::saveOptions() {
+    QSettings settings(QDir(directory_).filePath("qt-notebook.ini"), QSettings::IniFormat);
+    settings.setValue("DoubleClickRun", doubleClickRun_);
+    settings.setValue("IntervalMs", interval_);
+    settings.sync();
+    if (settings.status() != QSettings::NoError) report(tr("命令笔记选项未能保存"));
+    emit optionsChanged();
+}
+
 Notebook::Notebook(const QString& directory) : directory_(directory) {
     QDir dir(directory);
+    QSettings settings(dir.filePath("qt-notebook.ini"), QSettings::IniFormat);
+    doubleClickRun_ = settings.value("DoubleClickRun", true).toBool();
+    const int interval = settings.value("IntervalMs").toInt();
+    if (validInterval(interval)) interval_ = interval;
     path_ = dir.filePath("command-notebook.txt");
     QString source = dir.exists("command-notebook.txt") ? path_ : dir.filePath("commands.txt");
     if (!dir.mkpath(".")) {

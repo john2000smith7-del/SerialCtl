@@ -54,7 +54,7 @@ public:
     void cmdKey(int key, const QString& text, Qt::KeyboardModifiers flags);
     void insertCmd(const QString& text);
     const CmdLineEditor& draft() const { return draft_; }
-    Q_INVOKABLE void runSelection(const QString& text, int start, int end, int interval);
+    Q_INVOKABLE void runSelection(const QString& text, int start, int end, int interval, bool repeat = false);
     Q_INVOKABLE void stopSelection();
 
 signals:

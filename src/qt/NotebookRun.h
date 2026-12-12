@@ -16,7 +16,7 @@ public:
     explicit NotebookRun(QueuedConnection& connection, bool cmd, bool ssh) : connection_(connection), cmd_(cmd), ssh_(ssh) {}
     ~NotebookRun() { cancel(); }
 
-    void begin(const std::wstring& text, unsigned start, unsigned end, unsigned interval) {
+    void begin(const std::wstring& text, unsigned start, unsigned end, unsigned interval, bool repeat) {
         if (macro_.Running()) return;
         if (start > text.size() || end > text.size() || !connection_.IsAuthenticated())
             return done(L"无法发送，选区或连接已变化");
@@ -33,6 +33,8 @@ public:
             return done(L"已忽略重复提交");
         if (!macro_.BeginPlan(std::move(plan), Session, CP_UTF8, cmd_ ? L"\r\n" : ssh_ ? L"\n" : L"\r"))
             return done(L"无法建立发送计划");
+        submitted_ = 0;
+        round_ = repeat ? 1 : 0;
         previous_ = std::move(fingerprint);
         previousAt_ = now;
         permit_ = std::make_shared<std::atomic_bool>(true);
@@ -56,7 +58,14 @@ public:
                                         [permit = permit_] { return permit->load(); }))
             return interrupt(error);
         macro_.Accept();
-        if (macro_.Complete()) {
+        if (round_) {
+            ++submitted_;
+            std::fprintf(stderr, "ROUND %llu\n", round_);
+            if (macro_.Complete()) {
+                macro_.RestartRound();
+                ++round_;
+            }
+        } else if (macro_.Complete()) {
             permit_.reset();
             return done(macro_.Stop(CommandMacroController::End::Submitted).message);
         }
@@ -67,7 +76,10 @@ public:
     void stop() {
         if (!macro_.Running()) return;
         cancel();
-        done(macro_.Stop(CommandMacroController::End::UserStopped).message);
+        const auto result = macro_.Stop(CommandMacroController::End::UserStopped);
+        if (round_) return done(L"持续发送已停止，累计提交 " + std::to_wstring(submitted_) +
+                                L" 条，已提交内容可能继续执行。");
+        done(result.message);
     }
 
 private:
@@ -89,6 +101,7 @@ private:
     CommandMacroController macro_;
     std::shared_ptr<std::atomic_bool> permit_;
     std::wstring previous_;
+    unsigned long long round_ = 0, submitted_ = 0;
     ULONGLONG previousAt_ = 0;
 };
 }

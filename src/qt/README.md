@@ -8,8 +8,8 @@
 - 本地 CMD 复用 CmdConnection、CmdConsoleBridge、CmdLineEditor 和 SessionService::CmdBatch。Enter 提交整行，上下方向键浏览历史。多行粘贴在校验完整批次及尾行后提交完整行，未换行的尾部保留为草稿。实际执行环境为启动用户的本地 cmd.exe。
 - 鼠标拖选后自动复制，右键或 Ctrl+Shift+V 粘贴。Shift+PageUp、Shift+PageDown 翻页，Shift+End 回到底部。右栏收展可中途反向，宽度稳定后再重排终端。
 - 命令笔记支持编辑、Ctrl+S 保存、Ctrl+O 导入、拖放单个文件及导出。Windows 使用原 %APPDATA%/SerialCtl/command-notebook.txt，首次读取兼容 commands.txt。文件读写调用原 CommandDocument。测试时在隔离账号下运行，Linux 可指定独立 XDG_DATA_HOME。
-- Ctrl+Enter 或运行按钮提交当前行或选区覆盖的完整行。再次点击可停止后续提交。右上角的更多菜单提供四档间隔，默认 500 ms。提交只表示写入队列，设备执行情况以终端回显为准。每个辅助进程绑定一个会话，调用原 CommandSelection、CommandMacroController 和 QueuedConnection。Qt 计时器接到下一步请求后才开始计时，断开后清除定时器。沿用 Telnet 默认 UTF-8 和 CR。
-- 仍待迁移双击执行、持续重复发送、设置持久化、共享串口、SFTP 和传输。
+- Ctrl+Enter 或运行按钮提交当前行或选区覆盖的完整行。右键运行按钮持续发送，再次点击可停止后续提交。持续发送仅对本次计划有效，切换会话或断线即停止。双击命令正文只运行所在行，双击行尾空白不发送。右上角的更多菜单可关闭双击运行，也可选择四档间隔，默认 500 ms。这两项保存在命令笔记同目录的 qt-notebook.ini。提交只表示写入队列，设备执行情况以终端回显为准。每个辅助进程绑定一个会话，调用原 CommandSelection、CommandMacroController 和 QueuedConnection。Qt 计时器接到下一步请求后才开始计时，断开后清除定时器。沿用 Telnet 默认 UTF-8 和 CR。
+- 仍待迁移其余设置持久化、共享串口、SFTP 和传输。
 
 ## SSH 密码登录
 

@@ -88,8 +88,26 @@ int main(int argc, char** argv) {
             received += peer->readAll();
             return received.contains("current") && !session.running();
         }) || received.contains("excess") || received.contains("skip") || received.contains("unused")) return 12;
+    const auto loop = QStringLiteral("tickA\ntickB");
+    session.runSelection(loop, 0, loop.size(), 150, true);
+    if (!waitUntil([&] {
+            received += peer->readAll();
+            return received.count("tickA") >= 2;
+        }) || received.count("tickB") != 1 || !session.running()) return 13;
+    session.stopSelection();
+    if (!waitUntil([&] { return !session.running(); }) ||
+        !session.status().contains(QStringLiteral("累计提交 3 条"))) return 14;
+    quiet.restart();
+    waitUntil([&] { return quiet.elapsed() > 350; });
+    received += peer->readAll();
+    if (received.count("tickA") != 2 || received.count("tickB") != 1) return 15;
+    session.runSelection(QStringLiteral("pulse"), 0, 0, 100, true);
+    if (!waitUntil([&] {
+            received += peer->readAll();
+            return received.count("pulse") >= 2;
+        })) return 16;
     peer->disconnectFromHost();
-    if (!waitUntil([&] { return !session.connected(); })) {
+    if (!waitUntil([&] { return !session.connected() && !session.running(); })) {
         qCritical() << "Remote disconnect not detected";
         return 5;
     }

@@ -219,6 +219,9 @@ void TerminalSession::readStatus() {
             deferred_.clear();
             status_ = QString::fromUtf8(line.mid(7));
             emit stateChanged();
+        } else if (line.startsWith("ROUND ") && running_ && !stopping_) {
+            status_ = tr("持续发送 · 第 %1 轮 · 点击停止").arg(line.mid(6).toULongLong());
+            emit stateChanged();
         } else if (line.startsWith("WAIT ") && running_ && !stopping_) {
             const int interval = line.mid(5).toInt();
             if (interval > 0 && interval <= 60000) next_.start(interval);
@@ -262,7 +265,7 @@ void TerminalSession::control(quint32 opcode) {
     host_.write(frame);
 }
 
-void TerminalSession::runSelection(const QString& text, int start, int end, int interval) {
+void TerminalSession::runSelection(const QString& text, int start, int end, int interval, bool repeat) {
     if (!connected_ || running_ || pendingInput_ || text.isEmpty()) return;
     const auto data = text.toUtf8();
     if (data.size() > int(protocol::MaxDocument) || host_.bytesToWrite() > 1024 * 1024) {
@@ -273,7 +276,7 @@ void TerminalSession::runSelection(const QString& text, int start, int end, int 
     QByteArray frame;
     QDataStream stream(&frame, QIODevice::WriteOnly);
     stream.setByteOrder(QDataStream::LittleEndian);
-    stream << quint32(protocol::Begin) << quint32(start) << quint32(end) << quint32(interval) << data;
+    stream << quint32(repeat ? protocol::BeginRepeat : protocol::Begin) << quint32(start) << quint32(end) << quint32(interval) << data;
     if (host_.write(frame) != frame.size()) return;
     running_ = true;
     status_ = tr("正在提交命令");

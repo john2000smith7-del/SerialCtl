@@ -31,6 +31,12 @@ int main(int argc, char** argv) {
     Notebook notes(dir.path());
     CHECK(notes.text() == "help\n" && !notes.dirty());
     CHECK(read(path) == "help\r\n");
+    CHECK(notes.interval() == 500 && notes.doubleClickRun());
+    notes.setInterval(1500);
+    notes.setInterval(0);
+    notes.setDoubleClickRun(false);
+    Notebook optionsCheck(dir.path());
+    CHECK(optionsCheck.interval() == 1500 && !optionsCheck.doubleClickRun() && !notes.dirty());
     notes.edit("pending");
     CHECK(notes.dirty());
     for (const auto& bad : {QByteArray("a\0b", 3), QByteArray("\xff"), QByteArray("\x03"), QByteArray(4194305, 'x')}) {
