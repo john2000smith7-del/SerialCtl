@@ -71,18 +71,34 @@ Popup {
                 }
             }
         }
-        Tool {
-            width: menu.availableWidth
-            enabled: !!menu.target && (menu.target.session.connected || menu.target.session.logging)
-            selected: !!menu.target && menu.target.session.logging
-            opacity: enabled ? 1 : 0.45
-            ink: selected ? theme.danger : theme.accent
-            label: selected ? "停止持续保存" : "持续保存日志…"
-            onClicked: { const view = menu.target; menu.close(); view.toggleLogging() }
+        Row {
+            spacing: 5
+            Tool {
+                width: 175
+                enabled: !!menu.target && (menu.target.session.connected || menu.target.session.logging)
+                selected: !!menu.target && menu.target.session.logging
+                opacity: enabled ? 1 : 0.45
+                ink: selected ? theme.danger : theme.accent
+                label: selected ? "停止持续保存" : "持续保存日志…"
+                onClicked: { const view = menu.target; menu.close(); view.toggleLogging() }
+            }
+            Tool {
+                width: 195
+                enabled: !!menu.target && (menu.target.session.connected || menu.target.session.tracing)
+                selected: !!menu.target && menu.target.session.tracing
+                opacity: enabled ? 1 : 0.45
+                ink: selected ? theme.danger : theme.accent
+                label: selected ? "停止 RX/TX 记录" : "记录 RX/TX 原始字节…"
+                onClicked: { const view = menu.target; menu.close(); view.toggleTrace() }
+            }
         }
         Text {
             color: theme.muted; font.pixelSize: 12
-            text: "保存当前屏幕及回滚记录。开启持续保存后，\n新输出自动追加，原会话重连后继续。"
+            text: "持续保存会在重连后继续。RX/TX 单独记录，断线即停止。"
+        }
+        Text {
+            color: theme.danger; font.pixelSize: 12
+            text: "原始字节可还原输入的密码，请妥善保管诊断文件。"
         }
     }
 }

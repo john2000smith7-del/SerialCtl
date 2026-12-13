@@ -1,6 +1,7 @@
 #pragma once
 #include "CmdInput.h"
 #include "TextOptions.h"
+#include "RawTrace.h"
 #include "CommandDocument.h"
 #include "CommandMacroController.h"
 #include "QueuedConnection.h"
@@ -14,7 +15,8 @@ namespace serialctl::qt {
 // next to its queue. Only the Qt UI owns the inter-step timer.
 class NotebookRun {
 public:
-    explicit NotebookRun(QueuedConnection& connection, bool cmd, const TextOptions& options) : connection_(connection), cmd_(cmd), options_(options) {}
+    explicit NotebookRun(QueuedConnection& connection, bool cmd, const TextOptions& options, RawTrace& trace)
+        : connection_(connection), cmd_(cmd), options_(options), trace_(trace) {}
     ~NotebookRun() { cancel(); }
 
     void begin(const std::wstring& text, unsigned start, unsigned end, unsigned interval, bool repeat) {
@@ -61,6 +63,7 @@ public:
         if (!connection_.SendConditional(bytes, error,
                                         [permit = permit_] { return permit->load(); }))
             return interrupt(error);
+        trace_.record("TX", bytes);
         if (echo_) TextOptions::show(command);
         macro_.Accept();
         if (round_) {
@@ -104,6 +107,7 @@ private:
     QueuedConnection& connection_;
     bool cmd_;
     const TextOptions& options_;
+    RawTrace& trace_;
     bool echo_ = false;
     CommandMacroController macro_;
     std::shared_ptr<std::atomic_bool> permit_;

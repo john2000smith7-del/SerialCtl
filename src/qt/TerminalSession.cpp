@@ -25,6 +25,14 @@ TerminalSession::TerminalSession(QObject* parent) : QObject(parent) {
     });
     observe_.setSingleShot(true);
     connect(&observe_, &QTimer::timeout, this, &TerminalSession::observeDirectory);
+    connect(&trace_, &ContinuousLog::opened, this, &TerminalSession::logOpened);
+    connect(&trace_, &ContinuousLog::changed, this, [this] {
+        if (!tracing() && tracePending_) stopTrace();
+        emit loggingChanged();
+    });
+    connect(&trace_, &ContinuousLog::message, this, [this](const QString& text) {
+        emit logMessage(tr("RX/TX 诊断 · %1").arg(text));
+    });
     poll_.setSingleShot(true);
     connect(&poll_, &QTimer::timeout, this, [this] {
         if (serial()) transferAction("poll");
@@ -43,6 +51,8 @@ TerminalSession::TerminalSession(QObject* parent) : QObject(parent) {
     connect(&host_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [this] {
         readOutput();
         readStatus();
+        tracePending_ = traceStopping_ = false;
+        trace_.stop();
         if (connected_ || connecting_) finish(tr("已断开"));
         emit stateChanged();
         if (retry_) {
@@ -53,12 +63,14 @@ TerminalSession::TerminalSession(QObject* parent) : QObject(parent) {
 }
 
 TerminalSession::~TerminalSession() {
+    stopTrace();
     host_.disconnect(this);
     host_.closeWriteChannel();
     if (host_.state() != QProcess::NotRunning && !host_.waitForFinished(1500)) {
         host_.kill();
         host_.waitForFinished(1000);
     }
+    if (tracePending_) readStatus();
 }
 
 bool TerminalSession::available() const {
@@ -203,6 +215,7 @@ void TerminalSession::finish(const QString& reason) {
     emit filesChanged();
     emit sftpChanged();
     status_ = reason;
+    stopTrace();
     host_.closeWriteChannel();
     emit stateChanged();
 }
@@ -266,7 +279,12 @@ void TerminalSession::readStatus() {
     host_.setReadChannel(QProcess::StandardError);
     while (host_.canReadLine()) {
         const QByteArray line = host_.readLine().trimmed();
-        if (serial() && connected_ && line.startsWith("XFER ")) {
+        if (tracePending_ && line.startsWith("TRACE ")) {
+            trace_.append(line.mid(6) + "\r\n");
+        } else if (tracePending_ && line == "TRACE_END") {
+            tracePending_ = traceStopping_ = false;
+            trace_.stop();
+        } else if (serial() && connected_ && line.startsWith("XFER ")) {
             const auto path = transfer_.value("localPath");
             transfer_ = QJsonDocument::fromJson(line.mid(5)).object().toVariantMap();
             transfer_.insert("localPath", path);
@@ -353,6 +371,20 @@ void TerminalSession::readStatus() {
 void TerminalSession::clearScreen() {
     model_.ClearCurrentScreen();
     emit modelChanged();
+}
+
+bool TerminalSession::startTrace(const QString& path) {
+    if (!connected_ || tracePending_ || tracing() || !trace_.start(path, {})) return false;
+    tracePending_ = true;
+    control(protocol::TraceStart);
+    return true;
+}
+
+void TerminalSession::stopTrace() {
+    if (!tracePending_ || traceStopping_) return;
+    traceStopping_ = true;
+    if (host_.state() == QProcess::Running) control(protocol::TraceStop);
+    else trace_.stop();
 }
 
 bool TerminalSession::startLog(const QString& path) {

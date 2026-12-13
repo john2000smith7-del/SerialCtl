@@ -90,6 +90,11 @@ int main(int argc, char** argv) {
             CHECK(source.open(QIODevice::WriteOnly) && source.write(bytes) == bytes.size());
             source.close();
             CHECK(waitFor([&]{ return first->transfer()["supported"].toBool() && second->transfer()["supported"].toBool(); }));
+            // RAW has no handshake. Starting the controller only queues the worker;
+            // wait until the receiver actually owns the wire before sending bytes.
+            const auto receiverReady = [&] {
+                return second->transferring() && second->transfer()["note"].toString().startsWith("正在接收");
+            };
             for (int mode = 0; mode < 4; ++mode) {
                 QFile target(folder.filePath(QString("收到%1.bin").arg(mode)));
                 second->transferAction("start", target.fileName(), mode, true, bytes.size());
@@ -97,6 +102,7 @@ int main(int argc, char** argv) {
                 second->runSelection("blocked", 0, 7, 100);
                 CHECK(!second->running());
                 second->sendText("blocked");
+                if (mode == 0) CHECK(waitFor(receiverReady));
                 first->transferAction("start", source.fileName(), mode);
                 CHECK(first->transferring());
                 const bool done = waitFor([&]{ return !first->transferring() && !second->transferring(); }, 15000);
@@ -107,6 +113,7 @@ int main(int argc, char** argv) {
             }
             QFile raw(folder.filePath("raw.bin"));
             second->transferAction("start", raw.fileName(), 0, true);
+            CHECK(waitFor(receiverReady));
             first->transferAction("start", source.fileName(), 0);
             CHECK(waitFor([&]{ return !first->transferring() && second->transfer()["bytes"].toInt() == bytes.size(); }));
             second->transferAction("finish");

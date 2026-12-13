@@ -182,6 +182,22 @@ void TerminalView::toggleLogging() {
     owner->startLog(path);
 }
 
+void TerminalView::toggleTrace() {
+    if (!session_) return;
+    if (session_->tracing()) return session_->stopTrace();
+    if (!session_->connected()) return;
+    QPointer<TerminalView> view(this);
+    QPointer<TerminalSession> owner(session_);
+    const auto address = owner->address();
+    QSettings settings(settingsPath(), QSettings::IniFormat);
+    QDir folder(settings.value("logDirectory", QDir::homePath()).toString());
+    const auto path = QFileDialog::getSaveFileName(nullptr, tr("记录 RX/TX 原始字节（可能包含密码）"),
+        folder.filePath("SerialCtl-RX-TX.log"), tr("日志文件 (*.log);;所有文件 (*)"));
+    if (path.isEmpty() || !view || !owner || view->session() != owner || !view->isVisible() ||
+        !owner->connected() || address != owner->address()) return;
+    if (!owner->startTrace(path)) emit notice(tr("无法开始诊断记录，请检查目标文件是否被占用"));
+}
+
 void TerminalView::openLogFolder() {
     const auto path = QSettings(settingsPath(), QSettings::IniFormat).value("logDirectory").toString();
     if (path.isEmpty() || !QFileInfo(path).isDir() || !QDesktopServices::openUrl(QUrl::fromLocalFile(path)))
@@ -363,7 +379,39 @@ void TerminalView::paste() {
     session_->sendText(data, bracketed);
 }
 
+void TerminalView::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (event->button() != Qt::LeftButton) return mousePressEvent(event);
+    if (event->x() < gutter() || event->y() < 16 || (lastTop() && event->x() >= width() - 16)) return;
+    const auto& model = session_->model();
+    const auto cell = model.LocateAnchor(hit(event->localPos()));
+    const auto& cells = model.DisplayLine(cell.first).cells;
+    const int count = int(cells.size());
+    int first = cell.second;
+    if (first < 0 || first >= count) return;
+    if (cells[first].continuation && first) --first;
+    int last = first;
+    const auto word = [&](int column) {
+        const auto ch = cells[column].character;
+        return QChar::isLetterOrNumber(uint(ch)) || QStringLiteral("_./~:+-%@").contains(QChar(ushort(ch)));
+    };
+    if (word(first)) {
+        while (first > 0) {
+            int previous = first - 1;
+            if (previous && cells[previous].continuation) --previous;
+            if (!word(previous)) break;
+            first = previous;
+        }
+        while (last + 1 < count && (cells[last + 1].continuation || word(last + 1))) ++last;
+    }
+    start_ = model.CaptureAnchor(cell.first, first);
+    end_ = model.CaptureAnchor(cell.first, last);
+    wordSelected_ = true;
+    copy();
+    update();
+}
+
 void TerminalView::mousePressEvent(QMouseEvent* event) {
+    wordSelected_ = false;
     forceActiveFocus();
     if (event->button() == Qt::RightButton) {
         if (!rightPaste_ || event->modifiers().testFlag(Qt::ShiftModifier))
@@ -383,14 +431,15 @@ void TerminalView::mousePressEvent(QMouseEvent* event) {
 
 void TerminalView::mouseMoveEvent(QMouseEvent* event) {
     if (scrolling_) scrollTo(qRound(lastTop() * event->y() / height()));
-    else if (start_ && event->buttons().testFlag(Qt::LeftButton)) {
+    else if (!wordSelected_ && start_ && event->buttons().testFlag(Qt::LeftButton)) {
         end_ = hit(event->localPos());
         update();
     }
 }
 
 void TerminalView::mouseReleaseEvent(QMouseEvent* event) {
-    if (event->button() == Qt::LeftButton && !scrolling_) copy();
+    if (event->button() == Qt::LeftButton && !scrolling_ && !wordSelected_) copy();
+    wordSelected_ = false;
     scrolling_ = false;
 }
 

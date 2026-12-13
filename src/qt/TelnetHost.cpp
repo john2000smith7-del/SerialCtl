@@ -60,10 +60,12 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
     }
     std::mutex decodeMutex;
     std::wstring startWarning;
+    serialctl::qt::RawTrace trace;
     auto owner = std::make_shared<QueuedConnection>(std::move(transport));
     auto& connection = *owner;
     std::wstring error;
     const auto receive = [&](const Bytes& bytes) {
+        trace.record("RX", bytes);
         const auto cmdPage = cmd ? connection.OutputCodePage() : 0;
         std::lock_guard<std::mutex> lock(decodeMutex);
         auto text = WideToMultiByte(decoder.Decode(bytes, cmd ? cmdPage : options.page), CP_UTF8);
@@ -101,11 +103,15 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
     if (saveFailed) std::fputs("SAVE_FAILED\n", stderr);
     std::fflush(stderr);
     namespace wire = serialctl::qt::protocol;
-    serialctl::qt::NotebookRun notebook(connection, cmd, options);
+    serialctl::qt::NotebookRun notebook(connection, cmd, options, trace);
     serialctl::qt::SftpBridge sftp;
     serialctl::qt::TransferBridge transfer;
     std::uint32_t length;
     while (std::fread(&length, sizeof length, 1, stdin) == 1) {
+        if (length == wire::TraceStart || length == wire::TraceStop) {
+            trace.enable(length == wire::TraceStart);
+            continue;
+        }
         if (length == wire::Options) {
             std::uint32_t fields[3];
             if (std::fread(fields, sizeof fields, 1, stdin) != 1 || fields[1] > 3 || fields[2] > 1 ||
@@ -143,6 +149,7 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
                 continue;
             }
             if (!connection.Send(bytes, error)) { status(error,true); break; }
+            trace.record("TX", bytes);
             if (options.echo) serialctl::qt::TextOptions::show(text);
             continue;
         }
@@ -193,7 +200,10 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
             // Validate incomplete clipboard text too, before any prefix can run.
             if (!tail.empty() && serialctl::qt::cmdInput(lines + tail + L"\r\n", page).empty()) data.clear();
             if (data.empty()) error = L"当前 CMD 代码页无法表示输入或命令过长";
-            if (!data.empty() && connection.Send(data, error)) std::fputs("SUBMITTED\n", stderr);
+            if (!data.empty() && connection.Send(data, error)) {
+                trace.record("TX", data);
+                std::fputs("SUBMITTED\n", stderr);
+            }
             else std::fprintf(stderr, "REJECT %s\n", WideToMultiByte(error, CP_UTF8).c_str());
             std::fflush(stderr);
             continue;
@@ -205,6 +215,7 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
             status(error, true);
             break;
         }
+        trace.record("TX", data);
     }
     return 0;
 }

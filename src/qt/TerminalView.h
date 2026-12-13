@@ -31,6 +31,7 @@ public:
     Q_INVOKABLE void clearScreen();
     Q_INVOKABLE void saveLog();
     Q_INVOKABLE void toggleLogging();
+    Q_INVOKABLE void toggleTrace();
     Q_INVOKABLE void openLogFolder();
     Q_INVOKABLE void paste();
     Q_INVOKABLE void copy();
@@ -54,6 +55,7 @@ protected:
     void geometryChanged(const QRectF& current, const QRectF& old) override;
     void keyPressEvent(QKeyEvent* event) override;
     void inputMethodEvent(QInputMethodEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
@@ -80,7 +82,7 @@ private:
     QTimer resizeTimer_;
     std::optional<Anchor> reading_, start_, end_;
     bool dark_ = false;
-    bool scrolling_ = false;
+    bool scrolling_ = false, wordSelected_ = false;
     bool timestamps_ = true, rightPaste_ = true;
     int gutter() const { return timestamps_ ? 134 : 14; }
     static constexpr int Row = 26;

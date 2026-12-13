@@ -50,6 +50,9 @@ int main(int argc, char** argv) {
     if (!log.open(QIODevice::ReadOnly) ||
         !log.readAll().endsWith(QStringLiteral(" SerialCtl 回环").toUtf8())) return 20;
     log.close();
+    QFile trace(logs.filePath("trace.log"));
+    if (session.tracing() || !session.startTrace(trace.fileName()) ||
+        session.exportLog(trace.fileName(), false) || session.startLog(trace.fileName())) return 30;
     session.resize(104, 30);
     session.send("keyboard");
     QByteArray received;
@@ -89,6 +92,21 @@ int main(int argc, char** argv) {
         }) || received.contains("skip") || session.model().LineText(1).find(L"start") != std::wstring::npos)
         return 28;
     if (!session.setTextOptions(0, 0, false)) return 29;
+    session.stopTrace();
+    session.sendText("outside-trace");
+    if (!waitUntil([&]{ return !session.tracing(); }) || !trace.open(QIODevice::ReadOnly)) return 31;
+    QByteArray rx, tx;
+    for (const auto& line : trace.readAll().split('\n')) {
+        const auto parts = line.trimmed().split(' ');
+        if (parts.size() < 3 || parts.at(parts.size() - 2) != "Base64") continue;
+        auto& wire = parts.at(parts.size() - 3) == "TX" ? tx : rx;
+        wire += QByteArray::fromBase64(parts.last());
+    }
+    if (tx != "keyboard\033[200~" + gbk + "\033[201~\nstart" + QByteArray::fromHex("c4e3bac3") + "end" ||
+        rx != QByteArray::fromHex("b2e2cad4")) {
+        qCritical() << "Trace mismatch" << tx.toHex() << rx.toHex();
+        return 32;
+    }
     // Only complete selected commands should cross the Telnet connection.
     const QString plan = QStringLiteral("# 备注\nfirst # ignored\n\nsecond\n[[/macro]]");
     session.runSelection(plan, 0, plan.size(), 100);
@@ -147,11 +165,13 @@ int main(int argc, char** argv) {
             received += peer->readAll();
             return received.count("pulse") >= 2;
         })) return 16;
+    if (!session.startTrace(logs.filePath("disconnect.log"))) return 33;
     peer->disconnectFromHost();
     if (!waitUntil([&] { return !session.connected() && !session.running(); })) {
         qCritical() << "Remote disconnect not detected";
         return 5;
     }
+    if (!waitUntil([&]{ return !session.tracing(); })) return 34;
     session.clearScreen();
     if (!session.model().LineText(session.model().CursorDisplayLine()).empty()) return 21;
     return 0;

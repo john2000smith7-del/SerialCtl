@@ -21,6 +21,7 @@ class TerminalSession : public QObject {
     Q_PROPERTY(QVariantList files READ files NOTIFY filesChanged)
     Q_PROPERTY(QVariantMap transfer READ transfer NOTIFY transferChanged)
     Q_PROPERTY(QVariantMap sftp READ sftp NOTIFY sftpChanged)
+    Q_PROPERTY(bool tracing READ tracing NOTIFY loggingChanged)
     Q_PROPERTY(bool logging READ logging NOTIFY loggingChanged)
     Q_PROPERTY(QString logLabel READ logLabel NOTIFY loggingChanged)
     Q_PROPERTY(int encoding READ encoding NOTIFY stateChanged)
@@ -48,8 +49,11 @@ public:
     Q_INVOKABLE void fileAction(QVariantMap request);
     bool available() const;
     void clearScreen();
+    bool tracing() const { return trace_.active(); }
+    bool startTrace(const QString& path);
+    void stopTrace();
     bool logging() const { return log_.active(); }
-    QString logLabel() const { return log_.label(); }
+    QString logLabel() const { return tracing() ? tr("RX/TX") : log_.label(); }
     bool startLog(const QString& path);
     void stopLog() { log_.stop(); }
     bool exportLog(const QString& path, bool timestamps) const;
@@ -130,7 +134,8 @@ private:
     void readStatus();
     void sendGrid();
     void finish(const QString& reason);
-    ContinuousLog log_;
+    ContinuousLog log_, trace_;
+    bool tracePending_ = false, traceStopping_ = false;
     QProcess host_;
     std::unique_ptr<QTextDecoder> decoder_;
     TerminalModel model_;
