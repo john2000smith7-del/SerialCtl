@@ -414,16 +414,28 @@ void TerminalView::keyPressEvent(QKeyEvent* event) {
     const int key = event->key();
     if (key == Qt::Key_Menu || (key == Qt::Key_F10 && flags == Qt::ShiftModifier))
         return emit menuRequested(12,12);
-    if (flags == Qt::ControlModifier && key == Qt::Key_F) return emit searchRequested();
-    if (flags == Qt::ControlModifier && key == Qt::Key_S) return saveLog();
-    if (flags == Qt::ControlModifier && key == Qt::Key_O) return openLogFolder();
-    if (flags == (Qt::ControlModifier | Qt::ShiftModifier)) {
-        if (key == Qt::Key_T) { if (!event->isAutoRepeat()) emit toggleTimestamps(); return; }
-        if (key == Qt::Key_C) { if (!event->isAutoRepeat()) clearScreen(); return; }
+    if (shortcuts_ && shortcuts_->serialF2() && session_->serial() && key == Qt::Key_F2 && !flags) {
+        if (!event->isAutoRepeat()) session_->sendSerialShortcut();
+        return;
+    }
+    const auto action = shortcuts_ ? shortcuts_->action(key, flags) : TerminalShortcuts::Native;
+    if (action != TerminalShortcuts::Native && event->isAutoRepeat()) return;
+    switch (action) {
+    case TerminalShortcuts::Find: return emit searchRequested();
+    case TerminalShortcuts::Save: return saveLog();
+    case TerminalShortcuts::Open: return openLogFolder();
+    case TerminalShortcuts::Timestamp: return emit toggleTimestamps();
+    case TerminalShortcuts::Clear: return clearScreen();
+    case TerminalShortcuts::Copy:
+        if (end_) return copy();
+        if (session_->cmd()) return session_->cmdKey(Qt::Key_C, {}, Qt::ControlModifier);
+        return session_->send(QByteArray(1, '\x03'));
+    case TerminalShortcuts::Paste:
+    case TerminalShortcuts::Alternate: return paste();
+    case TerminalShortcuts::Suppress: return;
+    default: break;
     }
     if (event->matches(QKeySequence::Copy) && end_) return copy();
-    if ((key == Qt::Key_V && flags == (Qt::ControlModifier | Qt::ShiftModifier)) ||
-        (key == Qt::Key_Insert && flags == Qt::ShiftModifier)) return paste();
     if (flags == Qt::ShiftModifier && !model.AlternateScreen()) {
         if (key == Qt::Key_PageUp) return scrollTo(topLine() - model.Rows());
         if (key == Qt::Key_PageDown) return scrollTo(topLine() + model.Rows());

@@ -526,6 +526,13 @@ void TerminalSession::sendOptions() {
     host_.write(frame);
 }
 
+void TerminalSession::sendSerialShortcut() {
+    if (!serial()) return;
+    // The Win32 physical F2 shortcut always terminates the command, even in no-append mode.
+    static const QByteArray endings[] = {"\r", "\n", "\r\n", "\r"};
+    sendText("232start" + endings[ending()]);
+}
+
 void TerminalSession::sendEnter() {
     static const QByteArray endings[] = {"\r","\n","\r\n",""};
     if (!cmd_) sendText(endings[ending()]);

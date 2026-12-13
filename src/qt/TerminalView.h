@@ -1,5 +1,6 @@
 #pragma once
 #include "TerminalSession.h"
+#include "TerminalShortcuts.h"
 #include "TerminalSearch.h"
 #include <QQuickPaintedItem>
 #include <QTimer>
@@ -10,6 +11,7 @@ namespace serialctl::qt {
 class TerminalView : public QQuickPaintedItem {
     Q_OBJECT
     Q_PROPERTY(TerminalSession* session READ session WRITE setSession NOTIFY sessionChanged)
+    Q_PROPERTY(TerminalShortcuts* shortcuts MEMBER shortcuts_)
     Q_PROPERTY(bool rightPaste MEMBER rightPaste_)
     Q_PROPERTY(bool timestamps READ timestamps WRITE setTimestamps NOTIFY timestampsChanged)
     Q_PROPERTY(QString searchCount READ searchCount NOTIFY searchChanged)
@@ -58,6 +60,7 @@ protected:
     void wheelEvent(QWheelEvent* event) override;
 
 private:
+    TerminalShortcuts* shortcuts_ = nullptr;
     using Cell = std::pair<size_t, int>;
     using Anchor = TerminalModel::Anchor;
     int topLine() const;

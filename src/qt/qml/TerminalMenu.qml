@@ -19,7 +19,13 @@ Popup {
     Column {
         width: parent.width
         spacing: 5
-        Text { text: "终端设置"; color: theme.ink; font.bold: true; height: 24 }
+        Row {
+            Text { width: 255; text: "终端设置"; color: theme.ink; font.bold: true; height: 26 }
+            Tool {
+                width: 120; height: 26; label: "快捷键设置"; ink: theme.accent
+                onClicked: { menu.close(); shortcutDialog.open() }
+            }
+        }
         Row {
             width: parent.width
             Tool {
@@ -46,15 +52,15 @@ Popup {
             Tool { width: 125; label: "全选"; enabled: !!menu.target; onClicked: { menu.close(); menu.target.selectAll() } }
         }
         Repeater {
-            model: [["查找终端","Ctrl+F"],["保存日志…","Ctrl+S"],["打开上次保存位置","Ctrl+O"],["清空当前屏幕","Ctrl+Shift+C"]]
+            model: ["查找终端","保存日志…","打开上次保存位置","清空当前屏幕"]
             delegate: ItemDelegate {
                 width: menu.availableWidth; height: 38
                 enabled: !!menu.target
                 opacity: enabled ? 1 : 0.45
                 background: Rectangle { radius: 8; color: parent.hovered || parent.down ? theme.raised : "transparent" }
-                Text { x: 10; anchors.verticalCenter: parent.verticalCenter; text: modelData[0]; color: theme.ink }
+                Text { x: 10; anchors.verticalCenter: parent.verticalCenter; text: modelData; color: theme.ink }
                 Text { anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
-                       text: modelData[1]; color: theme.muted; font.pixelSize: 13 }
+                       text: terminalKeys.labels[index]; color: theme.muted; font.pixelSize: 13 }
                 onClicked: {
                     const view = menu.target
                     menu.close()

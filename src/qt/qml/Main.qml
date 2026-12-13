@@ -78,6 +78,7 @@ ApplicationWindow {
     property bool rightPaste: true
     Palette { id: theme; mode: root.themeMode }
     TerminalMenu { id: terminalMenu }
+    ShortcutDialog { id: shortcutDialog }
     onTerminalSessionChanged: {
         if (searchBar) searchBar.dismiss()
         if (terminalMenu) terminalMenu.close()
@@ -357,6 +358,7 @@ ApplicationWindow {
                 dark: theme.dark
                 timestamps: root.timestamps
                 rightPaste: root.rightPaste
+                shortcuts: terminalKeys
                 onSearchRequested: searchBar.openFor(terminalView)
                 onToggleTimestamps: root.timestamps = !root.timestamps
                 onNotice: statusPopup.show(message)

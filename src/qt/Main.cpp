@@ -66,14 +66,17 @@ int main(int argc, char** argv) {
     QCoreApplication::setApplicationName("SerialCtl");
     serialctl::qt::Notebook notebook(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
     SftpDialogs dialogs;
+    QSettings settings(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/qt-ui.ini",
+                       QSettings::IniFormat);
+    qmlRegisterUncreatableType<serialctl::qt::TerminalShortcuts>("SerialCtl", 1, 0, "TerminalShortcuts", "Owned by main");
+    serialctl::qt::TerminalShortcuts keys(settings);
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty(QStringLiteral("sftpDialogs"), &dialogs);
     engine.rootContext()->setContextProperty(QStringLiteral("notebook"), &notebook);
     engine.addImageProvider("utility", new UtilityIcons);
     engine.rootContext()->setContextProperty(QStringLiteral("sessions"), &sessions);
     engine.rootContext()->setContextProperty(QStringLiteral("uiFontFamily"), family);
-    QSettings settings(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/qt-ui.ini",
-                       QSettings::IniFormat);
+    engine.rootContext()->setContextProperty("terminalKeys", &keys);
     QVariantMap initial;
     for (auto key : {"timestamps", "rightPaste", "collapsed", "leftCollapsed"})
         initial.insert(key, settings.value(key, key == QStringLiteral("timestamps") || key == QStringLiteral("rightPaste")).toBool());

@@ -78,6 +78,9 @@ int main(int argc, char** argv) {
         second->sendText(QStringLiteral("中文二").toUtf8());
         CHECK(waitFor([&]{ return contains(first, L"中文一") && contains(second, L"中文二"); }));
         CHECK(!contains(first, L"中文二") && !contains(second, L"中文一"));
+        first->sendSerialShortcut();
+        CHECK(waitFor([&]{ return contains(first, L"232start"); }));
+        CHECK(!contains(second, L"232start"));
         if (qEnvironmentVariable("SERIALCTL_TEST_XFER") == "1") {
             QTemporaryDir folder;
             CHECK(folder.isValid());

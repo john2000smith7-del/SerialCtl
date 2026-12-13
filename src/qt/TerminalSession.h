@@ -66,6 +66,7 @@ public:
     void send(const QByteArray& data);
     void sendText(const QByteArray& utf8, bool bracketed = false);
     void sendEnter();
+    void sendSerialShortcut();
     int encoding() const { return encoding_; }
     int ending() const { return cmd_ ? 2 : ssh() ? 0 : ending_; }
     bool localEcho() const { return echo_; }

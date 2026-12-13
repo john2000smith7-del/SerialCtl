@@ -2,6 +2,7 @@
     <qresource prefix="/">
         <file>qml/Main.qml</file>
         <file>qml/TerminalMenu.qml</file>
+        <file>qml/ShortcutDialog.qml</file>
         <file>qml/TerminalSearchBar.qml</file>
         <file>qml/ConnectionDialog.qml</file>
         <file>qml/ConnectionChoice.qml</file>

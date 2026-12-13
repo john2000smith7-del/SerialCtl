@@ -44,7 +44,7 @@ Rectangle {
         onTextChanged: if (bar.target) bar.target.findText(text)
         Keys.onPressed: {
             if (event.key === Qt.Key_Escape) bar.close()
-            else if (event.key === Qt.Key_F && event.modifiers === Qt.ControlModifier) selectAll()
+            else if (terminalKeys.isFind(event.key, event.modifiers)) selectAll()
             else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter ||
                      event.key === Qt.Key_Down || event.key === Qt.Key_Up)
                 bar.target.stepSearch(event.key === Qt.Key_Up || (event.modifiers & Qt.ShiftModifier) ? -1 : 1)
