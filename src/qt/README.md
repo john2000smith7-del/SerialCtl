@@ -78,6 +78,9 @@
 
 - 依据 V2.0.32 在 96 DPI 下的实际弹窗布局实现。串口 417 × 404，SSH 417 × 378，Telnet 417 × 187。
 - 本地串口复用 EnumerateSerialPorts、SerialConnection、SerialDevice。异步查询，显示设备描述，打开原始 COM 名称。默认 115200、8 位、无校验、1 位停止、无流控。可以重新查找串口。超过 4096 字节的串口粘贴默认取消，确认后再次核对会话。
+- 在齿轮菜单中打开“串口共享”。每次启动均关闭共享，默认只读。开启后，同一个 ApiServer 发布当前及随后打开的本地串口。远程串口、CMD 和电源不会发布。关闭共享保留本地连接。共享期间齿轮显示圆点。
+- 默认仅监听 127.0.0.1，在 7000 至 7015 中选取可用端口。需要其他电脑连接时，在 Qt 应用数据目录的 settings.ini 中配置 [SerialShare]，将 BindIp 设为本机局域网 IPv4 地址。AllowedClients 接受逗号分隔的客户端 IPv4 地址，空值允许所有来源。AccessToken 为空时无需认证，ReadOnly=1 强制只读。改动后重新开启共享。只在可信网络使用，建议同时设置来源和口令，WebSocket 未加密。
+- 对外共享验证使用独立 Wine 前缀、两个原始模式 PTY 回显端 COM95 和 COM96、仅本机监听的 7000 端口以及测试专用 AccessToken。设置 WINEPREFIX 和匹配的 SERIALCTL_TEST_SHARE_TOKEN。打开两个串口后在只读模式运行 python src/qt/SerialShareProbe.py ro，停用后切换至读写模式，再运行 python src/qt/SerialShareProbe.py rw。使用 Python websockets 16，勿与 SharedLoopback.py 同时启动。读写测试会发送二进制数据，仅用于隔离的虚拟设备。
 - 串口选择“远程”后输入共享主机的 IPv4 或 IPv6 地址。停止输入 400 毫秒后使用原 SharedSerialConnection 自动发现，支持重新查找、单独连接和全部连接。更换地址或关闭窗口会清除查询结果。波特率等参数由远端控制，编码、换行和本地回显在本机按会话设置。
 - 远端凭据沿用现有后端的 SERIALCTL_SHARE_TOKEN 或辅助程序目录 settings.ini 的 SerialShare/AccessToken。连接和重连沿用发现的实例标识，实例变化请重新发现。共享串口单次输入上限为 65536 字节。
 - 专用本机回环测试需要 Python websockets 14 或更新版本。在独立测试环境运行 python src/qt/SharedLoopback.py，看到 READY 后设置 SERIALCTL_TEST_SHARED=1 并执行 qt_session_list。仅在本机无其他串口共享服务时启用。覆盖地址失效、实例变化、单连、批量连接、历史缺失恢复、超限拒发和跨会话隔离。结束后关闭模拟服务。
@@ -109,7 +112,7 @@ cmake --build build/qt
   x86_64-w64-mingw32-g++ -static -std=c++17 -D_WIN32_WINNT=0x0601 \
     -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN \
     -Ilogging -Isftp -Inetwork -I../third_party/json -Iapp -Iconnections -Iplatform -Iterminal -Ixfer \
-    qt/TelnetHost.cpp logging/SessionLogger.cpp sftp/{SftpClient,SftpModel,SftpController}.cpp network/{SessionService,WebSocket,GatewayClient}.cpp connections/{CmdConnection,CmdConsoleBridge}.cpp \
+    qt/TelnetHost.cpp logging/SessionLogger.cpp sftp/{SftpClient,SftpModel,SftpController}.cpp network/{ApiServer,SessionService,WebSocket,GatewayClient}.cpp connections/{CmdConnection,CmdConsoleBridge}.cpp \
     app/{CommandMacroController,CommandDocument}.cpp \
     connections/{SerialConnection,SerialDevice,SerialPorts,SharedSerialConnection,TestHelperSerial,NetworkConnect}.cpp \
     connections/{PlinkConnection,QueuedConnection,PuttyHostKey,PasswordPipe,ChildProcess}.cpp \

@@ -1,4 +1,5 @@
 #pragma once
+#include "SerialSharing.h"
 #include "TerminalSession.h"
 #include <QAbstractListModel>
 
@@ -18,6 +19,7 @@ class SessionList : public QAbstractListModel {
     Q_PROPERTY(bool busy READ busy NOTIFY availabilityChanged)
 public:
     SessionList();
+    SerialSharing sharing;
     QVariantList history() const { return history_; }
     QString historyError() const { return historyError_; }
     Q_INVOKABLE void refreshHistory();

@@ -5,6 +5,7 @@
 #include "CmdLineEditor.h"
 
 #include <QObject>
+#include <QJsonObject>
 #include <QString>
 #include <QVariantMap>
 #include <QProcess>
@@ -58,6 +59,9 @@ public:
     void stopLog() { log_.stop(); }
     bool exportLog(const QString& path, bool timestamps) const;
     bool ssh() const { return !user_.isEmpty(); }
+    bool localSerial() const { return serialArgs_.value(0) == "--serial"; }
+    QJsonObject serialResource(const QString& id) const;
+    bool shareRequest(const QJsonObject& message);
     bool serial() const { return !serialArgs_.isEmpty(); }
     bool cmd() const { return cmd_; }
     bool connected() const { return connected_; }
@@ -91,6 +95,7 @@ public:
     Q_INVOKABLE void stopSelection();
 
 signals:
+    void shareMessage(const QJsonObject& message);
     void loggingChanged();
     void logOpened(const QString& directory);
     void logMessage(const QString& text);

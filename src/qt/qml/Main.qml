@@ -79,6 +79,7 @@ ApplicationWindow {
     Palette { id: theme; mode: root.themeMode }
     TerminalMenu { id: terminalMenu }
     ShortcutDialog { id: shortcutDialog }
+    SerialShareDialog { id: serialShareDialog }
     onTerminalSessionChanged: {
         if (searchBar) searchBar.dismiss()
         if (terminalMenu) terminalMenu.close()
@@ -162,7 +163,15 @@ ApplicationWindow {
         glyph: 8
         iconSize: 18
         toolbar: true
-        hint: "终端设置"
+        hint: serialSharing.active ? "终端设置 · 串口共享中\n" + serialSharing.status : "终端设置"
+        Rectangle {
+            visible: serialSharing.active
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 3
+            width: 8; height: 8; radius: 4
+            color: theme.accent
+        }
         onClicked: terminalMenu.show(terminals.itemAt(sessions.selected), Qt.point(x, y + height + 6))
     }
     Tool {

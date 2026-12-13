@@ -165,6 +165,7 @@ bool SessionList::openSerial(int index, int baud, int bits, int parity, int stop
         encoding < 0 || encoding > 2 || ending < 0 || ending > 3) return false;
     auto* item = append();
     item->setTextOptions(encoding, ending, echo);
+    sharing.watch(item);
     item->connectSerial({names_[index], QString::number(baud), QString::number(bits),
                              QString::number(parity), QString::number(stop), QString::number(flow)}, labels_[index]);
     return true;

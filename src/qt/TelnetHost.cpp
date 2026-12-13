@@ -2,6 +2,7 @@
 // Binary stdin framing is defined in SessionProtocol.h.
 // stdout: decoded UTF-8. stderr: connection state and diagnostics.
 #include "SerialConnection.h"
+#include "SerialShareHost.h"
 #include "SharedSerialConnection.h"
 #include <ws2tcpip.h>
 #include "SshVault.h"
@@ -61,18 +62,21 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
     std::mutex decodeMutex;
     std::wstring startWarning;
     serialctl::qt::RawTrace trace;
+    serialctl::qt::SerialEndpoint endpoint;
     auto owner = std::make_shared<QueuedConnection>(std::move(transport));
     auto& connection = *owner;
+    const bool serial = dynamic_cast<SerialConnection*>(connection.Transport()) != nullptr;
+    struct Detach { serialctl::qt::SerialEndpoint& endpoint; ~Detach() { endpoint.detach(); } } detach{endpoint};
     std::wstring error;
     const auto receive = [&](const Bytes& bytes) {
         trace.record("RX", bytes);
+        if (serial) endpoint.output(bytes);
         const auto cmdPage = cmd ? connection.OutputCodePage() : 0;
         std::lock_guard<std::mutex> lock(decodeMutex);
         auto text = WideToMultiByte(decoder.Decode(bytes, cmd ? cmdPage : options.page), CP_UTF8);
         std::fwrite(text.data(), 1, text.size(), stdout);
         std::fflush(stdout);
     };
-    const bool serial = dynamic_cast<SerialConnection*>(connection.Transport()) != nullptr;
     const bool shared = dynamic_cast<SharedSerialConnection*>(connection.Transport()) != nullptr;
     if (shared) options.maxBytes = 65536;
     const auto status = [&connection, serial, shared, &startWarning](const std::wstring& message, bool failed) {
@@ -108,6 +112,14 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
     serialctl::qt::TransferBridge transfer;
     std::uint32_t length;
     while (std::fread(&length, sizeof length, 1, stdin) == 1) {
+        if (serial && length == wire::Share) {
+            std::uint32_t size;
+            if (std::fread(&size, sizeof size, 1, stdin) != 1 || !size || size > 1024 * 1024) return 2;
+            std::string data(size, 0);
+            if (std::fread(data.data(), 1, size, stdin) != size) return 2;
+            endpoint.handle(Json::parse(data), owner);
+            continue;
+        }
         if (length == wire::TraceStart || length == wire::TraceStop) {
             trace.enable(length == wire::TraceStart);
             continue;
@@ -148,7 +160,11 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
                 std::fflush(stderr);
                 continue;
             }
-            if (!connection.Send(bytes, error)) { status(error,true); break; }
+            if (!connection.Send(bytes, error)) {
+                status(error, true);
+                if (serial && connection.IsConnected()) continue;
+                break;
+            }
             trace.record("TX", bytes);
             if (options.echo) serialctl::qt::TextOptions::show(text);
             continue;
@@ -213,6 +229,7 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
         if (std::fread(data.data(), 1, length, stdin) != length) break;
         if (!connection.Send(data, error)) {
             status(error, true);
+            if (serial && connection.IsConnected()) continue;
             break;
         }
         trace.record("TX", data);
@@ -314,6 +331,13 @@ int main() {
         return RunCmdConsoleBridge();
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
+    if (count == 4 && std::wstring(args[1]) == L"--serial-share") {
+        WSADATA startup{};
+        if (WSAStartup(MAKEWORD(2, 2), &startup)) return 1;
+        const auto code = serialctl::qt::SerialShareHost().run(args[2], std::wstring(args[3]) != L"rw");
+        WSACleanup();
+        return code;
+    }
     if (count == 4 && std::wstring(args[1]) == L"--continuous-log")
         return serialctl::qt::runLogHost(args[2], args[3]);
     if (count == 8 && std::wstring(args[1]) == L"--ssh") return openSsh(args);

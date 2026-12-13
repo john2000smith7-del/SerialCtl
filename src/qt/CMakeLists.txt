@@ -20,7 +20,7 @@ if(MSVC)
     target_compile_options(qt_notebook PRIVATE /utf-8)
 endif()
 
-add_library(qt_sessions STATIC ContinuousLog.cpp ContinuousLog.h TerminalSession.cpp TerminalSession.h SessionList.cpp SessionList.h
+add_library(qt_sessions STATIC SerialSharing.cpp SerialSharing.h ContinuousLog.cpp ContinuousLog.h TerminalSession.cpp TerminalSession.h SessionList.cpp SessionList.h
     "${SERIALCTL_SOURCE_DIR}/terminal/TerminalModel.cpp")
 target_include_directories(qt_sessions PUBLIC "${SERIALCTL_SOURCE_DIR}/terminal")
 target_link_libraries(qt_sessions PUBLIC Qt5::Core Qt5::Network)
@@ -40,7 +40,7 @@ if(WIN32)
         TransferBridge.h ../xfer/TransferController.cpp ../xfer/XferEngine.cpp
         ../connections/SerialConnection.cpp ../connections/SerialDevice.cpp ../connections/SerialPorts.cpp
         ../connections/CmdConnection.cpp ../connections/CmdConsoleBridge.cpp
-        ../network/SessionService.cpp
+        SerialShareHost.h ../network/SessionService.cpp ../network/ApiServer.cpp
         ../connections/SharedSerialConnection.cpp ../connections/TestHelperSerial.cpp ../connections/NetworkConnect.cpp
         ../network/GatewayClient.cpp ../network/WebSocket.cpp
         ../app/CommandMacroController.cpp ../app/CommandDocument.cpp

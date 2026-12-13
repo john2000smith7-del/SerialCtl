@@ -1,0 +1,137 @@
+#include "SerialSharing.h"
+#include <QDir>
+#include <QJsonDocument>
+#include <QStandardPaths>
+#include <QtEndian>
+
+namespace serialctl::qt {
+SerialSharing::SerialSharing() {
+    connect(&process_, &QProcess::readyReadStandardOutput, this, &SerialSharing::read);
+    connect(&process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            pending_ = false;
+            status_ = tr("无法启动串口共享组件");
+            emit changed();
+        }
+    });
+    connect(&process_, qOverload<int,QProcess::ExitStatus>(&QProcess::finished), this, [this] {
+        read();
+        if (active() || status_.isEmpty()) status_ = tr("串口共享服务已退出");
+        detach();
+        pending_ = false;
+        emit changed();
+    });
+}
+
+SerialSharing::~SerialSharing() {
+    process_.disconnect(this);
+    process_.closeWriteChannel();
+    if (process_.state() != QProcess::NotRunning && !process_.waitForFinished(2000)) {
+        process_.kill();
+        process_.waitForFinished(1000);
+    }
+}
+
+void SerialSharing::start(bool readOnly) {
+    if (pending_ || process_.state() != QProcess::NotRunning) return;
+    pending_ = true;
+    status_.clear();
+    auto path = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/settings.ini";
+#ifndef Q_OS_WIN
+    path = "Z:" + path.replace('/', '\\');
+#endif
+    TerminalSession::launch(process_, {"--serial-share", QDir::toNativeSeparators(path), readOnly ? "ro" : "rw"});
+    emit changed();
+}
+
+void SerialSharing::detach() {
+    port_ = 0;
+    const auto ids = resources_.keys();
+    for (const auto& id : ids)
+        resources_.take(id)->shareRequest({{"op","detach"},{"id",id}});
+}
+
+void SerialSharing::stop() {
+    if (!active()) return;
+    pending_ = true;
+    detach();
+    status_ = tr("串口共享已关闭");
+    process_.closeWriteChannel();
+    emit changed();
+}
+
+void SerialSharing::publish(const QJsonObject& msg) {
+    if (!active()) return;
+    const auto bytes = QJsonDocument(msg).toJson(QJsonDocument::Compact);
+    const auto size = qToLittleEndian(quint32(bytes.size()));
+    if (process_.bytesToWrite() + bytes.size() > 4 * 1024 * 1024 ||
+        process_.write(reinterpret_cast<const char*>(&size), sizeof size) != sizeof size ||
+        process_.write(bytes) != bytes.size()) {
+        stop();
+        status_ = tr("共享管道已满或中断，已停止共享");
+        emit changed();
+    }
+}
+
+void SerialSharing::watch(TerminalSession* session) {
+    watched_.insert(session);
+    connect(session, &QObject::destroyed, this, [this,session] {
+        watched_.remove(session);
+        const auto id = resources_.key(session);
+        if (!id.isEmpty()) {
+            resources_.remove(id);
+            publish({{"id",id}});
+            emit changed();
+        }
+    });
+    connect(session, &TerminalSession::stateChanged, this, [this,session] { sync(session); });
+    connect(session, &TerminalSession::shareMessage, this, [this,session](const QJsonObject& msg) {
+        if (resources_.value(msg["id"].toString()) == session) publish(msg);
+    });
+}
+
+void SerialSharing::sync(TerminalSession* session) {
+    if (!active()) return;
+    auto id = resources_.key(session);
+    if (!session->connected() || !session->localSerial()) {
+        if (id.isEmpty()) return;
+        resources_.remove(id);
+        publish({{"id",id}});
+    } else {
+        if (!id.isEmpty()) return;
+        id = QStringLiteral("session-%1").arg(++next_);
+        const auto resource = session->serialResource(id);
+        if (!session->shareRequest({{"op","attach"},{"id",id},{"resource",resource}})) return;
+        resources_.insert(id,session);
+        publish({{"id",id},{"resource",resource}});
+    }
+    emit changed();
+}
+
+void SerialSharing::read() {
+    while (process_.canReadLine()) {
+        auto msg = QJsonDocument::fromJson(process_.readLine()).object();
+        if (msg.contains("error")) {
+            status_ = msg["error"].toString();
+        } else if (msg["port"].toInt() > 0) {
+            port_ = msg["port"].toInt();
+            pending_ = false;
+            status_ = tr("%1:%2 · %3\n%4 · %5").arg(msg["bind"].toString()).arg(port_)
+                .arg(msg["readOnly"].toBool() ? tr("只读") : tr("读写"))
+                .arg(msg["auth"].toBool() ? tr("已启用口令") : tr("未设置口令"))
+                .arg(msg["restricted"].toBool() ? tr("已限制来源") : tr("未限制来源"));
+            for (auto* session : watched_) sync(session);
+            emit changed();
+        } else if (active() && msg["op"] == "transfer.release_owner") {
+            for (auto it = resources_.cbegin(); it != resources_.cend(); ++it) {
+                msg["id"] = it.key();
+                it.value()->shareRequest(msg);
+            }
+        } else if (active() && msg.contains("seq")) {
+            auto* session = resources_.value(msg["id"].toString());
+            if (!session || !session->shareRequest(msg))
+                publish({{"id",msg["id"]},{"reply",msg["seq"]},{"result",QJsonObject{{"error","Port unavailable"}}}});
+        }
+    }
+}
+}

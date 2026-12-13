@@ -8,6 +8,7 @@
 #include <QSaveFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonArray>
 
 namespace serialctl::qt {
 
@@ -108,6 +109,22 @@ void TerminalSession::connectCmd() {
     echo_ = false;
     address_ = tr("本地 CMD");
     start();
+}
+
+QJsonObject TerminalSession::serialResource(const QString& id) const {
+    return {{"id",id},{"kind","serial"},{"name",address_},{"com",serialArgs_.value(1)},
+            {"friendlyName",address_},{"baudRate",serialArgs_.value(2).toInt()},
+            {"connected",true},{"xfer",true},{"codePage",int(codePage())},
+            {"operations",QJsonArray{"session.get","input","subscribe","unsubscribe","events"}}};
+}
+
+bool TerminalSession::shareRequest(const QJsonObject& message) {
+    if (!localSerial() || !connected_ || (host_.bytesToWrite() > 1024 * 1024 && message["op"] == "input")) return false;
+    QByteArray frame;
+    QDataStream stream(&frame, QIODevice::WriteOnly);
+    stream.setByteOrder(QDataStream::LittleEndian);
+    stream << quint32(protocol::Share) << QJsonDocument(message).toJson(QJsonDocument::Compact);
+    return host_.write(frame) == frame.size();
 }
 
 void TerminalSession::connectSerial(const QStringList& settings, const QString& label, bool shared) {
@@ -279,7 +296,11 @@ void TerminalSession::readStatus() {
     host_.setReadChannel(QProcess::StandardError);
     while (host_.canReadLine()) {
         const QByteArray line = host_.readLine().trimmed();
-        if (tracePending_ && line.startsWith("TRACE ")) {
+        if (localSerial() && connected_ && line.startsWith("SHARE ")) {
+            auto msg = QJsonDocument::fromJson(line.mid(6)).object();
+            if (msg.contains("event")) msg["codePage"] = int(codePage());
+            emit shareMessage(msg);
+        } else if (tracePending_ && line.startsWith("TRACE ")) {
             trace_.append(line.mid(6) + "\r\n");
         } else if (tracePending_ && line == "TRACE_END") {
             tracePending_ = traceStopping_ = false;
@@ -360,6 +381,13 @@ void TerminalSession::readStatus() {
             emit stateChanged();
         } else if (line.startsWith("WARN ") && connected_) {
             status_ = QString::fromUtf8(line.mid(5));
+            if (localSerial()) {
+                QTimer::singleShot(4000, this, [this, warning = status_] {
+                    if (!connected_ || status_ != warning) return;
+                    status_ = tr("已连接：") + address_;
+                    emit stateChanged();
+                });
+            }
             emit stateChanged();
         } else if (line.startsWith("ERROR ") && (connected_ || connecting_)) {
             finish(QString::fromUtf8(line.mid(6)));

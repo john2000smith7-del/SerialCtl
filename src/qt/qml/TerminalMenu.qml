@@ -20,7 +20,12 @@ Popup {
         width: parent.width
         spacing: 5
         Row {
-            Text { width: 255; text: "终端设置"; color: theme.ink; font.bold: true; height: 26 }
+            Text { width: 135; text: "终端设置"; color: theme.ink; font.bold: true; height: 26 }
+            Tool {
+                width: 120; height: 26; label: serialSharing.active ? "共享中" : "串口共享"
+                selected: serialSharing.active; ink: theme.accent
+                onClicked: { menu.close(); serialShareDialog.open() }
+            }
             Tool {
                 width: 120; height: 26; label: "快捷键设置"; ink: theme.accent
                 onClicked: { menu.close(); shortcutDialog.open() }

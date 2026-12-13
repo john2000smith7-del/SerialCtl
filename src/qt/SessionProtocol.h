@@ -17,5 +17,6 @@ constexpr std::uint32_t Paste = 0xfffffffa; // Text with terminal bracketed-past
 constexpr std::uint32_t Transfer = 0xfffffffb; // byte count followed by UTF-8 JSON
 constexpr std::uint32_t TraceStart = 0xfffffffc;
 constexpr std::uint32_t TraceStop = 0xfffffffd;
+constexpr std::uint32_t Share = 0xfffffffe; // local serial gateway request
 constexpr std::uint32_t MaxDocument = 4 * 1024 * 1024;
 }
