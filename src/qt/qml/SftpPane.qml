@@ -1,4 +1,5 @@
 import QtQuick 2.15
+import SerialCtl 1.0
 import QtQuick.Controls 2.15
 
 Item {
@@ -26,6 +27,17 @@ Item {
             else tasks.set(i, rows[i])
         }
     }
+    function focusList() { (transfers ? queue : files).forceActiveFocus() }
+    function handleKey(event) {
+        const action=terminalKeys.scopedAction(event.key,event.modifiers,TerminalShortcuts.Sftp)
+        if (action===TerminalShortcuts.Native) return false
+        event.accepted=true
+        if (!event.isAutoRepeat && ready) {
+            if (action===TerminalShortcuts.SftpPath) pathEditor.begin()
+            if (action===TerminalShortcuts.SftpDelete && !transfers && usable) removeItem()
+        }
+        return true
+    }
     function ensureListing() {
         if (visible && !transfers && online && !info.path) session.fileAction({op:"list"})
     }
@@ -35,6 +47,7 @@ Item {
     onSessionChanged: {
         resetSelection()
         edit.close()
+        pathEditor.close()
         Qt.callLater(ensureListing)
     }
     function resetSelection() {
@@ -98,6 +111,12 @@ Item {
         Text {
             x: 6; width: parent.width - 106; height: 32
             text: pane.info.path || "."
+            MouseArea {
+                anchors.fill: parent
+                enabled: pane.ready
+                cursorShape: Qt.PointingHandCursor
+                onClicked: pathEditor.begin()
+            }
             textFormat: Text.PlainText
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideLeft
@@ -147,6 +166,7 @@ Item {
             clip: true
             currentIndex: -1
             Keys.onPressed: {
+                if (pane.handleKey(event)) return
                 if (event.matches(StandardKey.SelectAll)) {
                     const next = []
                     pane.session.files.forEach(function(e,i) { if (e.safe) next.push(i) })
@@ -261,6 +281,40 @@ Item {
         }
     }
     Popup {
+        id: pathEditor
+        property string original
+        property var owner
+        function begin() {
+            original=pane.info.path
+            owner=pane.session
+            destination.text=original
+            open()
+            destination.input.forceActiveFocus()
+            destination.input.selectAll()
+        }
+        onClosed: if (pane.visible) pane.focusList()
+        width: pane.width; height: 132; y: (parent.height-height)/2; modal: true; focus: true
+        background: Rectangle { radius: 10; color: theme.panel; border.color: theme.border }
+        ConnectionField {
+            id: destination; width: parent.width; label: "绝对路径或 ~/ 路径"
+            input.maximumLength: 4096
+            input.onAccepted: if (navigate.enabled) navigate.clicked()
+        }
+        Row {
+            y: 68
+            Tool { width: (pathEditor.width-24)/2; label: "取消"; onClicked: pathEditor.close() }
+            Tool {
+                id: navigate; width: (pathEditor.width-24)/2; label: "打开"; primary: enabled
+                enabled: pane.ready && pane.session===pathEditor.owner && pane.info.path===pathEditor.original &&
+                         (destination.text.startsWith("/") || destination.text==="~" || destination.text.startsWith("~/"))
+                onClicked: {
+                    pane.session.fileAction({op:"navigate",path:pathEditor.original,target:destination.text})
+                    pathEditor.close()
+                }
+            }
+        }
+    }
+    Popup {
         id: edit
         property string original
         property string directory
@@ -307,6 +361,7 @@ Item {
         }
         ListView {
             id: queue
+            Keys.onPressed: pane.handleKey(event)
             y: 42; height: parent.height - y - 52; width: parent.width; clip: true
             model: tasks
             ScrollBar.vertical: ScrollBar {}

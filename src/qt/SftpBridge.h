@@ -179,6 +179,19 @@ class SftpBridge {
             controller_.ToggleSort(static_cast<SftpSortColumn>(id));
             controller_.Sort(&session_);
             changed_ = true;
+        } else if (op == "navigate") {
+            auto next=field(request,"target");
+            if (next==L"~") next=session_.sftpHomeDirectory;
+            else if (next.rfind(L"~/",0)==0 && !session_.sftpHomeDirectory.empty())
+                next=JoinSftpRemotePath(session_.sftpHomeDirectory,next.substr(2));
+            if (next.empty() || next.front()!=L'/' || next.find_first_of(L"\r\n\x001a")!=std::wstring::npos ||
+                next.find(L'\0')!=std::wstring::npos) {
+                error_=L"请输入绝对路径或 ~/ 路径";
+                return;
+            }
+            session_.sftpFollowTerminal=false;
+            session_.pendingSftpDirectory.clear();
+            if (!controller_.List(1,endpoint,next)) error_=L"无法读取目录";
         } else if (op == "list" || op == "up") {
             const auto next = op == "up" ? ParentSftpRemotePath(dir) : dir;
             if (next != dir) session_.sftpFollowTerminal = false;

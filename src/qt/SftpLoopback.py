@@ -167,6 +167,17 @@ def exercise(proc, secret, local, remote):
     assert "中文.txt" in [row["name"] for row in state["files"]]
     run("mkdir", target="new")
     run("rename", name="new", target="renamed")
+    for invalid in ["relative", "folder/file", "/path\ninvalid", "/path\x1a", "/path\0invalid"]:
+        send("navigate", target=invalid)
+        assert state["error"] and state["path"] == "/"
+    run("navigate", target="~/renamed")
+    assert state["path"] == "/renamed" and not state["follow"]
+    send("navigate", target="/", path="/stale")
+    assert state["error"] and state["path"] == "/renamed"
+    run("navigate", target="~")
+    assert state["path"] == "/"
+    run("navigate", target="/renamed")
+    run("navigate", target="/")
     run("open", name="renamed")
     assert state["path"] == "/renamed"
     run("up")

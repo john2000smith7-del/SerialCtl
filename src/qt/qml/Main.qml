@@ -113,6 +113,49 @@ ApplicationWindow {
     Behavior on progress {
         NumberAnimation { duration: 200; easing.type: Easing.InOutCubic }
     }
+    function inPane(item,container) {
+        while (item) {
+            if (item===container) return true
+            item=item.parent
+        }
+        return false
+    }
+    readonly property bool paneKeys: !!activeFocusItem && !inPane(activeFocusItem,Overlay.overlay)
+    Shortcut {
+        sequence: terminalKeys.labels[TerminalShortcuts.NextPane] || ""
+        enabled: root.paneKeys; autoRepeat: false
+        onActivated: root.movePane(1)
+    }
+    Shortcut {
+        sequence: terminalKeys.labels[TerminalShortcuts.PreviousPane] || ""
+        enabled: root.paneKeys; autoRepeat: false
+        onActivated: root.movePane(-1)
+    }
+    function movePane(step) {
+        const view=terminals.itemAt(sessions.selected)
+        const items=[]
+        if (sessionList.visible && sessionList.count) items.push(sessionList)
+        if (boardVisible) items.push(station)
+        else if (aiVisible) items.push(assistantPane)
+        else if (powerVisible) items.push(supply)
+        if (view && view.visible && view.height>0) items.push(view)
+        if (sideContent.visible && sideContent.enabled && !boardVisible) items.push(sidePanel)
+        if (!items.length) return
+        let i=0
+        for (let j=0;j<items.length;j++) {
+            if (inPane(activeFocusItem,items[j])) { i=(j+step+items.length)%items.length; break }
+        }
+        const next=items[i]
+        if (next===sidePanel && notes.visible) notes.focusEditor()
+        else if (next===sidePanel && sftpPane.visible && sftpPane.online) sftpPane.focusList()
+        else if (next===assistantPane) assistantPane.focusPrompt()
+        else if (next===view || next===sessionList) next.forceActiveFocus()
+        else {
+            const child=next.nextItemInFocusChain(true)
+            if (child && inPane(child,next)) child.forceActiveFocus()
+            else next.forceActiveFocus()
+        }
+    }
     function focusTerminal() {
         const view = terminals.itemAt(sessions.selected)
         if (view) view.forceActiveFocus()
@@ -264,6 +307,20 @@ ApplicationWindow {
             }
             ListView {
                 id: sessionList
+                keyNavigationEnabled: false
+                Keys.onPressed: {
+                    if (event.modifiers || !count) return
+                    if (event.key===Qt.Key_Up || event.key===Qt.Key_Down) {
+                        event.accepted=true
+                        root.boardVisible=false
+                        sessions.select((sessions.selected+(event.key===Qt.Key_Up ? -1 : 1)+count)%count)
+                        forceActiveFocus()
+                    } else if (event.key===Qt.Key_Return || event.key===Qt.Key_Enter) {
+                        event.accepted=true
+                        root.boardVisible=false
+                        root.focusTerminal()
+                    }
+                }
                 x: 16
                 y: root.boardVisited ? 96 : 62
                 width: parent.width - 32
@@ -279,6 +336,8 @@ ApplicationWindow {
                     height: 48
                     radius: 12
                     readonly property bool chosen: !root.boardVisible && index === sessions.selected
+                    border.width: sessionList.activeFocus && index===sessions.selected ? 2 : 0
+                    border.color: theme.danger
                     color: chosen ? theme.accent : theme.raised
                     Icon {
                         x: 10
@@ -369,6 +428,7 @@ ApplicationWindow {
     Rectangle {
         id: center
         BoardPane {
+            id: station
             visible: root.boardVisible
             anchors.fill: parent; anchors.margins: 1
         }
@@ -460,6 +520,7 @@ ApplicationWindow {
         Item {
             x: 16
             y: 18
+            id: sideContent
             width: root.expanded - 32
             height: parent.height - 36
             opacity: Math.max(0, 1 - root.progress * 3)
@@ -479,6 +540,7 @@ ApplicationWindow {
                             if (root.aiVisible) sidePanel.aiTab = index
                             else sidePanel.terminalTab = index
                             if (index === 0) notes.focusEditor()
+                            else if (index===1 && sftpPane.online) sftpPane.focusList()
                             else if (!root.aiVisible) root.focusTerminal()
                         }
                     }
@@ -510,6 +572,7 @@ ApplicationWindow {
                 height: parent.height - y
             }
             SftpPane {
+                id: sftpPane
                 y: 38
                 visible: sidePanel.tab === 1 || (sidePanel.tab === 2 && !root.terminalSession.serial)
                 transfers: sidePanel.tab === 2

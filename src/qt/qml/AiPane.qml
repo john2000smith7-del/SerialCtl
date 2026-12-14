@@ -18,6 +18,7 @@ Item {
     property var drafts: ({})
     property int lastChat: -1
     AiConnection { id: connection }
+    function focusPrompt() { prompt.forceActiveFocus() }
     function connectBuildServer() { connection.forBuild=true; connection.open() }
     AiHistory { id: archive }
     AiDirectory { id: explorer }

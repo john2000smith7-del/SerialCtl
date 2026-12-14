@@ -1,4 +1,5 @@
 import QtQuick 2.15
+import SerialCtl 1.0
 import QtQuick.Controls 2.15
 
 Item {
@@ -150,13 +151,21 @@ Item {
                 view.contentX = Math.max(0, Math.min(r.x, Math.max(view.contentX, r.x + 8 - view.width)))
             }
             Keys.onPressed: {
-                if (event.modifiers !== Qt.ControlModifier) return
-                if (event.key === Qt.Key_S) { event.accepted = true; notebook.save() }
-                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                    event.accepted = true
-                    if (!event.isAutoRepeat) pane.runSelection()
+                const action=terminalKeys.scopedAction(event.key,event.modifiers,TerminalShortcuts.Editor)
+                if (action===TerminalShortcuts.Native) return
+                event.accepted=true
+                if (event.isAutoRepeat) return
+                switch (action) {
+                case TerminalShortcuts.Save: notebook.save(); break
+                case TerminalShortcuts.ImportNotes: if (!terminalSession.running) pane.chooseImport(); break
+                case TerminalShortcuts.SelectAll: editor.selectAll(); break
+                case TerminalShortcuts.Run: pane.runSelection(); break
+                case TerminalShortcuts.Copy: editor.copy(); break
+                case TerminalShortcuts.PasteEditor: editor.paste(); break
+                case TerminalShortcuts.Cut: editor.cut(); break
+                case TerminalShortcuts.Undo: editor.undo(); break
+                case TerminalShortcuts.Redo: editor.redo(); break
                 }
-                if (!terminalSession.running && event.key === Qt.Key_O) { event.accepted = true; pane.chooseImport() }
             }
         }
     }
