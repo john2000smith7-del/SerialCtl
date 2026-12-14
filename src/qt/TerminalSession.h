@@ -22,6 +22,7 @@ class TerminalSession : public QObject {
     Q_PROPERTY(QVariantList files READ files NOTIFY filesChanged)
     Q_PROPERTY(QVariantMap transfer READ transfer NOTIFY transferChanged)
     Q_PROPERTY(QVariantMap sftp READ sftp NOTIFY sftpChanged)
+    Q_PROPERTY(bool exporting READ exporting NOTIFY loggingChanged)
     Q_PROPERTY(bool tracing READ tracing NOTIFY loggingChanged)
     Q_PROPERTY(bool logging READ logging NOTIFY loggingChanged)
     Q_PROPERTY(QString logLabel READ logLabel NOTIFY loggingChanged)
@@ -54,10 +55,12 @@ public:
     bool startTrace(const QString& path);
     void stopTrace();
     bool logging() const { return log_.active(); }
-    QString logLabel() const { return tracing() ? tr("RX/TX") : log_.label(); }
+    QString logLabel() const { return exporting() ? tr("导出中") : tracing() ? tr("RX/TX") : log_.label(); }
     bool startLog(const QString& path);
     void stopLog() { log_.stop(); }
-    bool exportLog(const QString& path, bool timestamps) const;
+    bool exporting() const { return bool(export_); }
+    bool exportLog(const QString& path, bool timestamps);
+    Q_INVOKABLE void cancelExport();
     bool ssh() const { return !user_.isEmpty(); }
     bool localSerial() const { return serialArgs_.value(0) == "--serial"; }
     QJsonObject serialResource(const QString& id) const;
@@ -147,6 +150,8 @@ private:
     void readStatus();
     void sendGrid();
     void finish(const QString& reason);
+    struct Export;
+    std::shared_ptr<Export> export_;
     ContinuousLog log_, trace_;
     bool tracePending_ = false, traceStopping_ = false;
     QProcess host_;

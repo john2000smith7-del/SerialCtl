@@ -6,6 +6,9 @@
 #include <QDir>
 #include <QTime>
 #include <QSaveFile>
+#include <QThreadPool>
+#include <QPointer>
+#include <atomic>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -64,6 +67,7 @@ TerminalSession::TerminalSession(QObject* parent) : QObject(parent) {
 }
 
 TerminalSession::~TerminalSession() {
+    cancelExport();
     stopTrace();
     host_.disconnect(this);
     host_.closeWriteChannel();
@@ -464,12 +468,85 @@ bool TerminalSession::startLog(const QString& path) {
     return log_.start(path, initial);
 }
 
-bool TerminalSession::exportLog(const QString& path, bool timestamps) const {
-    if (ContinuousLog::reserved(path)) return false;
-    QSaveFile output(path);
-    if (!output.open(QIODevice::WriteOnly)) return false;
-    const auto bytes = QString::fromStdWString(model_.PlainText(timestamps)).toUtf8();
-    return output.write(bytes) == bytes.size() && output.commit();
+struct TerminalSession::Export {
+    enum State { Writing, Canceled, Committing, Saved, Failed };
+    std::atomic<State> state{Writing};
+    std::atomic_bool done{false};
+
+    void write(const QString& path,const TerminalModel& snapshot,bool timestamps) {
+        if (state!=Writing) return;
+        QSaveFile file(path);
+        bool ok=file.open(QIODevice::WriteOnly);
+        QByteArray chunk;
+        // Delay line separators until content follows them, as in PlainText().
+        int breaks=0;
+        const auto count=snapshot.DisplayLineCount();
+        for (size_t i=0;ok && i<count;++i) {
+            if (state!=Writing) return;
+            const auto& line=snapshot.DisplayLine(i);
+            auto text=snapshot.LineText(i);
+            if (timestamps && !line.timestamp.empty()) text=line.timestamp+L" "+text;
+            if (!text.empty()) {
+                for (;breaks>0;--breaks) chunk.append("\r\n");
+                chunk.append(QString::fromStdWString(text).toUtf8());
+            }
+            if (!line.wrapped) ++breaks;
+            if (chunk.size()>=65536) {
+                ok=file.write(chunk)==chunk.size();
+                chunk.clear();
+            }
+        }
+        if (ok && !chunk.isEmpty()) ok=file.write(chunk)==chunk.size();
+        State expected=Writing;
+        if (state.compare_exchange_strong(expected,Committing))
+            state=ok && file.commit() ? Saved : Failed;
+    }
+};
+
+void TerminalSession::cancelExport() {
+    if (!export_) return;
+    Export::State expected=Export::Writing;
+    export_->state.compare_exchange_strong(expected,Export::Canceled);
+}
+
+bool TerminalSession::exportLog(const QString& path,bool timestamps) {
+    if (exporting()) return false;
+    const auto key=ContinuousLog::reserveExport(path);
+    if (key.isEmpty()) return false;
+    auto job=export_=std::make_shared<Export>();
+    // Immutable history is shared. The active screen and projection cache are copied.
+    auto snapshot=std::make_shared<TerminalModel>(model_);
+    const auto target=QFileInfo(path).absoluteFilePath();
+    auto finish=[job,key,target,owner=QPointer<TerminalSession>(this)] {
+        ContinuousLog::releaseExport(key);
+        if (!owner) return;
+        owner->export_.reset();
+        emit owner->loggingChanged();
+        if (job->state==Export::Saved) {
+            emit owner->logOpened(QFileInfo(target).absolutePath());
+            emit owner->logMessage(tr("已保存当前终端及回滚记录"));
+        } else emit owner->logMessage(job->state==Export::Canceled ? tr("日志导出已取消") :
+                                       tr("日志保存失败，请检查文件路径和写入权限"));
+    };
+    // Keep the reservation until the temporary file has closed, even if its
+    // session disappears. The worker never accesses a GUI object.
+    auto* completion=new QTimer(QCoreApplication::instance());
+    connect(completion,&QTimer::timeout,completion,[job,completion,finish] {
+        if (!job->done) return;
+        completion->stop();
+        completion->deleteLater();
+        finish();
+    });
+    QTimer::singleShot(0,completion,[job,target,snapshot,timestamps,completion] {
+        completion->start(50);
+        QThreadPool::globalInstance()->start([job,target,snapshot,timestamps] {
+            try { job->write(target,*snapshot,timestamps); }
+            catch (...) { job->state=Export::Failed; }
+            job->done=true;
+        });
+    });
+    emit loggingChanged();
+    return true;
 }
 
 void TerminalSession::observeDirectory() {

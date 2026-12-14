@@ -149,6 +149,10 @@ static QString settingsPath() {
 }
 
 void TerminalView::saveLog() {
+    if (session_ && session_->exporting()) {
+        emit notice(tr("当前会话正在导出日志，可在设置中取消"));
+        return;
+    }
     QPointer<TerminalView> view(this);
     QPointer<TerminalSession> owner(session_);
     QSettings settings(settingsPath(), QSettings::IniFormat);
@@ -161,8 +165,7 @@ void TerminalView::saveLog() {
         emit notice(tr("日志保存失败，请检查文件路径和写入权限"));
         return;
     }
-    settings.setValue("logDirectory", QFileInfo(path).absolutePath());
-    emit notice(tr("已保存当前终端及回滚记录"));
+    emit notice(tr("正在导出终端日志"));
 }
 
 void TerminalView::toggleLogging() {

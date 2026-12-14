@@ -43,12 +43,32 @@ int main(int argc, char** argv) {
     QTemporaryDir logs;
     const QString path = logs.filePath("回环.log");
     if (!logs.isValid() || !session.exportLog(path, false)) return 17;
+    if (!waitUntil([&]{return !session.exporting();})) return 51;
     QFile log(path);
     if (!log.open(QIODevice::ReadOnly) || log.readAll() != QStringLiteral("SerialCtl 回环").toUtf8()) return 18;
     log.close();
     if (session.exportLog(logs.path(), true) || !session.exportLog(path, true)) return 19;
+    if (!session.exporting() || session.startLog(path) || session.exportLog(path,false)) return 52;
+    session.cancelExport();
+    if (!waitUntil([&]{return !session.exporting();}) ||
+        !log.open(QIODevice::ReadOnly) || log.readAll()!=QStringLiteral("SerialCtl 回环").toUtf8()) return 53;
+    log.close();
+    if (!session.exportLog(path,true) || !waitUntil([&]{return !session.exporting();})) return 54;
     if (!log.open(QIODevice::ReadOnly) ||
         !log.readAll().endsWith(QStringLiteral(" SerialCtl 回环").toUtf8())) return 20;
+    log.close();
+    const auto expected=QString::fromStdWString(session.model().PlainText(false)).toUtf8();
+    if (!session.exportLog(path,false)) return 55;
+    peer->write(" next-record");
+    if (!waitUntil([&]{return !session.exporting() && session.model().PlainText(false).find(L"next-record")!=std::wstring::npos;})
+        || !log.open(QIODevice::ReadOnly) || log.readAll()!=expected) return 56;
+    log.close();
+    {
+        serialctl::qt::TerminalSession closed;
+        if (!closed.exportLog(path,true)) return 57;
+    }
+    if (!waitUntil([&]{return !serialctl::qt::ContinuousLog::reserved(path);}) ||
+        !log.open(QIODevice::ReadOnly) || log.readAll()!=expected) return 58;
     log.close();
     QFile trace(logs.filePath("trace.log"));
     if (session.tracing() || !session.startTrace(trace.fileName()) ||
@@ -165,6 +185,16 @@ int main(int argc, char** argv) {
             received += peer->readAll();
             return received.count("pulse") >= 2;
         })) return 16;
+    // Cover hard breaks, soft wrapping and multiple UTF-8 output chunks.
+    peer->write((QByteArray(128,'x')+"\r\n\r\n").repeated(640)+"end-of-snapshot");
+    if (!waitUntil([&]{return session.model().CurrentLineText().find(L"end-of-snapshot")!=std::wstring::npos;})) return 59;
+    for (const bool stamps : {false,true}) {
+        const auto baseline=QString::fromStdWString(session.model().PlainText(stamps)).toUtf8();
+        if (baseline.size()<65536 || !session.exportLog(path,stamps) ||
+            !waitUntil([&]{return !session.exporting();}) || !log.open(QIODevice::ReadOnly) ||
+            log.readAll()!=baseline) return 60;
+        log.close();
+    }
     if (!session.startTrace(logs.filePath("disconnect.log"))) return 33;
     peer->disconnectFromHost();
     if (!waitUntil([&] { return !session.connected() && !session.running(); })) {

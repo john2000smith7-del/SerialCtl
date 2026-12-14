@@ -67,6 +67,19 @@ QString ContinuousLog::label() const {
     return ready_ ? tr("记录中") : tr("启动中");
 }
 
+QString ContinuousLog::reserveExport(const QString& path) {
+    const QFileInfo info(path);
+    if (path.isEmpty() || info.isDir() || info.isSymLink() || !info.absoluteDir().exists()) return {};
+    const auto key=keyFor(path);
+    if (destinations.contains(key)) return {};
+    destinations.insert(key);
+    return key;
+}
+
+void ContinuousLog::releaseExport(const QString& key) {
+    destinations.remove(key);
+}
+
 bool ContinuousLog::reserved(const QString& path) {
     return destinations.contains(keyFor(path));
 }

@@ -4,6 +4,7 @@ import QtQuick.Controls 2.15
 Popup {
     id: menu
     property var target: null
+    readonly property bool exporting: !!target && target.session.exporting
     Connections {
         target: serialSharing
         function onDiagnosticsSaved(message) { statusPopup.show(message) }
@@ -67,14 +68,17 @@ Popup {
                 enabled: !!menu.target
                 opacity: enabled ? 1 : 0.45
                 background: Rectangle { radius: 8; color: parent.hovered || parent.down ? theme.raised : "transparent" }
-                Text { x: 10; anchors.verticalCenter: parent.verticalCenter; text: modelData; color: theme.ink }
+                Text { x: 10; anchors.verticalCenter: parent.verticalCenter; text: index===1 && menu.exporting ? "取消日志导出" : modelData; color: index===1 && menu.exporting ? theme.danger : theme.ink }
                 Text { anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
-                       text: terminalKeys.labels[index]; color: theme.muted; font.pixelSize: 13 }
+                       text: index===1 && menu.exporting ? "" : terminalKeys.labels[index]; color: theme.muted; font.pixelSize: 13 }
                 onClicked: {
                     const view = menu.target
                     menu.close()
                     if (index === 0) searchBar.openFor(view)
-                    if (index === 1) view.saveLog()
+                    if (index === 1) {
+                        if (view.session.exporting) view.session.cancelExport()
+                        else view.saveLog()
+                    }
                     if (index === 2) view.openLogFolder()
                     if (index === 3) view.clearScreen()
                 }

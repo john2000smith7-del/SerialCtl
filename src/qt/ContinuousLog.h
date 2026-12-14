@@ -13,6 +13,8 @@ public:
     bool start(const QString& destination, const QByteArray& initial);
     void append(const QByteArray& text);
     void stop();
+    static QString reserveExport(const QString& path);
+    static void releaseExport(const QString& key);
     static bool reserved(const QString& path);
     bool active() const { return !key_.isEmpty(); }
     QString label() const;
