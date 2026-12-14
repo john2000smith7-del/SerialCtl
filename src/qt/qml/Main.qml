@@ -417,7 +417,9 @@ ApplicationWindow {
     }
     Rectangle {
         id: sidePanel
-        property int tab: 0
+        property int terminalTab: 0
+        property int aiTab: 4
+        readonly property int tab: root.aiVisible ? aiTab : terminalTab
         x: root.width - width - 12
         y: left.y
         width: Math.round(root.expanded + (48 - root.expanded) * root.progress)
@@ -437,18 +439,25 @@ ApplicationWindow {
             Row {
                 spacing: 6
                 Repeater {
-                    model: ["命令", "SFTP", "传输", "TFTP"]
+                    model: root.aiVisible ? ["命令", "SFTP", "传输", "TFTP", "修改"] : ["命令", "SFTP", "传输", "TFTP"]
                     Tool {
-                        width: Math.min(72, (root.expanded - 78) / 4)
+                        width: Math.min(72, root.aiVisible ? (root.expanded - 84) / 5 : (root.expanded - 78) / 4)
                         label: modelData
                         selected: sidePanel.tab === index
                         onClicked: {
-                            sidePanel.tab = index
+                            if (root.aiVisible) sidePanel.aiTab = index
+                            else sidePanel.terminalTab = index
                             if (index === 0) notes.focusEditor()
-                            else root.focusTerminal()
+                            else if (!root.aiVisible) root.focusTerminal()
                         }
                     }
                 }
+            }
+            AiChanges {
+                visible: sidePanel.tab === 4
+                y: 38
+                width: parent.width
+                height: parent.height - y
             }
             NotebookPane {
                 id: notes

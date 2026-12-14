@@ -25,6 +25,11 @@ void publish(const Json& message) {
 // access mode can be selected or changed by model-supplied tool arguments.
 int workspaceMain() {
     LocalWorkspaceService service;
+    service.AddObserver({},[](const FileChangeRecord& record) {
+        publish({{"event","fileChanged"},{"path",record.path},{"action",record.action},
+                 {"detail",record.detail},{"diff",record.diffText},{"truncated",record.truncated},
+                 {"addedLines",record.addedLines},{"removedLines",record.removedLines}});
+    });
     std::string line,error;
     if (!std::getline(std::cin,line) || line.size()>128*1024) return 2;
     auto config=Json::parse(line,nullptr,false);

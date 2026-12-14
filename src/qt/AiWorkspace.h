@@ -44,10 +44,15 @@ class AiWorkspace : public QObject {
     void launch() {
         worker_=new QProcess(this);
         connect(worker_,&QProcess::readyReadStandardOutput,this,[this]{
-            if (!worker_->canReadLine()) return;
-            const auto obj=QJsonDocument::fromJson(worker_->readLine()).object();
-            if (!obj.contains("ok")) return fail(tr("工作区响应无效，已撤销授权"));
-            reply(obj);
+            while (worker_ && worker_->canReadLine()) {
+                const auto obj=QJsonDocument::fromJson(worker_->readLine()).object();
+                if (pending_ && obj["event"]=="fileChanged") {
+                    emit fileChanged(obj);
+                    continue;
+                }
+                if (!obj.contains("ok")) return fail(tr("工作区响应无效，已撤销授权"));
+                reply(obj);
+            }
         });
         connect(worker_,&QProcess::errorOccurred,this,[this](QProcess::ProcessError){
             fail(tr("工作区组件异常，操作结果未知，请核对文件"));
@@ -106,6 +111,7 @@ public:
         if (worker_ && worker_->write(line)!=line.size()) fail(tr("工作区请求未完整提交"));
     }
 signals:
+    void fileChanged(QJsonObject change);
     void finished(QJsonValue id,QJsonObject result,bool ok);
 };
 }

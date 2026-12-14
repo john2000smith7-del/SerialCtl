@@ -19,6 +19,7 @@
 namespace serialctl::qt {
 class AiController : public QAbstractListModel {
     Q_OBJECT
+    Q_PROPERTY(QVariantList changes READ changes NOTIFY changesUpdated)
     Q_PROPERTY(QString directory READ directory NOTIFY changed)
     Q_PROPERTY(QString terminalLabel READ terminalLabel NOTIFY changed)
     Q_PROPERTY(bool connected READ connected NOTIFY changed)
@@ -34,7 +35,7 @@ class AiController : public QAbstractListModel {
     Q_PROPERTY(QStringList images READ images NOTIFY changed)
     Q_PROPERTY(bool loadingImages READ loadingImages NOTIFY changed)
     struct Message { QString role,id,body; };
-    struct Chat { QString id,title; QVector<Message> rows; AiImages images; bool loading=false; QString directory; };
+    struct Chat { QString id,title; QVector<Message> rows; AiImages images; bool loading=false; QString directory; QVariantList changes; };
     QVector<Chat> chats_;
     quint64 generation_ = 0;
     int current_ = -1, token_ = 0;
@@ -142,6 +143,30 @@ class AiController : public QAbstractListModel {
         auto preferred = result["defaultModel"].toString(requestedModel_);
         if (!preferred.isEmpty()) { list.removeAll(preferred); list.prepend(preferred); }
         if (!list.isEmpty()) models_=list;
+    }
+    void recordChange(const QJsonObject& item,const QString& source) {
+        if (current_<0 || !busy_ || stopping_ || item["path"].toString().isEmpty()) return;
+        auto& entries=chats_[current_].changes;
+        const auto diff=item["diff"].toString();
+        if (source!=tr("本地")) {
+            for (int i=0;i<entries.size();++i) {
+                const auto previous=entries.at(i).toMap();
+                if (previous["turn"].toString()==task_ && previous["source"].toString()==source &&
+                    previous["path"].toString()==item["path"].toString()) {
+                    entries.removeAt(i);
+                    break;
+                }
+            }
+        }
+        entries.prepend(QVariantMap{
+            {"turn",task_},
+            {"source",source},{"path",item["path"].toString().left(4096)},
+            {"action",item["action"].toString()},{"detail",item["detail"].toString().left(4096)},
+            {"diff",diff.left(49152)},{"addedLines",item["addedLines"].toInt()},
+            {"removedLines",item["removedLines"].toInt()},
+            {"truncated",item["truncated"].toBool() || diff.size()>49152}});
+        if (entries.size()>100) entries.removeLast();
+        emit changesUpdated();
     }
     void accepted() {
         if (!remembered_ && current_>=0) {
@@ -287,6 +312,11 @@ class AiController : public QAbstractListModel {
         if (current_<0 || !busy_ || event["conversationId"].toString(chats_[current_].id)!=chats_[current_].id) return;
         const auto turn = event["taskId"].toString();
         if (!task_.isEmpty() && !turn.isEmpty() && turn!=task_) return;
+        if ((kind=="serverTool" || kind=="turnDiff") && !event["failed"].toBool() && !turn.isEmpty() && turn==task_) {
+            for (const auto& change: event["fileChanges"].toArray())
+                recordChange(change.toObject(),profile_.value("mode").toInt()==1 ? tr("SSH") : tr("CLI"));
+            return;
+        }
         if (kind=="taskStarted" && task_.isEmpty()) {
             task_=turn;
             accepted();
@@ -319,6 +349,10 @@ public:
         connect(&terminal_,&AiTerminal::revoked,this,[this]{
             append("notice",tr("本轮绑定的终端已断开，授权已撤销"));
             emit changed();
+        });
+        connect(this,&QAbstractItemModel::modelReset,this,&AiController::changesUpdated);
+        connect(&workspace_,&AiWorkspace::fileChanged,this,[this](QJsonObject change) {
+            recordChange(change,tr("本地"));
         });
         connect(&workspace_,&AiWorkspace::finished,this,[this](QJsonValue id,QJsonObject result,bool ok){
             if (!active_ || closing_) return;
@@ -467,6 +501,7 @@ public:
         worker_.closeWriteChannel();
         status(tr("正在断开"),pet::Activity::Offline);
     }
+    QVariantList changes() const { return current_<0 ? QVariantList{} : chats_[current_].changes; }
     QString directory() const { return current_<0 ? cwd_ : chats_[current_].directory; }
     Q_INVOKABLE void cancelBrowse() {
         if (browseToken_) requests_.remove(browseToken_);
@@ -593,6 +628,7 @@ public:
         stopRequest();
     }
 signals:
+    void changesUpdated();
     void directoryResult(QString path,QStringList children,QString error);
     void changed();
     void updated();

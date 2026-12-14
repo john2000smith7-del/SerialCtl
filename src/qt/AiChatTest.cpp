@@ -167,6 +167,17 @@ int main(int argc,char** argv) {
         CHECK(waitFor([&]{ return !ai.busy(); },18000));
         CHECK(ai.index(ai.rowCount()-1).data(Qt::UserRole+1).toString()=="files-pass");
         CHECK(output.exists()==(level>=2));
+        CHECK(ai.changes().isEmpty()==(level<2));
+        if (level>=2) {
+            auto entry=ai.changes().last().toMap();
+            CHECK(entry["path"].toString()=="result.txt" && entry["action"].toString()=="create");
+            CHECK(entry["diff"].toString().contains("updated") && entry["addedLines"].toInt()>0);
+            const int saved=ai.current();
+            ai.select(0);
+            CHECK(ai.changes().isEmpty());
+            ai.select(saved);
+            CHECK(!ai.changes().isEmpty());
+        }
         if (level>=2) {
             CHECK(output.open(QIODevice::ReadOnly) && output.readAll()=="updated");
             output.close();
