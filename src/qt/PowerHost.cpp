@@ -1,6 +1,7 @@
 // One power service per GUI lifetime. Only the existing service decides authorization.
 #include "PowerService.h"
 #include "PowerCycleBridge.h"
+#include "PowerSelfTest.h"
 #include "RemotePowerClient.h"
 #include "RemotePowerProtocol.h"
 #include "NetworkConnect.h"
@@ -18,6 +19,7 @@ std::wstring wide(const std::string& value) {
 class PowerHost {
     std::weak_ptr<PowerCycleBridge> cycle_;
     PowerService local_;
+    PowerSelfTest check_{local_};
     RemotePowerClient remote_;
     std::set<std::string> pending_;
     std::string notice_;
@@ -31,47 +33,6 @@ class PowerHost {
         clients_.clear();
         sharedId_.clear();
     }
-    Json serve(const Json& request) {
-        const auto& params = request.at("params");
-        const auto op = request.at("op").get<std::string>();
-        const auto source = params.at("source").get<std::string>();
-        if (op == RemotePowerReleaseOp) {
-            local_.CancelRemotePending(source);
-            clients_.erase(source);
-            return {{"released",true}};
-        }
-        auto data = local_.State();
-        if (!PowerService::ConnectionAvailable() || paired_ || sharedId_.empty() ||
-            !data.value("connected",false) || sharedId_ != data.value("connectionId",""))
-            return {{"error",u8"本机未授权电源共享"}};
-        if (op == RemotePowerStateOp) {
-            for (const auto* field : {"logPath","csvPath","pairingCode","lastConnectDiagnostic","lastDisconnectActionId"})
-                data.erase(field);
-#ifdef SERIALCTL_POWER_TESTING
-            data["backend"] = "serial";
-#endif
-            return {{"powerState",data}};
-        }
-        const auto code = data.value("pairingCode","");
-        const bool match = !code.empty() && params.value("pairingCode","") == code;
-        if (op == RemotePowerPairOp)
-            return {{"paired",match && params.at("connectionId") == sharedId_}};
-        if (!match) return {{"error",u8"配对码无效或已过期"}};
-        if (op == RemotePowerActionOp) {
-            const auto action = local_.Action(params.at("id"));
-            if (action.value("command",Json::object()).value("source","") != source)
-                return {{"error","Remote power action not found"}};
-            return {{"action",action}};
-        }
-        if (op != RemotePowerSubmitOp || !RemotePowerCommandAllowed(params.at("command")) ||
-            params.at("connectionId") != sharedId_) return {{"error",u8"远程请求无效"}};
-        Json command = params.at("command");
-        for (const auto* field : {"requestId","_connectionId","_connectionMode"}) command.erase(field);
-        command["source"] = source;
-        clients_.insert(source);
-        return {{"action",local_.Submit(command, sharedId_, params.at("mode"))}};
-    }
-
     Json state() {
         auto snapshot = paired_ ? remote_.State() : local_.State();
         if (!snapshot.is_object()) snapshot = Json::object();
@@ -93,6 +54,15 @@ class PowerHost {
         const auto op = request.at("type").get<std::string>();
         if (op == "poll") return;
         if (op == "unshare") { unshare(); return; }
+        if (check_.running()) {
+            if (op == "stop" || op == "disconnect" || op == "lock" ||
+                (op == "output" && !request.value("enabled",true))) check_.cancel();
+            else throw std::runtime_error(u8"电源自检中，请先停止自检");
+            if (op == "stop" || op == "output") return;
+            // DisableTest clears the action queue. Allow the emergency OFF action
+            // to finish first; this waits in the helper, never on the Qt thread.
+            check_.finishStop();
+        }
         if (op == "lock") {
             unshare();
             local_.DisableTest();
@@ -110,6 +80,14 @@ class PowerHost {
         if (!PowerService::ConnectionAvailable()) throw std::runtime_error(PowerService::ConnectionUnavailableMessage());
         const auto snapshot = state();
         const bool connected = snapshot.value("connected", false);
+        if (op == "selfTest") {
+            if (!connected || paired_ || !sharedId_.empty() || !pending_.empty() || !cycle_.expired() ||
+                snapshot.at("connectionId") != request.at("target") || snapshot.at("mode") != request.at("expectedMode") ||
+                !request.value("confirmed",false)) throw std::runtime_error(u8"请停止共享和其他任务，重新核对本地电源");
+            check_.start(snapshot);
+            notice_.clear();
+            return;
+        }
         if (op == "share") {
             if (!connected || paired_ || snapshot.at("connectionId") != request.at("target"))
                 throw std::runtime_error(u8"请先连接本机电源");
@@ -188,7 +166,10 @@ public:
         }
         if (request.value("type","") == "gateway") {
             Json result;
-            try { result = serve(request); }
+            try {
+                if (paired_ || check_.running()) throw std::runtime_error("Power unavailable");
+                result = servePower(local_,sharedId_,clients_,request.at("op"),request.at("params"));
+            }
             catch (...) { result = {{"error",u8"无效电源请求"}}; }
             return {{"reply",request.at("seq")},{"generation",request.at("generation")},{"result",result}};
         }
@@ -203,7 +184,7 @@ public:
             }
         } catch (const std::exception& e) { notice_ = e.what(); }
         const auto active = cycle_.lock();
-        return {{"run",active && active->Healthy() ? active->run : 0u},{"state",state()}, {"authorized",PowerService::ConnectionAvailable()},
+        return {{"run",active && active->Healthy() ? active->run : 0u},{"state",state()}, {"selfTest",check_.status()}, {"authorized",PowerService::ConnectionAvailable()},
                 {"pending",!pending_.empty()}, {"remote",paired_}, {"notice",notice_}};
     }
 };

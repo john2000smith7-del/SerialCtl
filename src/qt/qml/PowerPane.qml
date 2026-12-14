@@ -7,6 +7,9 @@ Item {
     readonly property var snapshot: powerController.state
     readonly property bool unlocked: powerController.authorized
     readonly property bool connected: unlocked && !!pane.snapshot.connected
+    readonly property var selfTest: powerController.selfTest
+    readonly property bool checking: !!selfTest.running
+    readonly property bool hasReport: connected && selfTest.target === pane.snapshot.connectionId && !!selfTest.lines
     readonly property bool running: connected && !!pane.snapshot.task && !!pane.snapshot.task.running
     readonly property bool ready: connected && !running && !powerController.pending && !pane.snapshot.readbackStale
     readonly property var modes: ["independent", "parallel", "series", "tracking"]
@@ -82,7 +85,8 @@ Item {
             Tool { label: "取消"; selected: true; width: confirm.availableWidth / 2; onClicked: confirm.close() }
             Tool {
                 width: confirm.availableWidth / 2; label: "确认"; ink: theme.danger
-                enabled: pane.ready && (!confirm.command || confirm.command.type !== "batch" || pane.outputsOff)
+                enabled: pane.ready && (!confirm.command ||
+                    (confirm.command.type !== "batch" && confirm.command.type !== "selfTest") || pane.outputsOff)
                 onClicked: {
                     if (confirm.command.type === "task") {
                         if (confirm.boundSession && confirm.boundSession === sessions.current && confirm.boundSession.connected)
@@ -94,6 +98,25 @@ Item {
                 }
             }
         }
+    }
+    Popup {
+        id: report
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(490,parent.width - 32)
+        height: Math.min(390,parent.height - 32)
+        modal: true; focus: true; padding: 18
+        background: Rectangle { color: theme.panel; radius: 10; border.color: theme.border }
+        Text { text: "电源自检记录"; color: theme.ink; font.bold: true; font.pixelSize: 18 }
+        ScrollView {
+            anchors.fill: parent; anchors.topMargin: 40; anchors.bottomMargin: 44; clip: true
+            Text {
+                width: report.availableWidth; color: theme.ink; wrapMode: Text.WrapAnywhere
+                textFormat: Text.PlainText; lineHeight: 1.4
+                text: (pane.selfTest.lines || []).join("\n")
+            }
+        }
+        Tool { anchors.bottom: parent.bottom; anchors.right: parent.right; width: 80; primary: true; label: "关闭"; onClicked: report.close() }
     }
     Row {
         x: 14; y: 10; spacing: 6
@@ -121,9 +144,11 @@ Item {
         x: 16; y: 49; width: parent.width - 32
         textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere
         color: problem || pane.snapshot.error || pane.snapshot.unconfirmedPowerOff || pane.snapshot.readbackStale ? theme.danger : theme.accent
-        text: (pane.snapshot.unconfirmedPowerOff ? "输出未确认，请检查硬件。 " : "") +
+        text: pane.checking ? ("正在自检  " + ((pane.selfTest.lines || []).slice(-1)[0] || "核对设备")) :
+              (pane.snapshot.unconfirmedPowerOff ? "输出未确认，请检查硬件。 " : "") +
               (pane.snapshot.readbackStale ? "读数过期。 " : "") +
-              (problem || pane.snapshot.error || powerController.notice || "电源连接默认关闭")
+              (problem || pane.snapshot.error || powerController.notice ||
+                (hasReport ? pane.selfTest.lines.slice(-1)[0] : connected ? "电源已连接" : "电源连接默认关闭"))
         maximumLineCount: 3; elide: Text.ElideRight
     }
     Flickable {
@@ -198,7 +223,7 @@ Item {
                     visible: !powerController.remote && serialSharing.active
                     spacing: 12
                     Tool {
-                        width: 136; selected: true
+                        width: 136; selected: true; enabled: !pane.checking
                         label: pane.snapshot.pairingCode ? "停止共享电源" : "共享本机电源"
                         onClicked: {
                             if (pane.snapshot.pairingCode) pane.submit({type:"unshare"})
@@ -220,6 +245,19 @@ Item {
                     }
                     Tool { width: 64; label: "清空"; enabled: ready && !editing
                            onClicked: pane.ask("清空将关闭输出并清除参数，是否继续？",{type:"clear"}) }
+                    Tool {
+                        width: 96; label: "一键自检"; visible: !powerController.remote
+                        enabled: pane.ready && pane.outputsOff && !editing && !pane.monitor.active
+                        onClicked: {
+                            if (pane.snapshot.pairingCode) { pane.problem = "请先停止共享电源"; return }
+                            pane.ask("请断开负载并核对接线。自检将切换独立模式，逐路以 1 V / 0.1 A 上电，再通过本机回环对 CH1 进行 2 V / 0.15 A 上下电。完成后清零，原参数不会恢复。确认开始？",
+                                     {type:"selfTest",confirmed:true})
+                        }
+                    }
+                    Tool { width: 106; selected: true; visible: pane.hasReport && !pane.checking
+                           label: pane.selfTest.passed ? "自检通过" : "自检中止"
+                           ink: pane.selfTest.passed ? theme.accent : theme.danger
+                           onClicked: report.open() }
                 }
                 Repeater {
                     id: rows
@@ -358,7 +396,7 @@ Item {
                onClicked: { editing = !editing; problem = "" } }
         Tool { width: 74; label: "保存"; primary: enabled; enabled: editing && ready && pane.outputsOff; onClicked: pane.save() }
         Tool { width: 64; label: "上电"; primary: enabled; enabled: pane.saved; onClicked: pane.submit({type:"output",channels:pane.selected,enabled:true}) }
-        Tool { width: 96; label: running ? "停止循环" : pane.selected.length ? "下电" : "全部下电"; ink: theme.danger; selected: true
-               onClicked: pane.submit(running ? {type:"stop"} : {type:"output",channels:pane.selected.length ? pane.selected : [1,2,3],enabled:false}) }
+        Tool { width: 96; label: checking ? "停止自检" : running ? "停止循环" : pane.selected.length ? "下电" : "全部下电"; ink: theme.danger; selected: true
+               onClicked: pane.submit(checking || running ? {type:"stop"} : {type:"output",channels:pane.selected.length ? pane.selected : [1,2,3],enabled:false}) }
     }
 }

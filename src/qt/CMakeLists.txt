@@ -88,7 +88,7 @@ if(WIN32)
     set(power_sources PowerHost.cpp
         ../power/PowerService.cpp ../power/RemotePowerClient.cpp ../power/PowerKeywordRun.cpp
         ../logging/SessionLogger.cpp ../logging/OperationAuditLogger.cpp
-        ../network/GatewayClient.cpp ../network/WebSocket.cpp
+        ../network/GatewayClient.cpp ../network/WebSocket.cpp ../network/ApiServer.cpp
         ../connections/NetworkConnect.cpp ../connections/ChildProcess.cpp)
     function(add_power_host target)
         add_executable(${target} ${power_sources})

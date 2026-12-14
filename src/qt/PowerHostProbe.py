@@ -51,8 +51,41 @@ def test(exe):
                 assert not request("batch", **target, mode=state["mode"], settings=settings)["pending"]
         shared = request("share", **target)
         assert shared["state"]["pairingCode"]
+        assert not request("selfTest", **target, confirmed=True)["selfTest"]["running"]
         assert "pairingCode" not in request("unshare")["state"]
-        assert not request("lock")["authorized"]
+        assert not request("selfTest", **target)["selfTest"]["running"]
+
+        def until(condition, timeout=15):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                status = request("poll")
+                if condition(status):
+                    return status
+                time.sleep(0.05)
+            raise TimeoutError(status["selfTest"])
+
+        started = request("selfTest", **target, confirmed=True)
+        assert started["selfTest"]["running"], started["notice"]
+        until(lambda r: r["state"]["channels"][0]["output"] is True)
+        assert not request("share", **target)["state"].get("pairingCode")
+        request("stop", **target)
+        stopped = until(lambda r: not r["selfTest"]["running"] and
+                        all(c["output"] is False for c in r["state"]["channels"]))
+        assert not stopped["selfTest"]["passed"]
+        assert "三通道已关闭" in stopped["selfTest"]["lines"][-1]
+        time.sleep(1.4)
+        assert all(c["output"] is False for c in request("poll")["state"]["channels"])
+        assert request("selfTest", **target, confirmed=True)["selfTest"]["running"]
+        final = until(lambda r: not r["selfTest"]["running"])
+        assert final["selfTest"]["passed"], final["selfTest"]["lines"]
+        assert all(c["output"] is False and c["setVoltage"] == 0 and c["setCurrent"] == 0
+                   for c in final["state"]["channels"])
+        print("PASS interrupted test, no re-energizing, loopback, zero readback")
+        assert request("selfTest", **target, confirmed=True)["selfTest"]["running"]
+        until(lambda r: r["state"]["channels"][0]["output"] is True)
+        locked = request("lock")
+        assert not locked["authorized"] and not locked["selfTest"]["running"]
+        assert "三通道已关闭" in locked["selfTest"]["lines"][-1]
         assert not request("output", **target, enabled=True, channels=[1])["pending"]
         child.stdin.close()
         assert child.wait(timeout=10) == 0

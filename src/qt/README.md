@@ -68,6 +68,8 @@
 
 选择通道、设置并保存参数后才能上电或循环，修改前先将所有通道下电。单次设定达到 5 V 或升压超过 1 V 需再次确认。无选中通道时下电作用于全部通道。切换模式前会提示三路输出将关闭。底部始终保留停止循环和下电入口。
 
+“一键自检”只用于已连接、停止共享且三路输出都确认关闭的本地 IT6332A。务必先断开负载。确认后会切换到独立模式，以 1 V / 0.1 A 逐路上电，再用 2 V / 0.15 A 对 CH1 做回环上下电。回环服务仅在测试期间绑定 127.0.0.1，使用独立随机令牌和 17400–17431 中的可用端口。成功结束时三路归零，原参数不会恢复。停止或失败会申请三路关闭，须查看最终回读，无法确认时请检查实际输出。自检结果可在模式行查看，详细记录可导出日志。
+
 本地循环可启用关键词联动。先连接终端，在电源页编辑规则，或导入 Win32 的 power-keywords.json 后核对命令及动作。应用后点击开始循环，确认绑定目标。切换页面或选择其他会话不会转移任务。停止、原会话断开或更换编码会取消联动。暂停时使用“继续循环”。命令写入数来自原连接队列的写入结果，设备是否执行需查看实际返回。上电完成标志用于统计，命中与未命中动作各有独立延迟，每条子命令还可指定延迟及间隔。停止并保持供电会保留当前输出。
 
 规则仅保留到本次退出。要复用请显式导出，JSON 包含明文命令。每次启动默认关闭联动。远程电源不开放本地关键词联动。qt_power_rules 覆盖旧版单命令转换、读写及非法文件。提供 SERIALCTL_TEST_PASSWORD 后可运行 qt_power_binding_test，需同目录的 serialctl-power-sim.exe 和 serialctl-telnet.exe。测试使用两个本机 Telnet 会话和模拟电源。
@@ -149,7 +151,7 @@ cmake --build build/qt
     -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN \
     -Ipower -Ilogging -Inetwork -I../third_party/json -Iapp -Iconnections -Iplatform -Iterminal \
     qt/PowerHost.cpp power/{PowerService,RemotePowerClient,PowerKeywordRun}.cpp \
-    logging/{SessionLogger,OperationAuditLogger}.cpp network/{WebSocket,GatewayClient}.cpp \
+    logging/{SessionLogger,OperationAuditLogger}.cpp network/{WebSocket,GatewayClient,ApiServer}.cpp \
     connections/{NetworkConnect,ChildProcess}.cpp -lws2_32 -lshell32 -ladvapi32 -lole32 -lcrypt32 \
     -o ../build/qt/serialctl-power.exe
   x86_64-w64-mingw32-g++ -static -std=c++17 -municode -D_WIN32_WINNT=0x0601 \

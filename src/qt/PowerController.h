@@ -16,6 +16,7 @@ class PowerController : public QObject {
     Q_PROPERTY(bool authorized READ authorized NOTIFY changed)
     Q_PROPERTY(bool pending READ pending NOTIFY changed)
     Q_PROPERTY(bool remote READ remote NOTIFY changed)
+    Q_PROPERTY(QVariantMap selfTest READ selfTest NOTIFY changed)
     Q_PROPERTY(QVariantMap keyword READ keyword NOTIFY changed)
     Q_PROPERTY(QString notice READ notice NOTIFY changed)
 
@@ -159,7 +160,8 @@ public:
     QVariantMap state() const { return reply_["state"].toObject().toVariantMap(); }
     bool authorized() const { return reply_["authorized"].toBool(); }
     bool remote() const { return reply_["remote"].toBool(); }
-    bool pending() const { return (bound_ && !started_) || submitting_ || reply_["pending"].toBool(); }
+    QVariantMap selfTest() const { return reply_["selfTest"].toObject().toVariantMap(); }
+    bool pending() const { return reply_["selfTest"].toObject()["running"].toBool() || (bound_ && !started_) || submitting_ || reply_["pending"].toBool(); }
     QString notice() const { return reply_["notice"].toString(); }
 
     QVariantMap keyword() const { return keyword_; }
