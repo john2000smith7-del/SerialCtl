@@ -3,6 +3,7 @@
 // stdout: decoded UTF-8. stderr: connection state and diagnostics.
 #include "SerialConnection.h"
 #include "SerialShareHost.h"
+#include "TftpHost.h"
 #include "SharedSerialConnection.h"
 #include <ws2tcpip.h>
 #include "SshVault.h"
@@ -331,6 +332,8 @@ int main() {
         return RunCmdConsoleBridge();
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
+    if (count == 5 && std::wstring(args[1]) == L"--tftp")
+        return serialctl::qt::runTftp(args[2], args[3], args[4]);
     if (count == 4 && std::wstring(args[1]) == L"--serial-share") {
         WSADATA startup{};
         if (WSAStartup(MAKEWORD(2, 2), &startup)) return 1;

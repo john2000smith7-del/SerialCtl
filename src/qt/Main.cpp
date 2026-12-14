@@ -1,3 +1,4 @@
+#include "TftpController.h"
 #include "SessionList.h"
 #include "SftpDialogs.h"
 #include "TerminalView.h"
@@ -70,7 +71,9 @@ int main(int argc, char** argv) {
                        QSettings::IniFormat);
     qmlRegisterUncreatableType<serialctl::qt::TerminalShortcuts>("SerialCtl", 1, 0, "TerminalShortcuts", "Owned by main");
     serialctl::qt::TerminalShortcuts keys(settings);
+    serialctl::qt::TftpController tftp;
     QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty("tftp", &tftp);
     engine.rootContext()->setContextProperty(QStringLiteral("sftpDialogs"), &dialogs);
     engine.rootContext()->setContextProperty(QStringLiteral("notebook"), &notebook);
     engine.addImageProvider("utility", new UtilityIcons);

@@ -28,13 +28,26 @@ if(MSVC)
     target_compile_options(qt_sessions PRIVATE /utf-8)
 endif()
 
-add_executable(serialctl-qt Main.cpp TerminalShortcuts.h SftpDialogs.h TerminalView.cpp TerminalView.h Resources.qrc)
+add_executable(serialctl-qt TftpController.h Main.cpp TerminalShortcuts.h SftpDialogs.h TerminalView.cpp TerminalView.h Resources.qrc)
 target_link_libraries(serialctl-qt PRIVATE qt_sessions qt_notebook Qt5::Core Qt5::Gui Qt5::Qml Qt5::Quick)
 
 if(WIN32)
     set_target_properties(serialctl-qt PROPERTIES WIN32_EXECUTABLE ON)
     target_compile_definitions(serialctl-qt PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0601)
+    enable_language(RC)
+    set(SERIALCTL_TFTP32_BIN "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/tftpd32/tftp32.exe")
+    if(NOT EXISTS "${SERIALCTL_TFTP32_BIN}")
+        message(FATAL_ERROR "Bundled Tftpd32 binary is missing: ${SERIALCTL_TFTP32_BIN}")
+    endif()
+    file(SHA256 "${SERIALCTL_TFTP32_BIN}" SERIALCTL_TFTP32_HASH)
+    if(NOT SERIALCTL_TFTP32_HASH STREQUAL "2c9263e39f60c81a721b9fc7af2cba2f6e0eaae8abf22e8d0734f207a61a2dc4")
+        message(FATAL_ERROR "Bundled Tftpd32 binary failed SHA-256 verification")
+    endif()
+    file(TO_CMAKE_PATH "${SERIALCTL_TFTP32_BIN}" SERIALCTL_TFTP32_PATH)
+    configure_file("${SERIALCTL_SOURCE_DIR}/app/tftp32.rc.in"
+                   "${CMAKE_CURRENT_BINARY_DIR}/tftp32.rc" @ONLY)
     add_executable(serialctl-telnet
+        TftpHost.h ../tftp/TftpServer.cpp ../tftp/TftpFileSource.cpp "${CMAKE_CURRENT_BINARY_DIR}/tftp32.rc"
         ../sftp/SftpClient.cpp ../sftp/SftpModel.cpp ../sftp/SftpController.cpp
         TelnetHost.cpp RawTrace.h TextOptions.h LogHost.h ../logging/SessionLogger.cpp SftpBridge.h SshVault.h NotebookRun.h SessionProtocol.h CmdInput.h
         TransferBridge.h ../xfer/TransferController.cpp ../xfer/XferEngine.cpp
@@ -52,7 +65,7 @@ if(WIN32)
         "${SERIALCTL_SOURCE_DIR}/xfer/TransferProtocol.cpp"
     )
     set_target_properties(serialctl-telnet PROPERTIES AUTOMOC OFF)
-    target_include_directories(serialctl-telnet PRIVATE ../logging ../sftp ../app ../network ../../third_party/json "${SERIALCTL_SOURCE_DIR}/terminal"
+    target_include_directories(serialctl-telnet PRIVATE ../tftp ../logging ../sftp ../app ../network ../../third_party/json "${SERIALCTL_SOURCE_DIR}/terminal"
         "${SERIALCTL_SOURCE_DIR}/connections"
         "${SERIALCTL_SOURCE_DIR}/platform"
         "${SERIALCTL_SOURCE_DIR}/xfer"

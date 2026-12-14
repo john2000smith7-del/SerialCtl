@@ -13,6 +13,7 @@
         <file>qml/NotebookPane.qml</file>
         <file>qml/SftpPane.qml</file>
         <file>qml/SerialTransferPane.qml</file>
+        <file>qml/TftpPane.qml</file>
         <file>qml/Icon.qml</file>
         <file>qml/Tool.qml</file>
         <file>qml/Palette.qml</file>

@@ -62,6 +62,18 @@
 - serialctl-telnet.exe 同时提供 --xfer-engine 工作进程，Qt 使用该程序的绝对路径调用原生引擎。无需另行部署 Win32 主程序。
 - 在下文的专用共享串口回环环境，同时设置 SERIALCTL_TEST_SHARED=1 和 SERIALCTL_TEST_XFER=1。qt_session_list 将通过两个独立的会话辅助进程互传二进制文件，校验四种协议的接收字节、手动结束 RAW、拒绝覆盖、取消和恢复输入。模拟服务只供隔离测试。
 
+## TFTP 只读下载
+
+在右栏打开 TFTP，选择专用目录，填写本机网卡 IPv4 和 UDP 端口，点击“启动只读服务”。默认地址 127.0.0.1 用于本机联调，默认端口为 69。板卡应向所选网卡地址请求目录内的文件。只在可信网络使用，目录内容不需要认证就能下载。内置 Tftpd32 另有管理端口，部署时还要检查主机防火墙对 TCP 2994 的访问限制。
+
+应用持有独立辅助进程，显式构造只读 TftpServer。启动后锁定目录和地址。切换标签、折叠侧栏及关闭串口会话不会结束服务。手动停止或退出应用会终止下载，重新启动应用后需手动开启。未改变 Win32 普通面板的默认权限。
+
+### 从 Qt 面板验收
+
+在 Linux 隔离 X11 显示器中运行 Qt 5.15 和支持 32 位程序的 Wine。使用默认主题及栏宽，窗口客户区为 1292×726，左上角位于屏幕原点。用空的测试目录创建一个 131101 字节的随机文件 image.bin，保持 new.bin 不存在。确认 TCP 2994 和 UDP 10699 空闲。在 TFTP 页填入测试目录、127.0.0.1 和 10699，保持服务未启动。
+
+运行 `python3 src/qt/TftpPanelProbe.py <测试目录>`。脚本会点击面板按钮，在收到第 4 块、发送确认前切至命令页，检查标签选中状态及传输端口，校验完整下载。随后独立请求新建和覆盖，要求收到 TFTP ERROR 2（拒绝访问），检查目录与原文件，再次下载并返回面板停止服务。超时不计为拒绝。脚本会操作当前显示器，限在无其他窗口遮挡的专用环境执行。
+
 ## SFTP 和传输
 
 每个 SSH 辅助进程复用原 SftpController、SftpClient 和 SftpModel。首次打开 SFTP 页读取目录。双击目录进入，双击文件下载。支持上级、刷新、按名称/大小/修改时间排序、新建目录、重命名、确认删除和文件上传下载。暂不操作符号链接。原会话密码仅供该进程在连接期间建立独立的 PSFTP 连接，取消保存密码也能使用。
@@ -109,9 +121,11 @@ cmake -S src/qt -B build/qt -G Ninja -DSERIALCTL_QT_TESTS=ON
 cmake --build build/qt
 (
   cd src
+  sed "s|@SERIALCTL_SOURCE_DIR@|$PWD|;s|@SERIALCTL_TFTP32_PATH@|$PWD/../third_party/tftpd32/tftp32.exe|" app/tftp32.rc.in >../build/qt/tftp32.rc
+  x86_64-w64-mingw32-windres ../build/qt/tftp32.rc -o ../build/qt/tftp32.o
   x86_64-w64-mingw32-g++ -static -std=c++17 -D_WIN32_WINNT=0x0601 \
     -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN \
-    -Ilogging -Isftp -Inetwork -I../third_party/json -Iapp -Iconnections -Iplatform -Iterminal -Ixfer \
+    -Itftp tftp/{TftpFileSource,TftpServer}.cpp ../build/qt/tftp32.o -Ilogging -Isftp -Inetwork -I../third_party/json -Iapp -Iconnections -Iplatform -Iterminal -Ixfer \
     qt/TelnetHost.cpp logging/SessionLogger.cpp sftp/{SftpClient,SftpModel,SftpController}.cpp network/{ApiServer,SessionService,WebSocket,GatewayClient}.cpp connections/{CmdConnection,CmdConsoleBridge}.cpp \
     app/{CommandMacroController,CommandDocument}.cpp \
     connections/{SerialConnection,SerialDevice,SerialPorts,SharedSerialConnection,TestHelperSerial,NetworkConnect}.cpp \

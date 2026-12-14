@@ -408,9 +408,9 @@ ApplicationWindow {
             Row {
                 spacing: 6
                 Repeater {
-                    model: ["命令", "SFTP", "传输"]
+                    model: ["命令", "SFTP", "传输", "TFTP"]
                     Tool {
-                        width: Math.min(72, (root.expanded - 72) / 3)
+                        width: Math.min(72, (root.expanded - 78) / 4)
                         label: modelData
                         selected: sidePanel.tab === index
                         onClicked: {
@@ -425,6 +425,12 @@ ApplicationWindow {
                 id: notes
                 visible: sidePanel.tab === 0
                 y: 38
+                width: parent.width
+                height: parent.height - y
+            }
+            TftpPane {
+                y: 38
+                visible: sidePanel.tab === 3
                 width: parent.width
                 height: parent.height - y
             }
