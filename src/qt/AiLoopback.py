@@ -2,6 +2,7 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -37,6 +38,38 @@ class Gateway(BaseHTTPRequestHandler):
             self.wfile.flush()
 
         try:
+            payload = json.loads(body)
+            turns = payload["input"]
+            outputs = [row["output"] for row in turns if row.get("type") == "function_call_output"]
+            marker = re.search(rb"test-tools-(readonly|write|disconnect|disabled|observe|cancelwatch)", body)
+            if marker:
+                which = marker[1].decode()
+                session = re.search(rb"associated terminal session: (session-[0-9]+)", body)
+                target = session[1].decode() if session else "session-1"
+                calls = [("serialctl_read", dict(sessionId=target, lines=10)),
+                         ("serialctl_command", dict(sessionId="session-9999", command="wrong-target")),
+                         ("serialctl_command", dict(sessionId=target, command="fixture-status"))]
+                if which in ("observe", "cancelwatch"):
+                    calls = [("serialctl_screen", dict(sessionId=target)),
+                             ("serialctl_observe", dict(sessionId=target, seconds=10))]
+                if len(outputs) < len(calls):
+                    if which == "disconnect" and not outputs:
+                        time.sleep(0.4)
+                    name, args = calls[len(outputs)]
+                    emit("response.output_item.done", item=dict(type="function_call", name=name,
+                         call_id=f"fixture_{len(outputs)}", arguments=json.dumps(args)))
+                elif which in ("observe", "cancelwatch"):
+                    correct = ("board-a" in outputs[0] and "fresh-data" in outputs[1]
+                               and "board-a" not in outputs[1] and "board-b" not in outputs[1])
+                    emit("response.output_text.delta", delta="tool-pass" if correct else "tool-fail")
+                else:
+                    allowed = which in ("readonly", "write")
+                    correct = (("board-a" in outputs[0]) == allowed and "board-b" not in outputs[0]
+                               and "accepted" not in outputs[1] and
+                               ("accepted" in outputs[2]) == (which == "write"))
+                    emit("response.output_text.delta", delta="tool-pass" if correct else "tool-fail")
+                emit("response.completed", response={"status": "completed"})
+                return
             for text in (["partial"] if cancel else ["回复", "成功 ✓"]):
                 emit("response.output_text.delta", delta=text)
             if cancel:

@@ -5,6 +5,7 @@
 #include "SerialShareHost.h"
 #include "TftpHost.h"
 #include "KeywordEndpoint.h"
+#include "DeviceEndpoint.h"
 #include "SharedSerialConnection.h"
 #include <ws2tcpip.h>
 #include "SshVault.h"
@@ -66,6 +67,7 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
     serialctl::qt::RawTrace trace;
     serialctl::qt::SerialEndpoint endpoint;
     serialctl::qt::KeywordEndpoint keywords;
+    serialctl::qt::DeviceEndpoint device;
     auto owner = std::make_shared<QueuedConnection>(std::move(transport));
     auto& connection = *owner;
     struct CancelKeywords { serialctl::qt::KeywordEndpoint& run; ~CancelKeywords() { run.cancel(); } } cancelKeywords{keywords};
@@ -78,7 +80,9 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
         if (serial) endpoint.output(bytes);
         const auto cmdPage = cmd ? connection.OutputCodePage() : 0;
         std::lock_guard<std::mutex> lock(decodeMutex);
-        auto text = WideToMultiByte(decoder.Decode(bytes, cmd ? cmdPage : options.page), CP_UTF8);
+        auto decoded = decoder.Decode(bytes, cmd ? cmdPage : options.page);
+        device.receive(decoded);
+        auto text = WideToMultiByte(decoded, CP_UTF8);
         std::fwrite(text.data(), 1, text.size(), stdout);
         std::fflush(stdout);
     };
@@ -117,12 +121,15 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
     serialctl::qt::TransferBridge transfer;
     std::uint32_t length;
     while (std::fread(&length, sizeof length, 1, stdin) == 1) {
-        if ((serial && length == wire::Share) || length == wire::Keyword) {
+        if ((serial && length == wire::Share) || length == wire::Keyword || length == wire::Device) {
             std::uint32_t size;
             if (std::fread(&size, sizeof size, 1, stdin) != 1 || !size || size > 1024 * 1024) return 2;
             std::string data(size, 0);
             if (std::fread(data.data(), 1, size, stdin) != size) return 2;
-            if (length == wire::Keyword) {
+            if (length == wire::Device) {
+                device.handle(Json::parse(data),owner,cmd ? 4 : login ? 0 : serial ? 1 : shared ? 3 : 2,
+                              options,notebook.running());
+            } else if (length == wire::Keyword) {
                 auto keywordOptions = options;
                 if (login) keywordOptions.ending = 0; // Win32 CreatePowerKeywordRun uses CR for SSH.
                 keywords.handle(Json::parse(data), owner, keywordOptions, cmd);
@@ -211,6 +218,7 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
         if (length == wire::Resize) {
             std::uint32_t grid[2];
             if (std::fread(grid, sizeof grid, 1, stdin) != 1) break;
+            device.resize(grid[0],grid[1]);
             connection.ResizeTerminal(grid[0], grid[1]);
             continue;
         }

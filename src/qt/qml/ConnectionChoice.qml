@@ -4,11 +4,12 @@ import QtQuick.Controls 2.15
 Column {
     id: field
     property string label
+    property bool showLabel: true
     property alias input: box
     property alias model: box.model
     property alias index: box.currentIndex
     width: 177
-    Text { text: field.label; height: 24; color: theme.ink; font.pixelSize: 15 }
+    Text { visible: field.showLabel; text: field.label; height: 24; color: theme.ink; font.pixelSize: 15 }
     ComboBox {
         id: box
         width: field.width

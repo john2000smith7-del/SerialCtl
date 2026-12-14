@@ -3,6 +3,9 @@
 #include <QElapsedTimer>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include "SessionList.h"
 
 template<class Condition> static bool waitFor(Condition done, int timeout=12000) {
     QElapsedTimer t;
@@ -43,9 +46,52 @@ int main(int argc,char** argv) {
     CHECK(ai.status()==QStringLiteral("已停止"));
     ai.select(0);
     CHECK(reply()==QStringLiteral("回复成功 ✓"));
+    serialctl::qt::SessionList sessions;
+    QTcpServer server;
+    CHECK(server.listen(QHostAddress::LocalHost));
+    sessions.openTelnet("127.0.0.1",server.serverPort());
+    auto* first = sessions.current();
+    CHECK(waitFor([&]{ return first->connected() && server.hasPendingConnections(); }));
+    auto* a=server.nextPendingConnection();
+    sessions.openTelnet("127.0.0.1",server.serverPort());
+    auto* second = sessions.current();
+    CHECK(waitFor([&]{ return second->connected() && server.hasPendingConnections(); }));
+    auto* b=server.nextPendingConnection();
+    a->write("board-a\r\n");
+    b->write("board-b\r\n");
+    CHECK(waitFor([&]{ return first->model().PlainText(false).find(L"board-a")!=std::wstring::npos &&
+                              second->model().PlainText(false).find(L"board-b")!=std::wstring::npos; }));
+    for (QString phase : {"disabled","readonly","write","observe","cancelwatch","disconnect"}) {
+        ai.newChat();
+        CHECK(waitFor([&]{ return !ai.busy(); }));
+        sessions.select(0);
+        const int permission=phase=="disabled" ? 0 : (phase=="write" || phase=="disconnect") ? 2 : 1;
+        CHECK(ai.send("test-tools-"+phase,"fixture","low",sessions.current(),permission));
+        sessions.select(1);
+        if (phase=="observe" || phase=="cancelwatch") {
+            CHECK(waitFor([&]{ return ai.index(ai.rowCount()-1).data(Qt::UserRole+1).toString().contains("serialctl_observe"); }));
+            if (phase=="cancelwatch") {
+                ai.stop();
+                CHECK(ai.terminalLabel().isEmpty());
+                CHECK(waitFor([&]{ return !ai.busy(); },3000));
+                continue;
+            }
+            QTimer::singleShot(350,a,[a]{ a->write("fresh-data\r\n"); });
+            CHECK(waitFor([&]{ return !ai.busy(); },4000));
+        }
+        if (phase=="disconnect") a->disconnectFromHost();
+        CHECK(waitFor([&]{ return !ai.busy(); }));
+        CHECK(ai.index(ai.rowCount()-1).data(Qt::UserRole+1).toString()=="tool-pass");
+        CHECK(ai.terminalLabel().isEmpty());
+        auto bytes=a->readAll();
+        CHECK(!bytes.contains("wrong-target") && bytes.count("fixture-status")==int(phase=="write"));
+        const auto other=b->readAll();
+        CHECK(!other.contains("wrong-target") && !other.contains("fixture-status"));
+    }
+    CHECK(!first->connected() && second->connected());
     ai.close();
     CHECK(waitFor([&]{ return !ai.active(); }));
     QFile file(settings.fileName());
     CHECK(file.open(QIODevice::ReadOnly) && !file.readAll().contains("loopback-only"));
-    qInfo()<<"PASS Qt AI gateway, Unicode stream, conversation isolation, stop, secret excluded";
+    qInfo()<<"PASS Qt AI gateway, Unicode stream, conversation isolation, stop, secret excluded, device access and revocation";
 }

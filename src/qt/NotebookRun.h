@@ -18,6 +18,7 @@ public:
     explicit NotebookRun(QueuedConnection& connection, bool cmd, const TextOptions& options, RawTrace& trace)
         : connection_(connection), cmd_(cmd), options_(options), trace_(trace) {}
     ~NotebookRun() { cancel(); }
+    bool running() { return macro_.Running(); }
 
     void begin(const std::wstring& text, unsigned start, unsigned end, unsigned interval, bool repeat) {
         if (macro_.Running()) return;

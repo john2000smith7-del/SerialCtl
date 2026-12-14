@@ -17,9 +17,9 @@ Item {
         prompt.insert(prompt.cursorPosition,"\n[" + sessions.current.address + "]\n" + text + "\n")
         prompt.forceActiveFocus()
     }
-    function submit() {
+    function submit(permission, target) {
         if (!assistantChat.send(prompt.text,assistantChat.models[modelBox.index] || "",
-                                ["","low","medium","high"][effort.index])) return
+                                ["","low","medium","high"][effort.index],target || null,permission || 0)) return
         prompt.clear()
         chat.positionViewAtEnd()
     }
@@ -68,7 +68,7 @@ Item {
         Tool { label: "新对话"; width: 76; enabled: assistantChat.connected && !assistantChat.busy
             opacity: enabled ? 1 : 0.45; onClicked: assistantChat.newChat() }
         ConnectionChoice {
-            id: history; y: 2; width: Math.max(94,Math.min(208,page.width-314)); label: ""
+            id: history; y: 2; width: Math.max(94,Math.min(208,page.width-314)); showLabel: false; label: "对话"
             visible: page.width >= 350
             onModelChanged: Qt.callLater(function(){ history.index = assistantChat.current })
             model: assistantChat.history; enabled: !assistantChat.busy
@@ -79,17 +79,58 @@ Item {
     }
     Tool { y: 10; anchors.right: parent.right; anchors.rightMargin: 10; label: "×"; hint: "返回终端"
         onClicked: { root.aiVisible = false; root.focusTerminal() } }
+    Tool {
+        id: grant; y: 45; width: 102; anchors.right: parent.right; anchors.rightMargin: 10
+        label: "关联发送"; hint: "仅本轮允许 AI 访问选定的终端。普通发送不会授权。"
+        enabled: assistantChat.connected && !assistantChat.busy && !!prompt.text.trim()
+                 && sessions.selected >= 0 && root.terminalSession.connected
+        opacity: enabled ? 1 : 0.45
+        onClicked: {
+            access.bound = sessions.current
+            access.open()
+        }
+    }
+    Popup {
+        id: access
+        property var bound: null
+        parent: Overlay.overlay; anchors.centerIn: parent
+        width: 460; height: details.implicitHeight+96; padding: 18
+        modal: true; focus: true
+        onClosed: bound = null
+        Connections {
+            target: access.bound
+            function onStateChanged() { if (!access.bound || !access.bound.connected) access.close() }
+        }
+        function sendWith(level) {
+            if (bound && bound.connected && bound === sessions.current)
+                page.submit(level,bound)
+            close()
+        }
+        background: Rectangle { color: theme.panel; radius: 10; border.color: theme.border }
+        Text {
+            id: details; width: parent.width; wrapMode: Text.WrapAnywhere
+            color: theme.ink; textFormat: Text.PlainText; lineHeight: 1.25
+            text: "仅本轮关联终端  " + (access.bound ? access.bound.address : "") +
+                  "\n\n只读允许 AI 获取终端输出和屏幕内容，可能包含敏感信息。读写还允许直接发送命令、文本和按键。切换标签不会改变授权目标。"
+        }
+        Row {
+            anchors.bottom: parent.bottom
+            Tool { label: "取消"; width: 112; onClicked: access.close() }
+            Tool { label: "只读并发送"; primary: true; width: 156; onClicked: access.sendWith(1) }
+            Tool { label: "读写并发送"; width: 156; onClicked: access.sendWith(2) }
+        }
+    }
     Text {
-        id: state; x: 18; y: 49; width: parent.width-36; font.pixelSize: 13
+        id: state; x: 18; y: 51; width: grant.x-24; font.pixelSize: 13
         elide: Text.ElideRight; textFormat: Text.PlainText; color: assistantChat.connected ? theme.accent : theme.muted
-        text: assistantChat.status + (page.monitor ? "  ·  " + (root.terminalSession.address || "未选择终端") : "")
+        text: assistantChat.status + (assistantChat.terminalLabel ? "  ·  " + assistantChat.terminalLabel : page.monitor ? "  ·  " + (root.terminalSession.address || "未选择终端") : "")
         ToolTip.visible: stateHover.containsMouse && truncated
         ToolTip.text: text
         MouseArea { id: stateHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
     }
     ListView {
         id: chat; clip: true; spacing: 10; x: 12; width: parent.width-24
-        anchors.top: state.bottom; anchors.topMargin: 10
+        anchors.top: grant.bottom; anchors.topMargin: 4
         anchors.bottom: editor.top; anchors.bottomMargin: 8
         model: assistantChat
         boundsBehavior: Flickable.StopAtBounds
@@ -146,9 +187,9 @@ Item {
         }
         Row {
             x: 8; y: parent.height-38; spacing: 6
-            ConnectionChoice { id: modelBox; width: Math.min(220,editor.width-(page.compact ? 196 : 300)); label: ""
+            ConnectionChoice { id: modelBox; width: Math.min(220,editor.width-(page.compact ? 196 : 300)); showLabel: false; label: "模型"
                 model: assistantChat.models; enabled: !assistantChat.busy }
-            ConnectionChoice { id: effort; width: 98; label: ""; model: ["默认推理","低","中","高"]; visible: !page.compact }
+            ConnectionChoice { id: effort; width: 98; showLabel: false; label: "推理强度"; model: ["默认推理","低","中","高"]; visible: !page.compact }
             Tool { y: -2; width: 92; label: "引用选区"; enabled: sessions.selected>=0
                 opacity: enabled ? 1 : 0.45; onClicked: page.quote() }
         }

@@ -7,10 +7,12 @@
 #include <QProcess>
 #include <QSettings>
 #include "PetController.h"
+#include "AiTerminal.h"
 
 namespace serialctl::qt {
 class AiController : public QAbstractListModel {
     Q_OBJECT
+    Q_PROPERTY(QString terminalLabel READ terminalLabel NOTIFY changed)
     Q_PROPERTY(bool connected READ connected NOTIFY changed)
     Q_PROPERTY(bool active READ active NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
@@ -31,6 +33,7 @@ class AiController : public QAbstractListModel {
     QSettings& settings_;
     PetController& pet_;
     bool active_ = false, ready_ = false, busy_ = false, closing_ = false, stopping_ = false;
+    AiTerminal terminal_;
     QProcess worker_;
 
     void status(const QString& text, pet::Activity activity) {
@@ -40,6 +43,7 @@ class AiController : public QAbstractListModel {
     }
     void reset() {
         active_ = ready_ = busy_ = closing_ = stopping_ = false;
+        terminal_.release();
         verification_.clear();
         requests_.clear();
         task_.clear();
@@ -87,6 +91,7 @@ class AiController : public QAbstractListModel {
         if (!list.isEmpty()) models_=list;
     }
     void finish(QString text,pet::Activity activity) {
+        terminal_.release();
         busy_=stopping_=false;
         task_.clear();
         status(text,activity);
@@ -159,10 +164,15 @@ class AiController : public QAbstractListModel {
             return;
         }
         if (kind=="serialToolRequest") {
-            const auto reason = tr("当前 Qt 对话未授权此工具，未执行操作");
-            write({{"op","reply"},{"requestId",event["requestId"]},{"ok",false},
-                   {"result",QJsonObject{{"error",reason}}}});
-            append("notice",event["tool"].toString()+" · "+reason);
+            if (stopping_ || !busy_ || current_<0 || event["conversationId"].toString()!=chats_[current_].id ||
+                task_.isEmpty() || event["taskId"].toString()!=task_) {
+                write({{"op","reply"},{"requestId",event["requestId"]},{"ok",false},
+                       {"result",QJsonObject{{"error","Inactive AI turn"}}}});
+                return;
+            }
+            append("notice",event["tool"].toString()+"  "+terminal_.label());
+            pet_.activity(pet::Activity::Working);
+            terminal_.dispatch(event);
             return;
         }
         if (current_<0 || !busy_ || event["conversationId"].toString(chats_[current_].id)!=chats_[current_].id) return;
@@ -196,6 +206,17 @@ public:
             auto value=settings.value(QString("ai/")+key);
             if (value.isValid()) profile_[key]=value;
         }
+        connect(&terminal_,&AiTerminal::revoked,this,[this]{
+            append("notice",tr("本轮绑定的终端已断开，授权已撤销"));
+            emit changed();
+        });
+        connect(&terminal_,&AiTerminal::finished,this,[this](QJsonValue id,QJsonValue result,bool ok) {
+            if (!active_ || closing_) return;
+            if (!ok) append("notice",result.toObject()["error"].toString(tr("终端请求未成功")));
+            else append("notice",result.toObject().contains("accepted") ?
+                        tr("终端命令已入队，设备执行结果待核对") : tr("已读取授权终端"));
+            if (!write({{"op","reply"},{"requestId",id},{"ok",ok},{"result",result}})) close();
+        });
         connect(&worker_,&QProcess::readyReadStandardOutput,this,[this]{
             while (worker_.canReadLine()) handle(QJsonDocument::fromJson(worker_.readLine()).object());
         });
@@ -227,6 +248,7 @@ public:
     }
     QVariantMap profile() const { return profile_; }
     QVariantMap verification() const { return verification_; }
+    QString terminalLabel() const { return terminal_.label(); }
     bool connected() const { return ready_; }
     bool active() const { return active_; }
     bool busy() const { return busy_; }
@@ -272,6 +294,7 @@ public:
     Q_INVOKABLE void close() {
         if (!active_ || closing_) return;
         closing_=true;
+        terminal_.release();
         ready_=busy_=false;
         verification_.clear();
         write({{"op","close"}});
@@ -292,20 +315,35 @@ public:
         emit changed();
         emit updated();
     }
-    Q_INVOKABLE bool send(QString text,QString model,QString effort) {
+    Q_INVOKABLE bool send(QString text,QString model,QString effort,TerminalSession* target=nullptr,int permission=0) {
         if (!ready_ || busy_ || current_<0 || text.trimmed().isEmpty()) return false;
         auto& chat=chats_[current_];
-        if (!request("send",{{"conversationId",chat.id},{"text",text},{"defaultModel",model},{"effort",effort},{"cwd",cwd_}}))
+        QString payload=text;
+        if (permission!=0) {
+            if (!target || !target->connected() || permission<1 || permission>2) {
+                status_=tr("终端已断开，请重新选择本轮授权");
+                emit changed();
+                return false;
+            }
+            terminal_.bind(target,permission==2);
+            payload+="\n\n[SerialCtl associated terminal session: "+terminal_.id()+
+                     (permission==2 ? "; read/write enabled for this turn only.]" : "; read only for this turn.]");
+        }
+        if (!request("send",{{"conversationId",chat.id},{"text",payload},{"defaultModel",model},{"effort",effort},{"cwd",cwd_}})) {
+            terminal_.release();
             return false;
+        }
         if (chat.rows.isEmpty()) chat.title=text.simplified().left(28);
         busy_=true;
         append("user",text);
+        if (permission) append("notice",tr("本轮终端授权  ")+terminal_.label());
         status(tr("正在思考…"),pet::Activity::Thinking);
         return true;
     }
     Q_INVOKABLE void stop() {
         if (!ready_ || !busy_ || stopping_ || current_<0 || requests_.values().contains("new")) return;
         stopping_=true;
+        terminal_.release();
         status(tr("正在停止…"),pet::Activity::Stopped);
         stopRequest();
     }

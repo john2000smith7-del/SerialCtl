@@ -67,7 +67,9 @@
 
 AI 页通过 serialctl-ai.exe 复用 CodexSession、GatewayAiClient 与 CodexClient。显式连接后才提交配置，Qt 仅保存成功连接的非密钥设置。远程 SSH 的主机指纹由用户确认。本地 CLI 和远程服务使用原账号权限，连接前需核对工作目录。网关支持获取模型列表、流式输出、选择推理强度和停止。Ctrl+Enter 发送，切换到其他页面后会话仍保留。当前历史仅在本次连接内有效。再次连接会清除旧对话。
 
-实时终端可显示当前选中会话，选中终端文字后用“引用选区”插入输入框，发送前请检查内容。当前版本不自动提交终端内容，未授权的工具请求会明确返回失败。工作区和设备操作仍在迁移。qt_ai_loopback 用本地 HTTP 测试服务验证流式中文回复、会话隔离、取消及敏感配置不落盘。
+实时终端可显示当前选中会话，选中终端文字后用“引用选区”插入输入框，发送前请检查内容。普通发送和 Ctrl+Enter 均不授权终端。点击“关联发送”后核对目标，再选择只读或读写。只读允许列出该会话、读取输出和 VT 屏幕、等待新输出。读写额外允许直接提交命令、文本和按键。队列接收不能证明设备已执行。授权仅限本轮对话中的 SerialCtl 终端工具，切换会话不会改变目标，断线、停止或结束后失效。此前已发送的内容可能保留在服务端上下文中。CLI 自身的账户权限不受此开关控制。电源恢复和引导操作暂未启用。
+
+qt_ai_loopback 用本地 HTTP 测试服务和两个 Telnet 回环端点验证流式中文回复、会话隔离、取消、敏感配置排除、默认拒绝、只读拒写、目标隔离、屏幕与增量观察、停止和断线撤权。
 
 ## IT6332A 电源
 
@@ -148,6 +150,7 @@ cmake --build build/qt
   x86_64-w64-mingw32-windres ../build/qt/tftp32.rc -o ../build/qt/tftp32.o
   x86_64-w64-mingw32-g++ -static -std=c++17 -D_WIN32_WINNT=0x0601 \
     -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN \
+    -Iai -Imcp ai/AiDeviceBridge.cpp terminal/TerminalModel.cpp power/PowerService.cpp logging/OperationAuditLogger.cpp \
     -Ipower power/PowerKeywordRun.cpp -Itftp tftp/{TftpFileSource,TftpServer}.cpp ../build/qt/tftp32.o -Ilogging -Isftp -Inetwork -I../third_party/json -Iapp -Iconnections -Iplatform -Iterminal -Ixfer \
     qt/TelnetHost.cpp logging/SessionLogger.cpp sftp/{SftpClient,SftpModel,SftpController}.cpp network/{ApiServer,SessionService,WebSocket,GatewayClient}.cpp connections/{CmdConnection,CmdConsoleBridge}.cpp \
     app/{CommandMacroController,CommandDocument}.cpp \

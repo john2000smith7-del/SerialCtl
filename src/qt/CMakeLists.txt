@@ -29,7 +29,7 @@ if(MSVC)
 endif()
 
 qt5_add_big_resources(pet_resources Pets.qrc)
-add_executable(serialctl-qt ${pet_resources} PetController.h AiController.h PowerController.h TftpController.h Main.cpp TerminalShortcuts.h SftpDialogs.h TerminalView.cpp TerminalView.h Resources.qrc)
+add_executable(serialctl-qt ${pet_resources} PetController.h AiTerminal.h AiController.h PowerController.h TftpController.h Main.cpp TerminalShortcuts.h SftpDialogs.h TerminalView.cpp TerminalView.h Resources.qrc)
 target_link_libraries(serialctl-qt PRIVATE qt_sessions qt_notebook Qt5::Core Qt5::Gui Qt5::Qml Qt5::Quick)
 
 if(WIN32)
@@ -48,6 +48,7 @@ if(WIN32)
     configure_file("${SERIALCTL_SOURCE_DIR}/app/tftp32.rc.in"
                    "${CMAKE_CURRENT_BINARY_DIR}/tftp32.rc" @ONLY)
     add_executable(serialctl-telnet
+        DeviceEndpoint.h ../ai/AiDeviceBridge.cpp ../terminal/TerminalModel.cpp ../power/PowerService.cpp ../logging/OperationAuditLogger.cpp
         KeywordEndpoint.h ../power/PowerKeywordRun.cpp
         TftpHost.h ../tftp/TftpServer.cpp ../tftp/TftpFileSource.cpp "${CMAKE_CURRENT_BINARY_DIR}/tftp32.rc"
         ../sftp/SftpClient.cpp ../sftp/SftpModel.cpp ../sftp/SftpController.cpp
@@ -67,7 +68,7 @@ if(WIN32)
         "${SERIALCTL_SOURCE_DIR}/xfer/TransferProtocol.cpp"
     )
     set_target_properties(serialctl-telnet PROPERTIES AUTOMOC OFF)
-    target_include_directories(serialctl-telnet PRIVATE ../power ../tftp ../logging ../sftp ../app ../network ../../third_party/json "${SERIALCTL_SOURCE_DIR}/terminal"
+    target_include_directories(serialctl-telnet PRIVATE ../ai ../mcp ../power ../tftp ../logging ../sftp ../app ../network ../../third_party/json "${SERIALCTL_SOURCE_DIR}/terminal"
         "${SERIALCTL_SOURCE_DIR}/connections"
         "${SERIALCTL_SOURCE_DIR}/platform"
         "${SERIALCTL_SOURCE_DIR}/xfer"
@@ -134,13 +135,13 @@ if(SERIALCTL_QT_TESTS)
             set_tests_properties(qt_power_sim PROPERTIES TIMEOUT 30)
         endif()
     endif()
-    add_executable(qt_ai_test AiChatTest.cpp AiController.h PetController.h)
-    target_link_libraries(qt_ai_test PRIVATE Qt5::Gui)
+    add_executable(qt_ai_test AiChatTest.cpp AiTerminal.h AiController.h PetController.h)
+    target_link_libraries(qt_ai_test PRIVATE qt_sessions Qt5::Gui Qt5::Network)
     if(MSVC)
         target_compile_options(qt_ai_test PRIVATE /utf-8)
     endif()
     if(WIN32)
-        add_dependencies(qt_ai_test serialctl-ai)
+        add_dependencies(qt_ai_test serialctl-ai serialctl-telnet)
     endif()
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
