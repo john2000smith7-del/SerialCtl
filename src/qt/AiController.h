@@ -9,6 +9,7 @@
 #include "PetController.h"
 #include "AiTerminal.h"
 #include "AiImages.h"
+#include "AiRecent.h"
 #include <QFileDialog>
 #include <QThread>
 #include <memory>
@@ -26,6 +27,7 @@ class AiController : public QAbstractListModel {
     Q_PROPERTY(int current READ current NOTIFY changed)
     Q_PROPERTY(QVariantMap profile READ profile NOTIFY changed)
     Q_PROPERTY(QVariantMap verification READ verification NOTIFY changed)
+    Q_PROPERTY(QStringList recent READ recent NOTIFY changed)
     Q_PROPERTY(QStringList images READ images NOTIFY changed)
     Q_PROPERTY(bool loadingImages READ loadingImages NOTIFY changed)
     struct Message { QString role,id,body; };
@@ -38,6 +40,9 @@ class AiController : public QAbstractListModel {
     QStringList models_;
     QVariantMap verification_, profile_;
     QSettings& settings_;
+    AiRecent recent_{settings_};
+    QJsonObject restoring_;
+    bool remembered_=false;
     PetController& pet_;
     bool active_ = false, ready_ = false, busy_ = false, closing_ = false, stopping_ = false;
     AiTerminal terminal_;
@@ -51,6 +56,7 @@ class AiController : public QAbstractListModel {
     void reset() {
         active_ = ready_ = busy_ = closing_ = stopping_ = false;
         terminal_.release();
+        restoring_={};
         verification_.clear();
         requests_.clear();
         task_.clear();
@@ -97,7 +103,13 @@ class AiController : public QAbstractListModel {
         if (!preferred.isEmpty()) { list.removeAll(preferred); list.prepend(preferred); }
         if (!list.isEmpty()) models_=list;
     }
-    void acceptImages() {
+    void accepted() {
+        if (!remembered_ && current_>=0) {
+            remembered_=true;
+            if (!recent_.update(chats_[current_].id))
+                append("notice",tr("历史索引写入失败，原记录保留"));
+            emit changed();
+        }
         if (current_>=0 && !chats_[current_].images.files.isEmpty()) {
             chats_[current_].images.files.clear();
             emit changed();
@@ -120,6 +132,7 @@ class AiController : public QAbstractListModel {
         }
         if (kind=="status") { status_=message; emit changed(); return; }
         if (kind=="ready") {
+            recent_.load(profile_);
             ready_=true;
             setModels(event);
             for (auto it=profile_.cbegin(); it!=profile_.cend(); ++it)
@@ -152,11 +165,36 @@ class AiController : public QAbstractListModel {
                     emit changed();
                     return;
                 }
-                append("notice",reason);
+                if (op=="restore") restoring_={};
+                else append("notice",reason);
                 finish(reason,pet::Activity::Failed);
             } else if (op=="models") {
                 setModels(result);
                 emit changed();
+            } else if (op=="restore") {
+                const auto entry=restoring_;
+                restoring_={};
+                const auto id=result["conversationId"].toString();
+                if (id.isEmpty() || id!=entry["id"].toString())
+                    return finish(tr("恢复失败，服务返回的会话不匹配"),pet::Activity::Failed);
+                Chat restored{id,entry["title"].toString(),{}};
+                for (const auto& item: result["messages"].toArray()) {
+                    const auto message=item.toObject();
+                    const auto role=message["role"].toString();
+                    const auto text=message["text"].toString();
+                    if (text.isEmpty()) continue;
+                    restored.rows.push_back({role=="我" || role=="user" ? "user" :
+                        role=="AI" || role=="assistant" ? "assistant" : role=="思考" ? "thinking" : "notice",
+                        message["messageId"].toString(),text});
+                }
+                if (restored.rows.isEmpty()) restored.rows.push_back({"notice",{},
+                    profile_.value("mode").toInt()==0 ? tr("仅恢复网关会话编号。重新连接后，模型没有此前的上下文。") :
+                    tr("服务未返回历史消息，请先确认上下文。")});
+                beginResetModel();
+                chats_.push_back(std::move(restored));
+                current_=chats_.size()-1;
+                endResetModel();
+                finish(tr("已打开历史会话"),pet::Activity::Idle);
             } else if (op=="new") {
                 const auto id=result["conversationId"].toString();
                 if (id.isEmpty()) return finish(tr("服务未返回会话编号"),pet::Activity::Failed);
@@ -167,9 +205,13 @@ class AiController : public QAbstractListModel {
                 finish(tr("已连接"),pet::Activity::Idle);
             } else if (op=="send" && busy_) {
                 task_=result["taskId"].toString();
-                acceptImages();
+                accepted();
                 if (stopping_) stopRequest();
-            } else if (op=="compact") finish(tr("已压缩对话"),pet::Activity::Idle);
+            } else if (op=="compact") finish(tr("压缩请求已提交"),pet::Activity::Idle);
+            return;
+        }
+        if (kind=="contextCompacted" && current_>=0 && event["conversationId"].toString()==chats_[current_].id) {
+            append("notice",tr("服务已压缩当前上下文"));
             return;
         }
         if (kind=="unsupportedRequest" || kind=="serverApproval") {
@@ -189,12 +231,13 @@ class AiController : public QAbstractListModel {
             terminal_.dispatch(event);
             return;
         }
+        if (!restoring_.isEmpty() || requests_.values().contains("compact")) return;
         if (current_<0 || !busy_ || event["conversationId"].toString(chats_[current_].id)!=chats_[current_].id) return;
         const auto turn = event["taskId"].toString();
         if (!task_.isEmpty() && !turn.isEmpty() && turn!=task_) return;
         if (kind=="taskStarted" && task_.isEmpty()) {
             task_=turn;
-            acceptImages();
+            accepted();
             if (stopping_) stopRequest();
         } else if (kind=="taskFinished") {
             const auto outcome=event["status"].toString();
@@ -274,6 +317,47 @@ public:
         QStringList list;
         for (const auto& chat : chats_) list << chat.title;
         return list;
+    }
+    QStringList recent() const {
+        QStringList list;
+        if (ready_) for (auto item: recent_.visible()) list.append(item.toObject()["title"].toString());
+        return list;
+    }
+    Q_INVOKABLE bool editRecent(int i,QString title,bool remove) {
+        const auto entry=recent_.visible().at(i).toObject();
+        title=title.trimmed();
+        if (!ready_ || busy_ || entry.isEmpty() || (!remove && (title.isEmpty() || title.size()>80))) return false;
+        const auto id=entry["id"].toString();
+        if (!recent_.update(id,title,remove)) return false;
+        if (!remove) for (auto& chat: chats_) if (chat.id==id) chat.title=title;
+        emit changed();
+        return true;
+    }
+    Q_INVOKABLE void resumeRecent(int i) {
+        const auto entry=recent_.visible().at(i).toObject();
+        if (!ready_ || busy_ || entry.isEmpty()) return;
+        const auto id=entry["id"].toString();
+        for (int j=0; j<chats_.size(); ++j) if (chats_[j].id==id) return select(j);
+        if (!request("restore",{{"conversationId",id},{"cwd",cwd_},{"defaultModel",models_.value(0)}}))
+            return status(tr("无法提交恢复请求"),pet::Activity::Failed);
+        restoring_=entry;
+        busy_=true;
+        status(tr("正在打开历史会话"),pet::Activity::Connecting);
+        expireOperation(token_);
+    }
+    Q_INVOKABLE void compact() {
+        if (!ready_ || busy_ || current_<0 || profile_.value("mode").toInt()==0 ||
+            profile_.value("provider").toInt()!=0 || !request("compact",{{"conversationId",chats_[current_].id}})) return;
+        busy_=true;
+        status(tr("正在请求压缩上下文"),pet::Activity::Thinking);
+        expireOperation(token_);
+    }
+    void expireOperation(int token) {
+        QTimer::singleShot(30000,this,[this,token]{
+            if (!requests_.remove(token) || closing_) return;
+            restoring_={};
+            finish(tr("服务未及时响应，当前对话保持不变"),pet::Activity::Failed);
+        });
     }
     Q_INVOKABLE void open(QVariantMap profile,QString secret) {
         if (active_) return;
@@ -392,8 +476,9 @@ public:
             terminal_.release();
             return false;
         }
-        if (chat.rows.isEmpty()) chat.title=text.simplified().left(28);
+        if (chat.rows.isEmpty() && chat.title==tr("新对话 %1").arg(current_+1)) chat.title=text.simplified().left(28);
         busy_=true;
+        remembered_=false;
         const auto names=images();
         append("user",names.isEmpty() ? text : text+"\n"+tr("图片  ")+names.join(" · "));
         if (permission) append("notice",tr("本轮终端授权  ")+terminal_.label());
@@ -401,7 +486,7 @@ public:
         return true;
     }
     Q_INVOKABLE void stop() {
-        if (!ready_ || !busy_ || stopping_ || current_<0 || requests_.values().contains("new")) return;
+        if (!ready_ || !busy_ || stopping_ || current_<0 || !restoring_.isEmpty() || requests_.values().contains("compact") || requests_.values().contains("new")) return;
         stopping_=true;
         terminal_.release();
         status(tr("正在停止…"),pet::Activity::Stopped);

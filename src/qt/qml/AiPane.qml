@@ -11,6 +11,7 @@ Item {
     property var drafts: ({})
     property int lastChat: -1
     AiConnection { id: connection }
+    AiHistory { id: archive }
     onVisibleChanged: if (visible && assistantChat.connected) prompt.forceActiveFocus()
     function quote() {
         var view = terminals.itemAt(sessions.selected)
@@ -70,13 +71,15 @@ Item {
         Tool { label: "新对话"; width: 76; enabled: assistantChat.connected && !assistantChat.busy
             opacity: enabled ? 1 : 0.45; onClicked: assistantChat.newChat() }
         ConnectionChoice {
-            id: history; y: 2; width: Math.max(94,Math.min(208,page.width-314)); showLabel: false; label: "对话"
-            visible: page.width >= 350
+            id: history; y: 2; width: Math.max(94,Math.min(208,page.width-380)); showLabel: false; label: "对话"
+            visible: page.width >= 394
             onModelChanged: Qt.callLater(function(){ history.index = assistantChat.current })
             model: assistantChat.history; enabled: !assistantChat.busy
             input.onActivated: assistantChat.select(index)
         }
-        Tool { width: 88; label: "实时终端"; selected: page.monitor; visible: page.width >= 435
+        Tool { label: "历史"; width: 64; enabled: assistantChat.connected && !assistantChat.busy
+            opacity: enabled ? 1 : 0.45; onClicked: archive.open() }
+        Tool { width: 88; label: "实时终端"; selected: page.monitor; visible: page.width >= 488
             onClicked: page.monitor = !page.monitor }
     }
     Tool { y: 10; anchors.right: parent.right; anchors.rightMargin: 10; label: "×"; hint: "返回终端"

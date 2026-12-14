@@ -122,9 +122,35 @@ int main(int argc,char** argv) {
     CHECK(ai.send("test-image","fixture","low"));
     CHECK(waitFor([&]{ return !ai.busy(); }));
     CHECK(reply()=="image-pass" && ai.images().isEmpty());
+    CHECK(ai.recent().size()>=3);
+    CHECK(!ai.editRecent(0,"  ",false));
+    CHECK(ai.editRecent(0,"历史记录测试",false));
+    ai.select(0);
+    ai.resumeRecent(0);
+    CHECK(ai.current()==imageChat && reply()=="image-pass");
+    ai.close();
+    CHECK(waitFor([&]{ return !ai.active(); }));
+    CHECK(ai.recent().isEmpty());
+    serialctl::qt::AiRecent isolated(settings);
+    isolated.load({{"url","https://unrelated.invalid"},{"mode",0}});
+    CHECK(isolated.visible().isEmpty());
+    ai.open({{"url",QString("http://127.0.0.1:%1/v1").arg(port)},{"mode",0}},"loopback-only");
+    CHECK(waitFor([&]{ return ai.connected() && ai.current()==0 && !ai.busy(); }));
+    CHECK(ai.recent().value(0)=="历史记录测试");
+    ai.resumeRecent(0);
+    CHECK(waitFor([&]{ return ai.current()==1 && !ai.busy(); }));
+    CHECK(ai.rowCount()==1 && ai.index(0).data(Qt::UserRole+1).toString().contains("没有此前的上下文"));
+    CHECK(ai.images().isEmpty() && ai.terminalLabel().isEmpty());
+    CHECK(ai.editRecent(0,"",true) && !ai.recent().contains("历史记录测试"));
     ai.close();
     CHECK(waitFor([&]{ return !ai.active(); }));
     QFile file(settings.fileName());
-    CHECK(file.open(QIODevice::ReadOnly) && !file.readAll().contains("loopback-only"));
-    qInfo()<<"PASS Qt AI gateway, Unicode stream, conversation isolation, stop, secret excluded, device access and revocation, gateway image snapshot and isolation";
+    CHECK(file.open(QIODevice::ReadOnly));
+    const auto bytes=file.readAll();
+    for (auto secret: {"loopback-only","test-tools-","fixture-local","test-image","base64","board-a"})
+        CHECK(!bytes.contains(secret));
+    settings.setValue("ai/recent",QByteArray("invalid"));
+    isolated.load({{"mode",1}});
+    CHECK(!isolated.update("thread") && settings.value("ai/recent").toByteArray()=="invalid");
+    qInfo()<<"PASS Qt AI gateway, Unicode stream, conversation isolation, stop, secret excluded, device access and revocation, gateway image snapshot and isolation, history reconnect, rename and removal";
 }

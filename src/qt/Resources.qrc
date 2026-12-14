@@ -2,6 +2,7 @@
     <qresource prefix="/">
         <file>qml/Main.qml</file>
         <file>qml/AiPane.qml</file>
+        <file>qml/AiHistory.qml</file>
         <file>qml/AiConnection.qml</file>
         <file>qml/PetSprite.qml</file>
         <file>qml/PetOptions.qml</file>
