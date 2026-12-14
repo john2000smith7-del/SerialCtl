@@ -427,6 +427,7 @@ ApplicationWindow {
                     onSearchRequested: searchBar.openFor(terminalView)
                     onToggleTimestamps: root.timestamps = !root.timestamps
                     onNotice: statusPopup.show(message)
+                    onQuoteRequested: assistantPane.quote()
                     onMenuRequested: function(px, py) { terminalMenu.show(terminalView, mapToItem(root.contentItem, px, py)) }
                 }
             }

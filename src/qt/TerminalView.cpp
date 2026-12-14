@@ -469,6 +469,8 @@ void TerminalView::keyPressEvent(QKeyEvent* event) {
     const auto& model = session_->model();
     const auto flags = event->modifiers();
     const int key = event->key();
+    // Modifier presses precede the shortcut and must preserve the CMD selection.
+    if (key==Qt::Key_Control || key==Qt::Key_Shift || key==Qt::Key_Alt || key==Qt::Key_Meta) return;
     if (key == Qt::Key_Menu || (key == Qt::Key_F10 && flags == Qt::ShiftModifier))
         return emit menuRequested(12,12);
     if (shortcuts_ && shortcuts_->serialF2() && session_->serial() && key == Qt::Key_F2 && !flags) {
@@ -478,6 +480,7 @@ void TerminalView::keyPressEvent(QKeyEvent* event) {
     const auto action = shortcuts_ ? shortcuts_->action(key, flags) : TerminalShortcuts::Native;
     if (action != TerminalShortcuts::Native && event->isAutoRepeat()) return;
     switch (action) {
+    case TerminalShortcuts::Quote: return emit quoteRequested();
     case TerminalShortcuts::Find: return emit searchRequested();
     case TerminalShortcuts::Save: return saveLog();
     case TerminalShortcuts::Open: return openLogFolder();

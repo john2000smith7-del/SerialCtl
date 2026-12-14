@@ -4,6 +4,8 @@ import QtQuick.Controls 2.15
 Popup {
     id: menu
     property var target: null
+    property string selection
+    onClosed: selection=""
     readonly property bool exporting: !!target && target.session.exporting
     Connections {
         target: serialSharing
@@ -16,6 +18,7 @@ Popup {
     background: Rectangle { color: theme.panel; radius: 12; border.color: theme.border }
     function show(view, point) {
         target = view
+        selection = view ? view.selectionText() : ""
         options.refresh()
         x = Math.min(point.x, root.width - width - 12)
         y = Math.min(point.y, root.height - height - 12)
@@ -105,15 +108,31 @@ Popup {
                 onClicked: { const view = menu.target; menu.close(); view.toggleTrace() }
             }
         }
-        Tool {
-            width: parent.width
-            label: serialSharing.exporting ? "正在导出网络诊断…" : "保存网络连接诊断…"
-            enabled: serialSharing.active && !serialSharing.exporting
-            opacity: enabled ? 1 : 0.45
-            hint: "导出当前共享服务的连接记录，包含客户端地址和请求标识"
-            onClicked: {
-                menu.close()
-                serialSharing.saveDiagnostics(sftpDialogs.diagnosticsPath())
+        Row {
+            spacing: 5
+            Tool {
+                width: 175
+                label: "发送选中内容到 AI"
+                hint: "将选区加入 AI 草稿，确认后再发送  "+terminalKeys.labels[8]
+                enabled: !!menu.selection && !!menu.target && menu.target.session===sessions.current
+                opacity: enabled ? 1 : 0.45
+                onClicked: {
+                    const text=menu.selection
+                    const address=menu.target.session.address
+                    menu.close()
+                    assistantPane.insertQuote(address,text)
+                }
+            }
+            Tool {
+                width: 195
+                label: serialSharing.exporting ? "正在导出网络诊断…" : "保存网络连接诊断…"
+                enabled: serialSharing.active && !serialSharing.exporting
+                opacity: enabled ? 1 : 0.45
+                hint: "导出当前共享服务的连接记录，包含客户端地址和请求标识"
+                onClicked: {
+                    menu.close()
+                    serialSharing.saveDiagnostics(sftpDialogs.diagnosticsPath())
+                }
             }
         }
         Text {

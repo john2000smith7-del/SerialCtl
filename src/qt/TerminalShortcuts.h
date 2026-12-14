@@ -12,16 +12,17 @@ class TerminalShortcuts : public QObject {
     Q_PROPERTY(QStringList labels READ labels NOTIFY changed)
     Q_PROPERTY(bool serialF2 READ serialF2 NOTIFY changed)
 public:
-    enum Action { Find, Save, Open, Clear, Timestamp, Copy, Paste, Alternate, Count, Suppress, Native };
+    enum Action { Find, Save, Open, Clear, Timestamp, Copy, Paste, Alternate, Quote, Count, Suppress, Native };
     explicit TerminalShortcuts(QSettings& settings) : settings_(settings) {
-        const auto saved = settings.value("terminal/shortcuts").toStringList();
+        auto saved = settings.value("terminal/shortcuts").toStringList();
+        if (saved.size()==Quote) saved.append(defaults().at(Quote));
         setBindings(valid(saved) ? saved : defaults());
         serialF2_ = settings.value("terminal/serialF2", true).toBool();
     }
 
     Q_INVOKABLE QStringList defaults() const {
         return {"Ctrl+F", "Ctrl+S", "Ctrl+O", "Ctrl+Shift+C", "Ctrl+Shift+T",
-                "Ctrl+C", "Ctrl+Shift+V", "Shift+Ins"};
+                "Ctrl+C", "Ctrl+Shift+V", "Shift+Ins", "Ctrl+Shift+A"};
     }
     QStringList labels() const { return labels_; }
     bool serialF2() const { return serialF2_; }
@@ -50,7 +51,7 @@ public:
         const int index = keys_.indexOf(value);
         if (index >= 0) return static_cast<Action>(index);
         // Do not forward displaced copy, paste or find bindings to the device.
-        if (value == (Qt::CTRL | Qt::Key_C) || value == (Qt::CTRL | Qt::Key_F) ||
+        if (value == (Qt::CTRL | Qt::SHIFT | Qt::Key_A) || value == (Qt::CTRL | Qt::Key_C) || value == (Qt::CTRL | Qt::Key_F) ||
             value == (Qt::CTRL | Qt::SHIFT | Qt::Key_V) || value == (Qt::SHIFT | Qt::Key_Insert))
             return Suppress;
         return Native;
@@ -72,8 +73,7 @@ private:
             return key != Qt::Key_F2 && !(key == Qt::Key_F10 && (mods & Qt::SHIFT)) &&
                    !(key == Qt::Key_F6 && (mods & Qt::CTRL));
         if (value == Qt::Key_Delete || value == (Qt::SHIFT | Qt::Key_Insert)) return true;
-        if (!(mods & Qt::CTRL) || key == Qt::Key_B || key == Qt::Key_I || key == Qt::Key_U ||
-            value == (Qt::CTRL | Qt::SHIFT | Qt::Key_A)) return false;
+        if (!(mods & Qt::CTRL) || key == Qt::Key_B || key == Qt::Key_I || key == Qt::Key_U) return false;
         return (key >= Qt::Key_A && key <= Qt::Key_Z) ||
                (key >= Qt::Key_0 && key <= Qt::Key_9) || key == Qt::Key_Return;
     }

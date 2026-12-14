@@ -4,7 +4,7 @@ import QtQuick.Controls 2.15
 Popup {
     id: box
     anchors.centerIn: parent
-    width: 430; height: 484; padding: 18
+    width: 430; height: 500; padding: 18
     modal: true
     focus: true
     closePolicy: Popup.CloseOnEscape
@@ -14,7 +14,7 @@ Popup {
     property int recording: -1
     property string warning: ""
     readonly property var names: ["查找终端", "保存日志", "打开上次保存位置", "清空终端",
-                                  "毫秒时间戳", "复制 / 中断", "粘贴", "备用粘贴"]
+                                  "毫秒时间戳", "复制 / 中断", "粘贴", "备用粘贴", "发送选区到 AI"]
     function reset(defaults) {
         draft = (defaults ? terminalKeys.defaults() : terminalKeys.labels).slice()
         customF2 = defaults || terminalKeys.serialF2
@@ -50,7 +50,7 @@ Popup {
     }
     Column {
         width: parent.width
-        spacing: 6
+        spacing: 4
         Text { height: 25; text: "终端快捷键"; font.bold: true; color: theme.ink }
         Text {
             width: parent.width; height: 22

@@ -45,6 +45,7 @@ public:
 signals:
     void searchChanged();
     void searchRequested();
+    void quoteRequested();
     void timestampsChanged();
     void toggleTimestamps();
     void menuRequested(qreal x, qreal y);
