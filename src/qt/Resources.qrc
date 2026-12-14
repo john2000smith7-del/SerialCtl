@@ -1,6 +1,8 @@
 <RCC>
     <qresource prefix="/">
         <file>qml/Main.qml</file>
+        <file>qml/PetSprite.qml</file>
+        <file>qml/PetOptions.qml</file>
         <file>qml/TerminalMenu.qml</file>
         <file>qml/ShortcutDialog.qml</file>
         <file>qml/SerialShareDialog.qml</file>
@@ -23,7 +25,6 @@
         <file alias="art/toolbar-dark.png">../app/assets/toolbar-white.png</file>
         <file alias="art/utilities.png">../app/assets/utility-icons.png</file>
         <file alias="art/tree.png">../app/assets/christmas-tree.png</file>
-        <file alias="art/cat.png">../app/assets/ai-pet-red-cat.png</file>
         <file alias="art/holly.png">../app/assets/christmas-holly.png</file>
         <file alias="art/garland.png">../app/assets/christmas-garland.png</file>
     </qresource>

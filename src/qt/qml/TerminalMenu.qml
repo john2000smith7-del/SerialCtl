@@ -20,7 +20,7 @@ Popup {
         width: parent.width
         spacing: 5
         Row {
-            Text { width: 135; text: "终端设置"; color: theme.ink; font.bold: true; height: 26 }
+            Tool { width: 135; height: 26; label: "宠物设置"; ink: theme.accent; onClicked: { menu.close(); petOptions.present() } }
             Tool {
                 width: 120; height: 26; label: serialSharing.active ? "共享中" : "串口共享"
                 selected: serialSharing.active; ink: theme.accent

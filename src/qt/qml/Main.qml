@@ -10,7 +10,7 @@ ApplicationWindow {
         if (notebook.dirty && !discardOnClose) {
             close.accepted = false
             confirm.openFor("")
-        } else sessions.disconnectAll()
+        } else { petWindow.hide(); sessions.disconnectAll() }
     }
     Popup {
         id: confirm
@@ -475,45 +475,86 @@ ApplicationWindow {
             onClicked: root.collapsed = !root.collapsed
         }
     }
-    Item {
-        id: pet
-        // Embedded red-scarf cat clips and cadence match AiPetPane.
-        property int frame: 32
-        readonly property bool opening: frame >= 32
-        Timer {
-            running: pet.visible && root.visibility !== Window.Minimized
-            repeat: true
-            interval: pet.opening ? (pet.frame === 39 ? 680 : 160) : 240
-            onTriggered: pet.frame = pet.opening ? (pet.frame === 39 ? 0 : pet.frame + 1) : (pet.frame + 1) % 4
-        }
-        visible: theme.christmas && !root.leftCollapsed && root.height >= 600
-        x: 32
-        y: root.height - (root.busy ? 351 : 364)
-        width: root.powerVisible ? Math.min(216, left.width - 25) : 216
-        height: 224
-        Rectangle {
-            width: parent.width
-            height: 28
-            color: theme.panel
-            radius: 12
-            border.color: theme.border
-            Text { anchors.centerIn: parent; text: pet.opening ? "送花" : "AI 未连接"; font.pixelSize: 13; color: theme.ink }
-        }
-        Item {
-            x: root.powerVisible ? (parent.width - width) / 2 : 18
-            y: 39
-            width: 180
-            height: 180
-            clip: true
-            Image {
-                source: "qrc:/art/cat.png"
-                x: -(pet.frame % 8) * parent.width
-                y: -Math.floor(pet.frame / 8) * parent.height
-                width: parent.width * 8
-                height: parent.height * 5
-                mipmap: true
+    property int petCharacter: 4
+    property int petSize: 2
+    property bool petEnabled: true
+    property bool petFollow: true
+    property bool petOpening: true
+    property bool petDesktop: false
+    property bool petTopmost: true
+    property bool petRoam: false
+    property int petX: -2147483647
+    property int petY: -2147483647
+    readonly property int petSide: [120,150,180][petSize]
+    property var petFrame: ({})
+    property bool petReady: false
+    function syncPet() {
+        if (!petReady) return
+        companion.configure(petCharacter,petEnabled,petFollow,petOpening,petDesktop,petRoam)
+        if (petDesktop) petWindow.reposition()
+        petClock.refresh()
+    }
+    onPetCharacterChanged: syncPet()
+    onPetSizeChanged: syncPet()
+    onPetEnabledChanged: syncPet()
+    onPetFollowChanged: syncPet()
+    onPetOpeningChanged: syncPet()
+    onPetDesktopChanged: syncPet()
+    onPetRoamChanged: syncPet()
+    PetOptions { id: petOptions }
+    Timer {
+        id: petClock
+        interval: 40; repeat: true
+        running: root.petReady && ((pet.visible && root.visibility !== Window.Minimized) || petWindow.visible)
+        function refresh() {
+            root.petFrame = companion.tick(running,pet.interacting || floatingPet.interacting || petOptions.visible)
+            if (petWindow.visible) {
+                if (root.petRoam) petWindow.reposition()
+                companion.shape(petWindow, root.petFrame, root.petSide)
             }
         }
+        onRunningChanged: if (root.petReady) refresh()
+        onTriggered: refresh()
+        Component.onCompleted: { root.petReady = true; root.syncPet() }
+    }
+    PetSprite {
+        id: pet
+        frame: root.petFrame
+        visible: root.petEnabled && !root.petDesktop && !root.leftCollapsed && root.height >= 600
+        x: left.x + (left.width - width)/2
+        y: root.height - (root.busy ? 351 : 364) + (180-side)
+        width: Math.max(1, Math.min(216, left.width - 12))
+        side: Math.min(root.petSide,width)
+        height: side+44
+    }
+    Window {
+        id: petWindow
+        title: "SerialCtl 宠物"
+        onVisibleChanged: if (visible) Qt.callLater(function() {
+            if (petWindow.visible) {
+                petWindow.reposition()
+                if (root.petTopmost) petWindow.raise()
+            }
+        })
+        flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus |
+               (root.petTopmost ? Qt.WindowStaysOnTopHint : 0)
+        color: "transparent"
+        visible: root.visible && root.petEnabled && root.petDesktop && !petOptions.visible
+        width: root.petSide+36
+        height: root.petSide+44
+        function reposition() {
+            var px = root.petX === -2147483647 ? root.x + 32 : root.petX
+            var py = root.petY === -2147483647 ? root.y + root.height - 364 : root.petY
+            var bounds = companion.desktopBounds(px+width/2,py+height/2)
+            x = Math.round(Math.max(bounds.x,Math.min(px+(root.petFrame.walkX||0),bounds.x+bounds.width-width)))
+            y = Math.round(Math.max(bounds.y,Math.min(py+(root.petFrame.walkY||0),bounds.y+bounds.height-height)))
+        }
+        function place(px,py) {
+            root.petX = Math.round(px-(root.petFrame.walkX||0))
+            root.petY = Math.round(py-(root.petFrame.walkY||0))
+            reposition()
+        }
+        PetSprite { id: floatingPet; anchors.fill: parent; frame: root.petFrame; side: root.petSide; floating: true }
     }
     ConnectionDialog {
         id: dialog

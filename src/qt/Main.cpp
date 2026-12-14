@@ -1,3 +1,4 @@
+#include "PetController.h"
 #include "PowerController.h"
 #include "TftpController.h"
 #include "SessionList.h"
@@ -79,7 +80,9 @@ int main(int argc, char** argv) {
     QObject::connect(&sessions.sharing, &SerialSharing::powerMessage, &power, &PowerController::gateway);
     QObject::connect(&sessions.sharing, &SerialSharing::stopped, &power, &PowerController::unshare);
     QObject::connect(&power, &PowerController::gatewayReply, &sessions.sharing, &SerialSharing::powerReply);
+    serialctl::qt::PetController petController;
     QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty("companion", &petController);
     engine.rootContext()->setContextProperty("tftp", &tftp);
     engine.rootContext()->setContextProperty("powerController", &power);
     engine.rootContext()->setContextProperty(QStringLiteral("sftpDialogs"), &dialogs);
@@ -95,6 +98,12 @@ int main(int argc, char** argv) {
     initial.insert("themeMode", qBound(0, settings.value("themeMode", 0).toInt(), 2));
     initial.insert("preferredLeft", qBound(178, settings.value("preferredLeft", 178).toInt(), 360));
     initial.insert("preferredWidth", qBound(260, settings.value("preferredWidth", 348).toInt(), 650));
+    for (auto key : {"petEnabled","petFollow","petOpening","petTopmost"})
+        initial.insert(key, settings.value(key,true).toBool());
+    for (auto key : {"petDesktop","petRoam"}) initial.insert(key,settings.value(key,false).toBool());
+    initial.insert("petCharacter",qBound(0,settings.value("petCharacter",4).toInt(),4));
+    initial.insert("petSize",qBound(0,settings.value("petSize",2).toInt(),2));
+    for (auto key : {"petX","petY"}) initial.insert(key,settings.value(key,-2147483647).toInt());
     engine.setInitialProperties(initial);
     engine.load(QUrl(QStringLiteral("qrc:/qml/Main.qml")));
     if (engine.rootObjects().isEmpty())
