@@ -20,9 +20,9 @@ Item {
         prompt.insert(prompt.cursorPosition,"\n[" + sessions.current.address + "]\n" + text + "\n")
         prompt.forceActiveFocus()
     }
-    function submit(permission, target) {
+    function submit(permission, target, folder, level) {
         if (!assistantChat.send(prompt.text,assistantChat.models[modelBox.index] || "",
-                                ["","low","medium","high"][effort.index],target || null,permission || 0)) return
+                                ["","low","medium","high"][effort.index],target || null,permission || 0,folder || "",level || 0)) return
         prompt.clear()
         chat.positionViewAtEnd()
     }
@@ -95,43 +95,90 @@ Item {
     }
     Tool {
         id: grant; y: 45; width: 102; anchors.right: parent.right; anchors.rightMargin: 10
-        label: "关联发送"; hint: "仅本轮允许 AI 访问选定的终端。普通发送不会授权。"
+        label: "关联发送"; hint: "仅本轮允许 AI 访问终端或本地工作区。普通发送不会授权。"
         enabled: page.canSend && !assistantChat.busy
-                 && sessions.selected >= 0 && root.terminalSession.connected
         opacity: enabled ? 1 : 0.45
         onClicked: {
-            access.bound = sessions.current
+            access.bound = sessions.selected >= 0 && root.terminalSession.connected ? sessions.current : null
+            access.folder = ""
+            terminalMode.index = 0
+            folderMode.index = 0
             access.open()
         }
     }
     Popup {
         id: access
         property var bound: null
+        property string folder: ""
         parent: Overlay.overlay; anchors.centerIn: parent
-        width: 460; height: details.implicitHeight+96; padding: 18
+        width: Math.min(parent.width-16,520); height: options.implicitHeight+40; padding: 20
         modal: true; focus: true
-        onClosed: bound = null
+        onClosed: { bound = null; folder = "" }
         Connections {
             target: access.bound
             function onStateChanged() { if (!access.bound || !access.bound.connected) access.close() }
         }
-        function sendWith(level) {
-            if (bound && bound.connected && bound === sessions.current)
-                page.submit(level,bound)
-            close()
-        }
         background: Rectangle { color: theme.panel; radius: 10; border.color: theme.border }
-        Text {
-            id: details; width: parent.width; wrapMode: Text.WrapAnywhere
-            color: theme.ink; textFormat: Text.PlainText; lineHeight: 1.25
-            text: "仅本轮关联终端  " + (access.bound ? access.bound.address : "") +
-                  "\n\n只读允许 AI 获取终端输出和屏幕内容，可能包含敏感信息。读写还允许直接发送命令、文本和按键。切换标签不会改变授权目标。"
-        }
-        Row {
-            anchors.bottom: parent.bottom
-            Tool { label: "取消"; width: 112; onClicked: access.close() }
-            Tool { label: "只读并发送"; primary: true; width: 156; onClicked: access.sendWith(1) }
-            Tool { label: "读写并发送"; width: 156; onClicked: access.sendWith(2) }
+        Column {
+            id: options; width: parent.width; spacing: 14
+            Text { text: "本轮访问权限"; color: theme.ink; font.pixelSize: 19 }
+            Row {
+                width: parent.width; spacing: 12
+                ConnectionChoice {
+                    id: terminalMode; width: (parent.width-12)/2; label: "当前终端"
+                    model: ["不关联","只读","读写"]
+                    enabled: !!access.bound
+                }
+                ConnectionChoice {
+                    id: folderMode; width: terminalMode.width; label: "本地工作区"
+                    model: ["不关联","只读","读写文件","读写并执行命令"]
+                }
+            }
+            Text {
+                width: parent.width; wrapMode: Text.WrapAnywhere; color: theme.muted
+                textFormat: Text.PlainText
+                text: access.bound ? "终端  "+access.bound.address : "当前没有已连接的终端"
+            }
+            Row {
+                width: parent.width; spacing: 8
+                Tool { label: "选择目录"; selected: true; width: 100
+                    onClicked: {
+                        var path=assistantChat.chooseWorkspace()
+                        if (path && access.visible) {
+                            access.folder=path
+                            folderMode.index=1
+                        }
+                    }
+                }
+                Text {
+                    width: parent.width-108; anchors.verticalCenter: parent.verticalCenter
+                    color: theme.ink; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere
+                    text: access.folder || "选择目录后默认只读"
+                }
+            }
+            Text {
+                width: parent.width; color: folderMode.index===3 ? theme.accent : theme.ink
+                wrapMode: Text.Wrap; lineHeight: 1.25
+                text: "只读允许向 AI 提供所选终端的输出或目录中的文件。终端读写可直接发送命令和按键。"+
+                      (folderMode.index>=2 ? "文件读写包括修改和删除。" : "")+
+                      (folderMode.index===3 ? "命令会以当前 Windows 用户身份运行，可能影响目录以外的文件。" : "")+
+                      "本轮结束后撤权，已发送的内容可能保留在服务端。"
+            }
+            Row {
+                width: parent.width
+                Tool { label: "取消"; width: parent.width/2; onClicked: access.close() }
+                Tool {
+                    width: parent.width/2; primary: enabled
+                    label: "确认并发送"
+                    enabled: page.canSend && !assistantChat.busy && (terminalMode.index>0 || folderMode.index>0)
+                             && (!folderMode.index || !!access.folder)
+                             && (!terminalMode.index || (access.bound && access.bound.connected && access.bound === sessions.current))
+                    onClicked: {
+                        page.submit(terminalMode.index,access.bound,access.folder,folderMode.index)
+                        access.close()
+                    }
+                }
+            }
         }
     }
     Text {

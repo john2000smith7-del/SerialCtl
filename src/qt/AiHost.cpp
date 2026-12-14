@@ -1,6 +1,7 @@
 // One CodexSession per helper. The native session owns protocol framing and
 // network workers. Connection secrets are only accepted on the private pipe.
 #include "CodexSession.h"
+#include "LocalWorkspace.h"
 #include "Win32Helpers.h"
 #include <condition_variable>
 #include <iostream>
@@ -18,6 +19,33 @@ void publish(const Json& message) {
     static std::mutex writer;
     std::lock_guard<std::mutex> lock(writer);
     std::cout << line << std::endl;
+}
+
+// One disposable process per authorized turn. Neither the root nor the
+// access mode can be selected or changed by model-supplied tool arguments.
+int workspaceMain() {
+    LocalWorkspaceService service;
+    std::string line,error;
+    if (!std::getline(std::cin,line) || line.size()>128*1024) return 2;
+    auto config=Json::parse(line,nullptr,false);
+    if (!config.is_object() || !config["root"].is_string() || !config["readOnly"].is_boolean()) return 2;
+    const bool active=service.Configure(true,wide(config["root"].get<std::string>()),config["readOnly"].get<bool>(),error);
+    while (std::getline(std::cin,line)) {
+        if (line.size()>2*1024*1024) return 2;
+        auto request=Json::parse(line,nullptr,false);
+        if (!request.is_object() || !request["args"].is_object() || !request["method"].is_string()) return 2;
+        auto method=request["method"].get<std::string>();
+        if (method.rfind("workspace.",0)!=0) return 2;
+        if (method=="workspace.exec" && !config.value("allowExec",false)) {
+            publish({{"ok",false},{"error","Command execution was not authorized"}});
+            continue;
+        }
+        try {
+            if (!active) publish({{"ok",false},{"error",error}});
+            else publish(service.ExecuteTool(method,request["args"]));
+        } catch (const std::exception& e) { publish({{"ok",false},{"error",e.what()}}); }
+    }
+    return 0;
 }
 
 class Host {
@@ -93,7 +121,8 @@ public:
 };
 }
 
-int main() {
+int main(int argc,char** argv) {
+    if (argc==2 && std::string(argv[1])=="--workspace") return workspaceMain();
     Host host;
     std::string line;
     while (std::getline(std::cin,line)) {

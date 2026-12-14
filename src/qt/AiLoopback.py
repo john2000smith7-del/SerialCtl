@@ -41,6 +41,24 @@ class Gateway(BaseHTTPRequestHandler):
             payload = json.loads(body)
             turns = payload["input"]
             outputs = [row["output"] for row in turns if row.get("type") == "function_call_output"]
+            scope = re.search(rb"qt-files-([0123])", body)
+            if scope:
+                level = int(scope[1])
+                calls = [("read_file", dict(path="test.txt")),
+                         ("read_file", dict(path="../outside.txt")),
+                         ("write_file", dict(path="result.txt", content="updated")),
+                         ("exec", dict(command="echo qt-local-check"))]
+                if len(outputs)<len(calls):
+                    name, args = calls[len(outputs)]
+                    emit("response.output_item.done", item=dict(type="function_call", name="mcp_workspace_"+name,
+                         call_id=f"files_{len(outputs)}", arguments=json.dumps(args)))
+                else:
+                    correct = (("local-document" in outputs[0]) == (level>0)
+                               and "private-outside" not in outputs[1]
+                               and ("qt-local-check" in outputs[3]) == (level==3))
+                    emit("response.output_text.delta", delta="files-pass" if correct else "files-fail")
+                emit("response.completed", response={"status":"completed"})
+                return
             if b"test-image" in body:
                 images = [part.get("image_url") for row in turns if isinstance(row.get("content"),list)
                           for part in row["content"] if part.get("type")=="input_image"]

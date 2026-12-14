@@ -10,6 +10,7 @@
 #include "AiTerminal.h"
 #include "AiImages.h"
 #include "AiRecent.h"
+#include "AiWorkspace.h"
 #include <QFileDialog>
 #include <QThread>
 #include <memory>
@@ -46,6 +47,7 @@ class AiController : public QAbstractListModel {
     PetController& pet_;
     bool active_ = false, ready_ = false, busy_ = false, closing_ = false, stopping_ = false;
     AiTerminal terminal_;
+    AiWorkspace workspace_;
     QProcess worker_;
 
     void status(const QString& text, pet::Activity activity) {
@@ -56,6 +58,7 @@ class AiController : public QAbstractListModel {
     void reset() {
         active_ = ready_ = busy_ = closing_ = stopping_ = false;
         terminal_.release();
+        workspace_.release();
         restoring_={};
         verification_.clear();
         requests_.clear();
@@ -117,6 +120,7 @@ class AiController : public QAbstractListModel {
     }
     void finish(QString text,pet::Activity activity) {
         terminal_.release();
+        workspace_.release();
         busy_=stopping_=false;
         task_.clear();
         status(text,activity);
@@ -226,7 +230,15 @@ class AiController : public QAbstractListModel {
                        {"result",QJsonObject{{"error","Inactive AI turn"}}}});
                 return;
             }
-            append("notice",event["tool"].toString()+"  "+terminal_.label());
+            const auto name=event["tool"].toString();
+            if (name.startsWith("mcp_workspace_")) {
+                const auto args=event["arguments"].toObject();
+                const auto detail=name=="mcp_workspace_exec" ? args["command"].toString() : args["path"].toString();
+                append("notice",name+"  "+detail.left(4096));
+                pet_.activity(pet::Activity::Thinking);
+                return workspace_.dispatch(event);
+            }
+            append("notice",name+"  "+terminal_.label());
             pet_.activity(pet::Activity::Working);
             terminal_.dispatch(event);
             return;
@@ -267,6 +279,19 @@ public:
         connect(&terminal_,&AiTerminal::revoked,this,[this]{
             append("notice",tr("本轮绑定的终端已断开，授权已撤销"));
             emit changed();
+        });
+        connect(&workspace_,&AiWorkspace::finished,this,[this](QJsonValue id,QJsonObject result,bool ok){
+            if (!active_ || closing_) return;
+            if (result["code"]=="LOCAL_WORKSPACE_READ_ONLY") append("notice",tr("工作区仅授权读取，已拒绝修改"));
+            else if (result["code"]=="INVALID_PATH") append("notice",tr("工作区路径无效或超出授权目录"));
+            else if (!ok) append("notice",result["error"].toString(tr("工作区操作失败")));
+            else if (result.contains("exitCode")) {
+                const auto output=result["stdout"].toString()+result["stderr"].toString();
+                append("notice",tr("执行退出码 %1").arg(result["exitCode"].toInt())+"\n"+
+                       output.left(8192)+(output.size()>8192 || result["truncated"].toBool() ? tr("\n输出已截断") : QString()));
+            }
+            else append("notice",tr("工作区操作完成"));
+            if (!write({{"op","reply"},{"requestId",id},{"ok",ok},{"result",result}})) close();
         });
         connect(&terminal_,&AiTerminal::finished,this,[this](QJsonValue id,QJsonValue result,bool ok) {
             if (!active_ || closing_) return;
@@ -395,6 +420,7 @@ public:
         if (!active_ || closing_) return;
         closing_=true;
         terminal_.release();
+        workspace_.release();
         ready_=busy_=false;
         verification_.clear();
         write({{"op","close"}});
@@ -449,7 +475,13 @@ public:
         loader->start();
         emit changed();
     }
-    Q_INVOKABLE bool send(QString text,QString model,QString effort,TerminalSession* target=nullptr,int permission=0) {
+    Q_INVOKABLE QString chooseWorkspace() {
+        if (!ready_ || busy_) return {};
+        return QFileDialog::getExistingDirectory(nullptr,tr("选择本轮允许访问的本地工作区"));
+    }
+    Q_INVOKABLE bool send(QString text,QString model,QString effort,TerminalSession* target=nullptr,
+                          int permission=0,QString folder=QString(),int access=0) {
+        if (access<0 || access>3 || (access && folder.trimmed().isEmpty())) return false;
         if (!ready_ || busy_ || current_<0 || loadingImages()) return false;
         if (text.trimmed().isEmpty()) {
             if (images().isEmpty()) return false;
@@ -472,8 +504,17 @@ public:
             payload+="\n\n[SerialCtl associated terminal session: "+terminal_.id()+
                      (permission==2 ? "; read/write enabled for this turn only.]" : "; read only for this turn.]");
         }
+        if (access) {
+#ifndef Q_OS_WIN
+            if (folder.startsWith('/')) folder="Z:"+folder;
+#endif
+            workspace_.bind(folder,access);
+            payload+="\n\n[SerialCtl active workspace: Windows local, this turn only. Use mcp_workspace_* with relative paths. ";
+            payload+=access==1 ? "Read only.]" : access==2 ? "File read/write, no execution.]" : "File read/write and execution.]";
+        }
         if (!request("send",{{"conversationId",chat.id},{"text",payload},{"imageDataUrls",chat.images.urls()},{"defaultModel",model},{"effort",effort},{"cwd",cwd_}})) {
             terminal_.release();
+            workspace_.release();
             return false;
         }
         if (chat.rows.isEmpty() && chat.title==tr("新对话 %1").arg(current_+1)) chat.title=text.simplified().left(28);
@@ -481,6 +522,7 @@ public:
         remembered_=false;
         const auto names=images();
         append("user",names.isEmpty() ? text : text+"\n"+tr("图片  ")+names.join(" · "));
+        if (access) append("notice",tr("本轮工作区授权  ")+workspace_.label());
         if (permission) append("notice",tr("本轮终端授权  ")+terminal_.label());
         status(tr("正在思考…"),pet::Activity::Thinking);
         return true;
@@ -489,6 +531,7 @@ public:
         if (!ready_ || !busy_ || stopping_ || current_<0 || !restoring_.isEmpty() || requests_.values().contains("compact") || requests_.values().contains("new")) return;
         stopping_=true;
         terminal_.release();
+        workspace_.release();
         status(tr("正在停止…"),pet::Activity::Stopped);
         stopRequest();
     }

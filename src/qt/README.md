@@ -71,9 +71,11 @@ AI 页通过 serialctl-ai.exe 复用 CodexSession、GatewayAiClient 与 CodexCli
 
 网关模式可点击“加图片”或将本地图片拖入输入区。每条最多 8 张、单张最大 8 MiB、合计最大 16 MiB。支持 PNG、JPEG、GIF、WebP 和 BMP。选中时将原文件内容读入当前对话的内存草稿，点击附件即可移除，发送时连同图片内的元数据一起提交。请预先清除敏感信息。模型是否支持图片取决于实际服务。SSH、CLI 和普通文件附件仍待迁移。
 
-实时终端可显示当前选中会话，选中终端文字后用“引用选区”插入输入框，发送前请检查内容。普通发送和 Ctrl+Enter 均不授权终端。点击“关联发送”后核对目标，再选择只读或读写。只读允许列出该会话、读取输出和 VT 屏幕、等待新输出。读写额外允许直接提交命令、文本和按键。队列接收不能证明设备已执行。授权仅限本轮对话中的 SerialCtl 终端工具，切换会话不会改变目标，断线、停止或结束后失效。此前已发送的内容可能保留在服务端上下文中。CLI 自身的账户权限不受此开关控制。电源恢复和引导操作暂未启用。
+实时终端可显示当前选中会话，选中终端文字后用“引用选区”插入输入框，发送前请检查内容。普通发送和 Ctrl+Enter 均不授权终端或工作区。点击“关联发送”后核对目标，再选择只读或读写。只读允许列出该会话、读取输出和 VT 屏幕、等待新输出。读写额外允许直接提交命令、文本和按键。队列接收不能证明设备已执行。授权仅限本轮对话中的 SerialCtl 终端工具，切换会话不会改变目标，断线、停止或结束后失效。此前已发送的内容可能保留在服务端上下文中。CLI 自身的账户权限不受此开关控制。电源恢复和引导操作暂未启用。
 
-qt_ai_loopback 用本地 HTTP 测试服务和两个 Telnet 回环端点验证流式中文回复、会话隔离、取消、敏感配置排除、默认拒绝、只读拒写、目标隔离、屏幕与增量观察、停止和断线撤权。
+“关联发送”可以同时为本轮指定一个本地 Windows 文件夹。选择目录后默认只读，可列目录、检索和读取文件。选“读写文件”还可创建、编辑、移动和删除文件。只有“读写并执行命令”会开放 workspace.exec，命令以当前用户身份运行，工作目录不构成操作系统隔离。AI 可收到授权范围内的文件内容，发送前请检查隐私。该权限仅影响 SerialCtl 本地工作区工具，不改变 SSH 或 CLI 账号权限。
+
+qt_ai_loopback 用本地 HTTP 测试服务和两个 Telnet 回环端点验证流式中文回复、会话隔离、取消、敏感配置排除、默认拒绝、只读拒写、目标隔离、屏幕与增量观察、停止和断线撤权。另在临时目录验证越界读取拒绝、只读拒写、写入回读、命令授权和撤权。
 
 ## IT6332A 电源
 
@@ -171,7 +173,7 @@ cmake --build build/qt
   x86_64-w64-mingw32-g++ -static -std=c++17 -D_WIN32_WINNT=0x0601 \
     -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN \
     -Iai -Imcp -Iplatform -Iconnections -Iapp -I../third_party/json \
-    qt/AiHost.cpp ai/{CodexClient,GatewayAiClient}.cpp mcp/McpProtocol.cpp \
+    qt/AiHost.cpp ai/{CodexClient,GatewayAiClient,LocalWorkspace}.cpp mcp/McpProtocol.cpp \
     connections/{PasswordPipe,PuttyHostKey,ChildProcess}.cpp -lwinhttp -lws2_32 -ladvapi32 -lole32 -lcrypt32 -lshell32 \
     -o ../build/qt/serialctl-ai.exe
   x86_64-w64-mingw32-g++ -static -std=c++17 -municode -D_WIN32_WINNT=0x0601 \

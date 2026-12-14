@@ -142,6 +142,26 @@ int main(int argc,char** argv) {
     CHECK(ai.rowCount()==1 && ai.index(0).data(Qt::UserRole+1).toString().contains("没有此前的上下文"));
     CHECK(ai.images().isEmpty() && ai.terminalLabel().isEmpty());
     CHECK(ai.editRecent(0,"",true) && !ai.recent().contains("历史记录测试"));
+    auto root=dir.filePath("workspace");
+    CHECK(QDir().mkpath(root));
+    QFile outside(dir.filePath("outside.txt")), input(root+"/test.txt"), output(root+"/result.txt");
+    CHECK(outside.open(QIODevice::WriteOnly) && outside.write("private-outside")==15);
+    CHECK(input.open(QIODevice::WriteOnly) && input.write("local-document")==14);
+    outside.close();
+    input.close();
+    for (int level : {1,2,3,0}) {
+        ai.newChat();
+        CHECK(waitFor([&]{ return !ai.busy(); }));
+        CHECK(ai.send("qt-files-"+QString::number(level),"fixture","low",nullptr,0,root,level));
+        CHECK(waitFor([&]{ return !ai.busy(); },18000));
+        CHECK(ai.index(ai.rowCount()-1).data(Qt::UserRole+1).toString()=="files-pass");
+        CHECK(output.exists()==(level>=2));
+        if (level>=2) {
+            CHECK(output.open(QIODevice::ReadOnly) && output.readAll()=="updated");
+            output.close();
+            CHECK(output.remove());
+        }
+    }
     ai.close();
     CHECK(waitFor([&]{ return !ai.active(); }));
     QFile file(settings.fileName());
@@ -152,5 +172,5 @@ int main(int argc,char** argv) {
     settings.setValue("ai/recent",QByteArray("invalid"));
     isolated.load({{"mode",1}});
     CHECK(!isolated.update("thread") && settings.value("ai/recent").toByteArray()=="invalid");
-    qInfo()<<"PASS Qt AI gateway, Unicode stream, conversation isolation, stop, secret excluded, device access and revocation, gateway image snapshot and isolation, history reconnect, rename and removal";
+    qInfo()<<"PASS Qt AI gateway, Unicode stream, conversation isolation, stop, secret excluded, device access and revocation, gateway image snapshot and isolation, history reconnect, rename and removal, workspace permissions";
 }
