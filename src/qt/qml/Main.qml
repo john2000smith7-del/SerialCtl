@@ -91,6 +91,7 @@ ApplicationWindow {
     property int preferredLeft: 178
     property real progress: (collapsed || autoCollapse) ? 1 : 0
     readonly property TerminalSession terminalSession: sessions.current
+    property bool aiVisible: false
     property bool powerVisible: false
     property bool busy: terminalSession.connected || terminalSession.connecting
     readonly property bool narrow: width < 840
@@ -125,10 +126,15 @@ ApplicationWindow {
                     compact: root.narrow
                     width: compact ? 48 : [96,94,108,100,94,84,94][index]
                     height: 36
-                    enabled: index <= 4
-                    selected: index === 4 && (root.powerVisible || !!powerController.state.connected)
+                    enabled: index <= 5
+                    selected: index === 5 ? root.aiVisible : index === 4 && (root.powerVisible || !!powerController.state.connected)
                     onClicked: {
-                        if (index === 4) {
+                        if (index === 5) {
+                            root.powerVisible = false
+                            root.aiVisible = !root.aiVisible
+                            if (!root.aiVisible) root.focusTerminal()
+                        } else if (index === 4) {
+                            root.aiVisible = false
                             root.powerVisible = !root.powerVisible
                             if (!root.powerVisible) root.focusTerminal()
                         } else if (index < 3) dialog.showFor(index)
@@ -339,6 +345,12 @@ ApplicationWindow {
     }
     Rectangle {
         id: center
+        AiPane {
+            id: assistantPane
+            visible: root.aiVisible
+            x: 1; y: 1; width: parent.width-2
+            height: visible ? parent.height-(monitor && sessions.selected >= 0 ? Math.max(120,parent.height*0.29) : 2) : 0
+        }
         PowerPane {
             id: supply
             visible: root.powerVisible
@@ -355,7 +367,7 @@ ApplicationWindow {
         color: theme.field
         Item {
             anchors.fill: parent
-            anchors.topMargin: supply.height
+            anchors.topMargin: supply.height + assistantPane.height
             clip: true
             Image {
                 visible: theme.christmas

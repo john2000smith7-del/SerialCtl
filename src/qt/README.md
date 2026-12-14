@@ -3,7 +3,7 @@
 对照 [V2.0.32 Win32 运行基线](../../docs/reviews/V2.0.32-christmas-theme/win32-baseline-review.md) 开发。独立 CMake 入口，原 Win32 目标、发布和升级流程保持原样。
 
 - Qt 5.15 使用软件场景图。QRC 内嵌 QML、原工具栏图标、节日装饰及全部 7 张内置宠物图集。默认圣诞主题，依次切换到深色、浅色、圣诞。正常退出后记住主题和侧栏状态。
-- 齿轮菜单或右键宠物打开“宠物设置”。首次在窗口内显示红围巾送花猫，支持切换五个内置角色、动作演示、三档大小、隐藏、开场、桌面悬浮、置顶和自由走动。单击互动，悬浮时拖动定位，双击返回主窗口。退出后保存偏好与位置。当前未接入实际 AI 任务，跟随状态默认为离线。qt_pet_atlases 检查图集读取、开场时序与 54 个动作的帧索引。
+- 齿轮菜单或右键宠物打开“宠物设置”。首次在窗口内显示红围巾送花猫，支持切换五个内置角色、动作演示、三档大小、隐藏、开场、桌面悬浮、置顶和自由走动。单击互动，悬浮时拖动定位，双击返回主窗口。退出后保存偏好与位置。启用跟随后响应 AI 连接、思考、回复、完成和停止事件。qt_pet_atlases 检查图集读取、开场时序与 54 个动作的帧索引。
 - 左侧连接列表与中间终端支持多个 SSH、Telnet、本地串口、远程共享串口和 CMD 会话。后台进程直接编译原 PlinkConnection（同 Win32 Telnet 入口）、QueuedConnection 和解码器。Qt 通过 QProcess 管道传输数据和网格大小，终端直接使用 TerminalModel。Telnet 明文传输，请在可信测试网络使用。
 - 每个会话保留独立的日志、滚动位置、选区与编辑状态。切换会话时停止原会话尚未提交的命令。断开后仍可浏览历史，使用重新连接按钮可在原位置恢复会话。全部断开后再次点击可关闭全部条目。
 - 本地 CMD 复用 CmdConnection、CmdConsoleBridge、CmdLineEditor 和 SessionService::CmdBatch。Enter 提交整行，上下方向键浏览历史。多行粘贴在校验完整批次及尾行后提交完整行，未换行的尾部保留为草稿。实际执行环境为启动用户的本地 cmd.exe。
@@ -62,6 +62,12 @@
 - 发送时选择已有文件，接收时指定新文件名，已有文件不会被覆盖。RAW 和 XMODEM 可设置 0 至 4 GiB 的接收长度。RAW 长度为 0 时手动结束接收，XMODEM 长度为 0 时可能保留填充字节。取消无法撤回已发送的字节，非空接收残片按原引擎规则保存。
 - serialctl-telnet.exe 同时提供 --xfer-engine 工作进程，Qt 使用该程序的绝对路径调用原生引擎。无需另行部署 Win32 主程序。
 - 在下文的专用共享串口回环环境，同时设置 SERIALCTL_TEST_SHARED=1 和 SERIALCTL_TEST_XFER=1。qt_session_list 将通过两个独立的会话辅助进程互传二进制文件，校验四种协议的接收字节、手动结束 RAW、拒绝覆盖、取消和恢复输入。模拟服务只供隔离测试。
+
+## AI 对话
+
+AI 页通过 serialctl-ai.exe 复用 CodexSession、GatewayAiClient 与 CodexClient。显式连接后才提交配置，Qt 仅保存成功连接的非密钥设置。远程 SSH 的主机指纹由用户确认。本地 CLI 和远程服务使用原账号权限，连接前需核对工作目录。网关支持获取模型列表、流式输出、选择推理强度和停止。Ctrl+Enter 发送，切换到其他页面后会话仍保留。当前历史仅在本次连接内有效。再次连接会清除旧对话。
+
+实时终端可显示当前选中会话，选中终端文字后用“引用选区”插入输入框，发送前请检查内容。当前版本不自动提交终端内容，未授权的工具请求会明确返回失败。工作区和设备操作仍在迁移。qt_ai_loopback 用本地 HTTP 测试服务验证流式中文回复、会话隔离、取消及敏感配置不落盘。
 
 ## IT6332A 电源
 
@@ -155,6 +161,12 @@ cmake --build build/qt
     logging/{SessionLogger,OperationAuditLogger}.cpp network/{WebSocket,GatewayClient,ApiServer}.cpp \
     connections/{NetworkConnect,ChildProcess}.cpp -lws2_32 -lshell32 -ladvapi32 -lole32 -lcrypt32 \
     -o ../build/qt/serialctl-power.exe
+  x86_64-w64-mingw32-g++ -static -std=c++17 -D_WIN32_WINNT=0x0601 \
+    -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN \
+    -Iai -Imcp -Iplatform -Iconnections -Iapp -I../third_party/json \
+    qt/AiHost.cpp ai/{CodexClient,GatewayAiClient}.cpp mcp/McpProtocol.cpp \
+    connections/{PasswordPipe,PuttyHostKey,ChildProcess}.cpp -lwinhttp -lws2_32 -ladvapi32 -lole32 -lcrypt32 -lshell32 \
+    -o ../build/qt/serialctl-ai.exe
   x86_64-w64-mingw32-g++ -static -std=c++17 -municode -D_WIN32_WINNT=0x0601 \
     -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN -Iapp -Iplatform \
     qt/WineDocument.cpp app/CommandDocument.cpp -lole32 -o ../build/qt/serialctl-document.exe

@@ -343,13 +343,18 @@ void TerminalView::paint(QPainter* p) {
     }
 }
 
-void TerminalView::copy() {
-    if (!start_ || !end_) return;
+QString TerminalView::selectionText() const {
+    if (!session_ || !start_ || !end_) return {};
     auto first = session_->model().LocateAnchor(*start_);
     auto last = session_->model().LocateAnchor(*end_);
     if (first > last) std::swap(first, last);
     const auto text = session_->model().SelectedText(first.first, first.second, last.first, last.second);
-    if (!text.empty()) QGuiApplication::clipboard()->setText(QString::fromStdWString(text));
+    return QString::fromStdWString(text);
+}
+
+void TerminalView::copy() {
+    const auto text = selectionText();
+    if (!text.isEmpty()) QGuiApplication::clipboard()->setText(text);
 }
 
 void TerminalView::paste() {

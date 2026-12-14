@@ -35,6 +35,7 @@ public:
     Q_INVOKABLE void openLogFolder();
     Q_INVOKABLE void paste();
     Q_INVOKABLE void copy();
+    Q_INVOKABLE QString selectionText() const;
     TerminalSession* session() const { return session_; }
     bool dark() const { return dark_; }
     void setSession(TerminalSession* session);

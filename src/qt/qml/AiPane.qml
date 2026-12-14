@@ -1,0 +1,162 @@
+import QtQuick 2.15
+import QtQuick.Controls 2.15
+
+Item {
+    id: page
+    clip: true
+    readonly property bool compact: width < 560
+    property bool monitor: false
+    property var drafts: ({})
+    property int lastChat: -1
+    AiConnection { id: connection }
+    onVisibleChanged: if (visible && assistantChat.connected) prompt.forceActiveFocus()
+    function quote() {
+        var view = terminals.itemAt(sessions.selected)
+        var text = view ? view.selectionText() : ""
+        if (!text) { statusPopup.show("请先选中终端中的文字"); return }
+        prompt.insert(prompt.cursorPosition,"\n[" + sessions.current.address + "]\n" + text + "\n")
+        prompt.forceActiveFocus()
+    }
+    function submit() {
+        if (!assistantChat.send(prompt.text,assistantChat.models[modelBox.index] || "",
+                                ["","low","medium","high"][effort.index])) return
+        prompt.clear()
+        chat.positionViewAtEnd()
+    }
+    Connections {
+        target: assistantChat
+        function onUpdated() {
+            if (chat.atYEnd || !chat.moving && chat.contentY + chat.height >= chat.contentHeight-64)
+                Qt.callLater(function(){ chat.positionViewAtEnd() })
+        }
+        function onChanged() {
+            if (assistantChat.current !== page.lastChat) {
+                if (page.lastChat >= 0) page.drafts[page.lastChat] = prompt.text
+                if (assistantChat.current < 0) page.drafts = ({})
+                if (page.lastChat >= 0) prompt.text = page.drafts[assistantChat.current] || ""
+                page.lastChat = assistantChat.current
+                history.index = page.lastChat
+                Qt.callLater(function(){ chat.positionViewAtEnd() })
+            }
+            if (assistantChat.verification.fingerprint) identity.open()
+            else identity.close()
+        }
+    }
+    Popup {
+        id: identity
+        parent: Overlay.overlay; anchors.centerIn: parent
+        width: 460; height: identityText.implicitHeight+100; padding: 18
+        modal: true; focus: true; closePolicy: Popup.NoAutoClose
+        background: Rectangle { color: theme.panel; radius: 10; border.color: theme.border }
+        Text {
+            id: identityText; width: parent.width; wrapMode: Text.WrapAnywhere
+            color: theme.ink; textFormat: Text.PlainText
+            text: "请核对 AI 服务器主机密钥\n" + (assistantChat.verification.host||"") +
+                  "\n原指纹  " + (assistantChat.verification.old||"首次连接") +
+                  "\n新指纹  " + (assistantChat.verification.fingerprint||"")
+        }
+        Row {
+            anchors.bottom: parent.bottom
+            Tool { label: "取消"; width: 212; onClicked: assistantChat.verify(false) }
+            Tool { label: "确认指纹"; primary: true; width: 212; onClicked: assistantChat.verify(true) }
+        }
+    }
+    Row {
+        id: bar; x: 12; y: 10; spacing: 4
+        Tool { label: assistantChat.active ? "断开" : "连接 AI"; width: 82; selected: true
+            onClicked: assistantChat.active ? assistantChat.close() : connection.open() }
+        Tool { label: "新对话"; width: 76; enabled: assistantChat.connected && !assistantChat.busy
+            opacity: enabled ? 1 : 0.45; onClicked: assistantChat.newChat() }
+        ConnectionChoice {
+            id: history; y: 2; width: Math.max(94,Math.min(208,page.width-314)); label: ""
+            visible: page.width >= 350
+            onModelChanged: Qt.callLater(function(){ history.index = assistantChat.current })
+            model: assistantChat.history; enabled: !assistantChat.busy
+            input.onActivated: assistantChat.select(index)
+        }
+        Tool { width: 88; label: "实时终端"; selected: page.monitor; visible: page.width >= 435
+            onClicked: page.monitor = !page.monitor }
+    }
+    Tool { y: 10; anchors.right: parent.right; anchors.rightMargin: 10; label: "×"; hint: "返回终端"
+        onClicked: { root.aiVisible = false; root.focusTerminal() } }
+    Text {
+        id: state; x: 18; y: 49; width: parent.width-36; font.pixelSize: 13
+        elide: Text.ElideRight; textFormat: Text.PlainText; color: assistantChat.connected ? theme.accent : theme.muted
+        text: assistantChat.status + (page.monitor ? "  ·  " + (root.terminalSession.address || "未选择终端") : "")
+        ToolTip.visible: stateHover.containsMouse && truncated
+        ToolTip.text: text
+        MouseArea { id: stateHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+    }
+    ListView {
+        id: chat; clip: true; spacing: 10; x: 12; width: parent.width-24
+        anchors.top: state.bottom; anchors.topMargin: 10
+        anchors.bottom: editor.top; anchors.bottomMargin: 8
+        model: assistantChat
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ScrollBar {}
+        delegate: Item {
+            width: chat.width-12; height: bubble.height
+            readonly property bool mine: speaker === "user"
+            Rectangle {
+                id: bubble
+                width: parent.width * (parent.mine ? 0.88 : 1)
+                x: parent.mine ? parent.width-width : 0
+                height: contents.implicitHeight+20
+                color: parent.mine ? theme.raised : theme.panel; radius: 10
+                Column {
+                    id: contents
+                    width: parent.width-24; x: 12; y: 9; spacing: 6
+                    Text { color: theme.accent; font.pixelSize: 12
+                        text: speaker === "user" ? "我" : speaker === "assistant" ? "AI" : speaker === "thinking" ? "思考" : "提示" }
+                    TextEdit {
+                        width: parent.width; readOnly: true; selectByMouse: true
+                        wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText; text: body
+                        color: speaker === "thinking" ? theme.muted : theme.ink
+                        font.family: uiFontFamily; font.pixelSize: 15
+                    }
+                }
+            }
+        }
+        Column {
+            anchors.centerIn: parent; width: parent.width-20; spacing: 10
+            visible: chat.count===0
+            Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 20; color: theme.ink
+                text: assistantChat.connected ? "新对话" : "AI 助手" }
+            Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap; color: theme.muted
+                text: assistantChat.connected ? "终端选区可插入草稿，发送前请检查内容。" : "选择 API 网关、远程 SSH 或本地 CLI 进行连接" }
+        }
+    }
+    Rectangle {
+        id: editor; x: 12; width: parent.width-24; height: Math.max(108,Math.min(158,page.height*0.29))
+        anchors.bottom: parent.bottom; anchors.bottomMargin: 10
+        radius: 12; color: theme.field; border.color: prompt.activeFocus ? theme.accent : theme.border
+        ScrollView {
+            anchors.fill: parent; anchors.margins: 6; anchors.bottomMargin: 48; clip: true
+            TextArea {
+                id: prompt; wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText; selectByMouse: true
+                color: theme.ink; placeholderTextColor: theme.muted; placeholderText: "输入消息，Ctrl+Enter 发送"
+                font.pixelSize: 15; font.family: uiFontFamily; background: null
+                Keys.onPressed: {
+                    if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ControlModifier)) {
+                        event.accepted = true
+                        page.submit()
+                    }
+                }
+            }
+        }
+        Row {
+            x: 8; y: parent.height-38; spacing: 6
+            ConnectionChoice { id: modelBox; width: Math.min(220,editor.width-(page.compact ? 196 : 300)); label: ""
+                model: assistantChat.models; enabled: !assistantChat.busy }
+            ConnectionChoice { id: effort; width: 98; label: ""; model: ["默认推理","低","中","高"]; visible: !page.compact }
+            Tool { y: -2; width: 92; label: "引用选区"; enabled: sessions.selected>=0
+                opacity: enabled ? 1 : 0.45; onClicked: page.quote() }
+        }
+        Tool {
+            width: 76; anchors.right: parent.right; anchors.rightMargin: 10; y: parent.height-40
+            label: assistantChat.busy ? "停止" : "发送"; primary: enabled
+            enabled: assistantChat.busy || (assistantChat.connected && !!prompt.text.trim())
+            onClicked: assistantChat.busy ? assistantChat.stop() : page.submit()
+        }
+    }
+}
