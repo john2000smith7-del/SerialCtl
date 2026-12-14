@@ -1,3 +1,4 @@
+#include "PowerController.h"
 #include "TftpController.h"
 #include "SessionList.h"
 #include "SftpDialogs.h"
@@ -72,8 +73,15 @@ int main(int argc, char** argv) {
     qmlRegisterUncreatableType<serialctl::qt::TerminalShortcuts>("SerialCtl", 1, 0, "TerminalShortcuts", "Owned by main");
     serialctl::qt::TerminalShortcuts keys(settings);
     serialctl::qt::TftpController tftp;
+    serialctl::qt::PowerController power;
+    using serialctl::qt::SerialSharing;
+    using serialctl::qt::PowerController;
+    QObject::connect(&sessions.sharing, &SerialSharing::powerMessage, &power, &PowerController::gateway);
+    QObject::connect(&sessions.sharing, &SerialSharing::stopped, &power, &PowerController::unshare);
+    QObject::connect(&power, &PowerController::gatewayReply, &sessions.sharing, &SerialSharing::powerReply);
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("tftp", &tftp);
+    engine.rootContext()->setContextProperty("powerController", &power);
     engine.rootContext()->setContextProperty(QStringLiteral("sftpDialogs"), &dialogs);
     engine.rootContext()->setContextProperty(QStringLiteral("notebook"), &notebook);
     engine.addImageProvider("utility", new UtilityIcons);

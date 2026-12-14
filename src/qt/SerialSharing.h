@@ -13,6 +13,7 @@ class SerialSharing : public QObject {
 public:
     SerialSharing();
     ~SerialSharing() override;
+    void powerReply(const QJsonObject& reply);
     void watch(TerminalSession* session);
     bool active() const { return port_ != 0; }
     bool pending() const { return pending_; }
@@ -23,6 +24,8 @@ public:
     Q_INVOKABLE void stop();
 signals:
     void changed();
+    void powerMessage(QJsonObject request);
+    void stopped();
 private:
     void sync(TerminalSession* session);
     void read();
@@ -33,7 +36,7 @@ private:
     QHash<QString, TerminalSession*> resources_;
     QString status_;
     int port_ = 0;
-    unsigned next_ = 0;
+    unsigned next_ = 0, generation_ = 0;
     bool pending_ = false;
 };
 }

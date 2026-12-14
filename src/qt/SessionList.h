@@ -11,6 +11,7 @@ class SessionList : public QAbstractListModel {
     Q_PROPERTY(QVariantList history READ history NOTIFY historyChanged)
     Q_PROPERTY(QString historyError READ historyError NOTIFY historyChanged)
     Q_PROPERTY(QStringList ports READ ports NOTIFY portsChanged)
+    Q_PROPERTY(QStringList portNames READ portNames NOTIFY portsChanged)
     Q_PROPERTY(bool scanning READ scanning NOTIFY portsChanged)
     Q_PROPERTY(QString scanError READ scanError NOTIFY portsChanged)
     Q_PROPERTY(QStringList sharedPorts READ sharedPorts NOTIFY sharedChanged)
@@ -32,6 +33,7 @@ public:
     Q_INVOKABLE void discoverShared(const QString& address);
     Q_INVOKABLE bool openShared(const QString& address, int index, bool all, int encoding, int ending, bool echo);
     QStringList ports() const { return labels_; }
+    QStringList portNames() const { return names_; }
     bool scanning() const { return scanning_; }
     QString scanError() const { return scanError_; }
     Q_INVOKABLE void refreshPorts();

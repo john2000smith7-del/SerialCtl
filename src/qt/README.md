@@ -62,6 +62,16 @@
 - serialctl-telnet.exe 同时提供 --xfer-engine 工作进程，Qt 使用该程序的绝对路径调用原生引擎。无需另行部署 Win32 主程序。
 - 在下文的专用共享串口回环环境，同时设置 SERIALCTL_TEST_SHARED=1 和 SERIALCTL_TEST_XFER=1。qt_session_list 将通过两个独立的会话辅助进程互传二进制文件，校验四种协议的接收字节、手动结束 RAW、拒绝覆盖、取消和恢复输入。模拟服务只供隔离测试。
 
+## IT6332A 电源
+
+工具栏的电源页使用独立 serialctl-power.exe 复用 PowerService 与 RemotePowerClient。每次启动默认锁定。输入原本机 Test 密码并确认后仍需手动连接，支持 RS232 和远程 IPv4 配对。保留当前后端禁用 USB 的行为。关闭 Test 撤销授权并断开通信，不能据此推断实际输出已关闭。退出前应核对设备状态。
+
+选择通道、设置并保存参数后才能上电或循环，修改前先将所有通道下电。单次设定达到 5 V 或升压超过 1 V 需再次确认。无选中通道时下电作用于全部通道。切换模式前会提示三路输出将关闭。底部始终保留停止循环和下电入口。
+
+要让其他电脑使用本机电源，先启动串口共享，再在电源页单独确认共享。共享服务的访问策略同时生效，只读模式禁止远程写入。状态查询不显示配对码，读写模式的操作还需本机显示的当前配对码。停止共享或关闭 Test 后撤销电源共享。仅在可信网络使用。远程断开连接不会替代下电操作。
+
+测试构建提供独立 serialctl-power-sim.exe，模拟本地连接。只在隔离环境运行，不能作为生产组件交付。设置测试专用环境变量 SERIALCTL_TEST_PASSWORD 后执行 `python src/qt/PowerHostProbe.py <路径>/serialctl-power-sim.exe`。Windows 启用 SERIALCTL_QT_TESTS 且配置时提供该变量会注册 qt_power_sim。原生产授权门及电源服务测试分别为 power_connection_gate 和 power_service。
+
 ## TFTP 只读下载
 
 在右栏打开 TFTP，选择专用目录，填写本机网卡 IPv4 和 UDP 端口，点击“启动只读服务”。默认地址 127.0.0.1 用于本机联调，默认端口为 69。板卡应向所选网卡地址请求目录内的文件。只在可信网络使用，目录内容不需要认证就能下载。内置 Tftpd32 另有管理端口，部署时还要检查主机防火墙对 TCP 2994 的访问限制。
@@ -131,6 +141,13 @@ cmake --build build/qt
     connections/{SerialConnection,SerialDevice,SerialPorts,SharedSerialConnection,TestHelperSerial,NetworkConnect}.cpp \
     connections/{PlinkConnection,QueuedConnection,PuttyHostKey,PasswordPipe,ChildProcess}.cpp \
     xfer/{TransferProtocol,TransferController,XferEngine}.cpp -lws2_32 -lshell32 -ladvapi32 -lole32 -lsetupapi -lcrypt32 -o ../build/qt/serialctl-telnet.exe
+  x86_64-w64-mingw32-g++ -static -std=c++17 -D_WIN32_WINNT=0x0601 \
+    -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN \
+    -Ipower -Ilogging -Inetwork -I../third_party/json -Iapp -Iconnections -Iplatform -Iterminal \
+    qt/PowerHost.cpp power/{PowerService,RemotePowerClient,PowerKeywordRun}.cpp \
+    logging/{SessionLogger,OperationAuditLogger}.cpp network/{WebSocket,GatewayClient}.cpp \
+    connections/{NetworkConnect,ChildProcess}.cpp -lws2_32 -lshell32 -ladvapi32 -lole32 -lcrypt32 \
+    -o ../build/qt/serialctl-power.exe
   x86_64-w64-mingw32-g++ -static -std=c++17 -municode -D_WIN32_WINNT=0x0601 \
     -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN -Iapp -Iplatform \
     qt/WineDocument.cpp app/CommandDocument.cpp -lole32 -o ../build/qt/serialctl-document.exe

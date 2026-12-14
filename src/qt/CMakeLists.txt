@@ -28,7 +28,7 @@ if(MSVC)
     target_compile_options(qt_sessions PRIVATE /utf-8)
 endif()
 
-add_executable(serialctl-qt TftpController.h Main.cpp TerminalShortcuts.h SftpDialogs.h TerminalView.cpp TerminalView.h Resources.qrc)
+add_executable(serialctl-qt PowerController.h TftpController.h Main.cpp TerminalShortcuts.h SftpDialogs.h TerminalView.cpp TerminalView.h Resources.qrc)
 target_link_libraries(serialctl-qt PRIVATE qt_sessions qt_notebook Qt5::Core Qt5::Gui Qt5::Qml Qt5::Quick)
 
 if(WIN32)
@@ -84,7 +84,24 @@ if(WIN32)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/putty/prebuilt/${putty_arch}/psftp.exe"
             "$<TARGET_FILE_DIR:serialctl-telnet>/psftp.exe" VERBATIM)
-    add_dependencies(serialctl-qt serialctl-telnet)
+    set(power_sources PowerHost.cpp
+        ../power/PowerService.cpp ../power/RemotePowerClient.cpp ../power/PowerKeywordRun.cpp
+        ../logging/SessionLogger.cpp ../logging/OperationAuditLogger.cpp
+        ../network/GatewayClient.cpp ../network/WebSocket.cpp
+        ../connections/NetworkConnect.cpp ../connections/ChildProcess.cpp)
+    function(add_power_host target)
+        add_executable(${target} ${power_sources})
+        set_target_properties(${target} PROPERTIES AUTOMOC OFF)
+        target_include_directories(${target} PRIVATE ../power ../logging ../network ../platform
+            ../connections ../terminal ../app ../../third_party/json)
+        target_compile_definitions(${target} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0601)
+        target_link_libraries(${target} PRIVATE ws2_32 shell32 advapi32 ole32 crypt32)
+        if(MSVC)
+            target_compile_options(${target} PRIVATE /utf-8)
+        endif()
+    endfunction()
+    add_power_host(serialctl-power)
+    add_dependencies(serialctl-qt serialctl-telnet serialctl-power)
     if(MSVC)
         target_compile_options(serialctl-telnet PRIVATE /utf-8)
     endif()
@@ -96,6 +113,16 @@ endif()
 option(SERIALCTL_QT_TESTS "Build Qt integration tests" OFF)
 if(SERIALCTL_QT_TESTS)
     enable_testing()
+    if(WIN32)
+        add_power_host(serialctl-power-sim)
+        target_compile_definitions(serialctl-power-sim PRIVATE SERIALCTL_POWER_TESTING)
+        if(DEFINED ENV{SERIALCTL_TEST_PASSWORD})
+            find_package(Python3 REQUIRED COMPONENTS Interpreter)
+            add_test(NAME qt_power_sim COMMAND "${Python3_EXECUTABLE}"
+                     "${CMAKE_CURRENT_SOURCE_DIR}/PowerHostProbe.py" "$<TARGET_FILE:serialctl-power-sim>")
+            set_tests_properties(qt_power_sim PROPERTIES TIMEOUT 30)
+        endif()
+    endif()
     add_executable(qt_shortcuts_test TerminalShortcutsTest.cpp TerminalShortcuts.h)
     target_link_libraries(qt_shortcuts_test PRIVATE Qt5::Gui)
     add_test(NAME qt_terminal_shortcuts COMMAND qt_shortcuts_test)

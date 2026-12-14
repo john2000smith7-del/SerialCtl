@@ -45,7 +45,11 @@ void SerialSharing::start(bool readOnly) {
 }
 
 void SerialSharing::detach() {
-    port_ = 0;
+    if (port_ != 0) {
+        port_ = 0;
+        ++generation_;
+        emit stopped();
+    }
     const auto ids = resources_.keys();
     for (const auto& id : ids)
         resources_.take(id)->shareRequest({{"op","detach"},{"id",id}});
@@ -108,6 +112,11 @@ void SerialSharing::sync(TerminalSession* session) {
     emit changed();
 }
 
+void SerialSharing::powerReply(const QJsonObject& reply) {
+    if (active() && reply["generation"].toInt() == int(generation_))
+        publish({{"id","power-1"},{"reply",reply["reply"]},{"result",reply["result"]}});
+}
+
 void SerialSharing::read() {
     while (process_.canReadLine()) {
         auto msg = QJsonDocument::fromJson(process_.readLine()).object();
@@ -127,6 +136,10 @@ void SerialSharing::read() {
                 msg["id"] = it.key();
                 it.value()->shareRequest(msg);
             }
+        } else if (active() && msg.contains("seq") && msg["id"] == "power-1" &&
+                   msg["op"].toString().startsWith("power.remote.")) {
+            msg["generation"] = int(generation_);
+            emit powerMessage(msg);
         } else if (active() && msg.contains("seq")) {
             auto* session = resources_.value(msg["id"].toString());
             if (!session || !session->shareRequest(msg))

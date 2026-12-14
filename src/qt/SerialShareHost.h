@@ -106,12 +106,13 @@ class SerialShareHost {
             shareMessage(stdout, {{"op",op},{"params",params}});
             return {{"released",true}};
         }
-        if (!ports_.count(id)) return shareFailure("Local serial session is unavailable");
+        const bool power = id == "power-1" && op.rfind("power.remote.", 0) == 0;
+        if (!power && !ports_.count(id)) return shareFailure("Local serial session is unavailable");
         const unsigned seq = ++next_;
         pending_[seq] = nullptr;
         shareMessage(stdout, {{"seq",seq},{"op",op},{"id",id},{"params",params}});
         wake_.wait_for(lock, std::chrono::seconds(4), [&] {
-            return closing_ || !ports_.count(id) || !pending_.at(seq).is_null();
+            return closing_ || (!power && !ports_.count(id)) || !pending_.at(seq).is_null();
         });
         auto result = std::move(pending_.at(seq));
         pending_.erase(seq);

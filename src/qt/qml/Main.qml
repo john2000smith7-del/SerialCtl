@@ -91,6 +91,7 @@ ApplicationWindow {
     property int preferredLeft: 178
     property real progress: (collapsed || autoCollapse) ? 1 : 0
     readonly property TerminalSession terminalSession: sessions.current
+    property bool powerVisible: false
     property bool busy: terminalSession.connected || terminalSession.connecting
     readonly property bool narrow: width < 840
     readonly property int expanded: Math.max(260, Math.min(preferredWidth, width - left.width - 448))
@@ -124,9 +125,13 @@ ApplicationWindow {
                     compact: root.narrow
                     width: compact ? 48 : [96,94,108,100,94,84,94][index]
                     height: 36
-                    enabled: index <= 3
+                    enabled: index <= 4
+                    selected: index === 4 && (root.powerVisible || !!powerController.state.connected)
                     onClicked: {
-                        if (index < 3) dialog.showFor(index)
+                        if (index === 4) {
+                            root.powerVisible = !root.powerVisible
+                            if (!root.powerVisible) root.focusTerminal()
+                        } else if (index < 3) dialog.showFor(index)
                         else {
                             sessions.openCmd()
                             root.focusTerminal()
@@ -334,6 +339,13 @@ ApplicationWindow {
     }
     Rectangle {
         id: center
+        PowerPane {
+            id: supply
+            visible: root.powerVisible
+            x: 1; y: 1
+            width: parent.width - 2
+            height: visible ? parent.height - (sessions.selected >= 0 ? Math.max(120, parent.height * 0.29) : 2) : 0
+        }
         x: left.x + left.width + 12
         y: left.y
         width: sidePanel.x - x - 12
@@ -341,37 +353,42 @@ ApplicationWindow {
         radius: 12
         border.color: theme.border
         color: theme.field
-        Image {
-            visible: theme.christmas
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            anchors.rightMargin: 44
-            anchors.bottomMargin: 38
-            width: 92
-            height: 92
-            fillMode: Image.PreserveAspectFit
-            source: "qrc:/art/tree.png"
-            opacity: 0.38
-            mipmap: true
-        }
-        Repeater {
-            id: terminals
-            model: sessions
-            TerminalView {
-                anchors.fill: parent
-                anchors.margins: 2
-                session: channel
-                visible: index === sessions.selected
-                enabled: visible
-                id: terminalView
-                dark: theme.dark
-                timestamps: root.timestamps
-                rightPaste: root.rightPaste
-                shortcuts: terminalKeys
-                onSearchRequested: searchBar.openFor(terminalView)
-                onToggleTimestamps: root.timestamps = !root.timestamps
-                onNotice: statusPopup.show(message)
-                onMenuRequested: function(px, py) { terminalMenu.show(terminalView, mapToItem(root.contentItem, px, py)) }
+        Item {
+            anchors.fill: parent
+            anchors.topMargin: supply.height
+            clip: true
+            Image {
+                visible: theme.christmas
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.rightMargin: 44
+                anchors.bottomMargin: 38
+                width: 92
+                height: 92
+                fillMode: Image.PreserveAspectFit
+                source: "qrc:/art/tree.png"
+                opacity: 0.38
+                mipmap: true
+            }
+            Repeater {
+                id: terminals
+                model: sessions
+                TerminalView {
+                    anchors.fill: parent
+                    anchors.margins: 2
+                    session: channel
+                    visible: index === sessions.selected
+                    enabled: visible
+                    id: terminalView
+                    dark: theme.dark
+                    timestamps: root.timestamps
+                    rightPaste: root.rightPaste
+                    shortcuts: terminalKeys
+                    onSearchRequested: searchBar.openFor(terminalView)
+                    onToggleTimestamps: root.timestamps = !root.timestamps
+                    onNotice: statusPopup.show(message)
+                    onMenuRequested: function(px, py) { terminalMenu.show(terminalView, mapToItem(root.contentItem, px, py)) }
+                }
             }
         }
         TerminalSearchBar { id: searchBar }
@@ -472,7 +489,7 @@ ApplicationWindow {
         visible: theme.christmas && !root.leftCollapsed && root.height >= 600
         x: 32
         y: root.height - (root.busy ? 351 : 364)
-        width: 216
+        width: root.powerVisible ? Math.min(216, left.width - 25) : 216
         height: 224
         Rectangle {
             width: parent.width
@@ -483,7 +500,7 @@ ApplicationWindow {
             Text { anchors.centerIn: parent; text: pet.opening ? "送花" : "AI 未连接"; font.pixelSize: 13; color: theme.ink }
         }
         Item {
-            x: 18
+            x: root.powerVisible ? (parent.width - width) / 2 : 18
             y: 39
             width: 180
             height: 180
