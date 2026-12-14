@@ -41,6 +41,14 @@ class Gateway(BaseHTTPRequestHandler):
             payload = json.loads(body)
             turns = payload["input"]
             outputs = [row["output"] for row in turns if row.get("type") == "function_call_output"]
+            if b"test-image" in body:
+                images = [part.get("image_url") for row in turns if isinstance(row.get("content"),list)
+                          for part in row["content"] if part.get("type")=="input_image"]
+                correct = (len(images)==1 and images[0].startswith("data:image/png;base64,iVBOR")
+                           and b"fixture-local" not in body)
+                emit("response.output_text.delta", delta="image-pass" if correct else "image-fail")
+                emit("response.completed", response={"status":"completed"})
+                return
             marker = re.search(rb"test-tools-(readonly|write|disconnect|disabled|observe|cancelwatch)", body)
             if marker:
                 which = marker[1].decode()

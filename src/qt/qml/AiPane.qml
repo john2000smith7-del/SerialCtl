@@ -5,6 +5,8 @@ Item {
     id: page
     clip: true
     readonly property bool compact: width < 560
+    readonly property bool canSend: assistantChat.connected && !assistantChat.loadingImages &&
+                                    (!!prompt.text.trim() || assistantChat.images.length > 0)
     property bool monitor: false
     property var drafts: ({})
     property int lastChat: -1
@@ -80,9 +82,18 @@ Item {
     Tool { y: 10; anchors.right: parent.right; anchors.rightMargin: 10; label: "×"; hint: "返回终端"
         onClicked: { root.aiVisible = false; root.focusTerminal() } }
     Tool {
+        id: pictures; y: 45; width: 84; anchors.right: grant.left
+        visible: assistantChat.connected && assistantChat.profile.mode === 0
+        enabled: !assistantChat.busy && !assistantChat.loadingImages
+        opacity: enabled ? 1 : 0.45
+        label: assistantChat.loadingImages ? "读取中" : "加图片"
+        hint: "每条消息最多 8 张，单张 8 MiB，总共 16 MiB。发送时上传到网关。"
+        onClicked: assistantChat.chooseImages()
+    }
+    Tool {
         id: grant; y: 45; width: 102; anchors.right: parent.right; anchors.rightMargin: 10
         label: "关联发送"; hint: "仅本轮允许 AI 访问选定的终端。普通发送不会授权。"
-        enabled: assistantChat.connected && !assistantChat.busy && !!prompt.text.trim()
+        enabled: page.canSend && !assistantChat.busy
                  && sessions.selected >= 0 && root.terminalSession.connected
         opacity: enabled ? 1 : 0.45
         onClicked: {
@@ -121,7 +132,7 @@ Item {
         }
     }
     Text {
-        id: state; x: 18; y: 51; width: grant.x-24; font.pixelSize: 13
+        id: state; x: 18; y: 51; width: (pictures.visible ? pictures.x : grant.x)-24; font.pixelSize: 13
         elide: Text.ElideRight; textFormat: Text.PlainText; color: assistantChat.connected ? theme.accent : theme.muted
         text: assistantChat.status + (assistantChat.terminalLabel ? "  ·  " + assistantChat.terminalLabel : page.monitor ? "  ·  " + (root.terminalSession.address || "未选择终端") : "")
         ToolTip.visible: stateHover.containsMouse && truncated
@@ -131,7 +142,7 @@ Item {
     ListView {
         id: chat; clip: true; spacing: 10; x: 12; width: parent.width-24
         anchors.top: grant.bottom; anchors.topMargin: 4
-        anchors.bottom: editor.top; anchors.bottomMargin: 8
+        anchors.bottom: attachments.top; anchors.bottomMargin: 8
         model: assistantChat
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar {}
@@ -167,10 +178,33 @@ Item {
                 text: assistantChat.connected ? "终端选区可插入草稿，发送前请检查内容。" : "选择 API 网关、远程 SSH 或本地 CLI 进行连接" }
         }
     }
+    ListView {
+        id: attachments; x: editor.x; width: editor.width
+        anchors.bottom: editor.top; height: count ? 40 : 0
+        model: assistantChat.images; orientation: ListView.Horizontal; clip: true; spacing: 6
+        ScrollBar.horizontal: ScrollBar {}
+        delegate: Tool {
+            width: 154; selected: true
+            enabled: !assistantChat.busy && !assistantChat.loadingImages
+            label: (modelData.length > 10 ? modelData.slice(0,9)+"…" : modelData)+"  ×"
+            hint: "移除图片 " + modelData
+            onClicked: assistantChat.removeImage(index)
+        }
+    }
     Rectangle {
         id: editor; x: 12; width: parent.width-24; height: Math.max(108,Math.min(158,page.height*0.29))
         anchors.bottom: parent.bottom; anchors.bottomMargin: 10
         radius: 12; color: theme.field; border.color: prompt.activeFocus ? theme.accent : theme.border
+        DropArea {
+            anchors.fill: parent
+            enabled: pictures.visible && pictures.enabled
+            onDropped: {
+                if (drop.hasUrls) {
+                    assistantChat.addImages(drop.urls)
+                    drop.acceptProposedAction()
+                }
+            }
+        }
         ScrollView {
             anchors.fill: parent; anchors.margins: 6; anchors.bottomMargin: 48; clip: true
             TextArea {
@@ -196,7 +230,7 @@ Item {
         Tool {
             width: 76; anchors.right: parent.right; anchors.rightMargin: 10; y: parent.height-40
             label: assistantChat.busy ? "停止" : "发送"; primary: enabled
-            enabled: assistantChat.busy || (assistantChat.connected && !!prompt.text.trim())
+            enabled: assistantChat.busy || page.canSend
             onClicked: assistantChat.busy ? assistantChat.stop() : page.submit()
         }
     }

@@ -1,5 +1,6 @@
 #include "AiController.h"
 #include <QDebug>
+#include <QImage>
 #include <QElapsedTimer>
 #include <QTemporaryDir>
 #include <QThread>
@@ -89,9 +90,41 @@ int main(int argc,char** argv) {
         CHECK(!other.contains("wrong-target") && !other.contains("fixture-status"));
     }
     CHECK(!first->connected() && second->connected());
+    ai.newChat();
+    CHECK(waitFor([&]{ return !ai.busy(); }));
+    const int imageChat=ai.current();
+    const auto path=dir.filePath("fixture-local.png");
+    QImage sample(4,4,QImage::Format_ARGB32);
+    sample.fill(Qt::blue);
+    CHECK(sample.save(path));
+    const auto image=QUrl::fromLocalFile(path);
+    ai.addImages({image});
+    CHECK(!ai.send("too-early","fixture","low"));
+    CHECK(waitFor([&]{ return !ai.loadingImages(); }));
+    CHECK(ai.images()==QStringList{"fixture-local.png"});
+    ai.removeImage(0);
+    CHECK(ai.images().isEmpty());
+    ai.addImages({image,image,image,image,image,image,image,image,image});
+    CHECK(waitFor([&]{ return !ai.loadingImages(); }));
+    CHECK(ai.images().isEmpty());
+    QFile tooLarge(dir.filePath("large.png"));
+    CHECK(tooLarge.open(QIODevice::WriteOnly) && tooLarge.resize(8*1024*1024+1));
+    tooLarge.close();
+    ai.addImages({image,QUrl::fromLocalFile(tooLarge.fileName())});
+    CHECK(waitFor([&]{ return !ai.loadingImages(); }));
+    CHECK(ai.images().isEmpty());
+    ai.addImages({image});
+    ai.select(0);
+    CHECK(ai.images().isEmpty());
+    ai.select(imageChat);
+    CHECK(waitFor([&]{ return !ai.loadingImages(); }));
+    CHECK(ai.images().size()==1 && QFile::remove(path));
+    CHECK(ai.send("test-image","fixture","low"));
+    CHECK(waitFor([&]{ return !ai.busy(); }));
+    CHECK(reply()=="image-pass" && ai.images().isEmpty());
     ai.close();
     CHECK(waitFor([&]{ return !ai.active(); }));
     QFile file(settings.fileName());
     CHECK(file.open(QIODevice::ReadOnly) && !file.readAll().contains("loopback-only"));
-    qInfo()<<"PASS Qt AI gateway, Unicode stream, conversation isolation, stop, secret excluded, device access and revocation";
+    qInfo()<<"PASS Qt AI gateway, Unicode stream, conversation isolation, stop, secret excluded, device access and revocation, gateway image snapshot and isolation";
 }

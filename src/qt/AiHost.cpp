@@ -97,7 +97,7 @@ int main() {
     Host host;
     std::string line;
     while (std::getline(std::cin,line)) {
-        if (line.size() > 16*1024*1024) return 2;
+        if (line.size() > 24*1024*1024) return 2;
         auto request = Json::parse(line,nullptr,false);
         SecureZeroMemory(line.data(),line.size());
         if (!request.is_object()) return 2;

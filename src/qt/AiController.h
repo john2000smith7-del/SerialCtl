@@ -8,6 +8,10 @@
 #include <QSettings>
 #include "PetController.h"
 #include "AiTerminal.h"
+#include "AiImages.h"
+#include <QFileDialog>
+#include <QThread>
+#include <memory>
 
 namespace serialctl::qt {
 class AiController : public QAbstractListModel {
@@ -22,9 +26,12 @@ class AiController : public QAbstractListModel {
     Q_PROPERTY(int current READ current NOTIFY changed)
     Q_PROPERTY(QVariantMap profile READ profile NOTIFY changed)
     Q_PROPERTY(QVariantMap verification READ verification NOTIFY changed)
+    Q_PROPERTY(QStringList images READ images NOTIFY changed)
+    Q_PROPERTY(bool loadingImages READ loadingImages NOTIFY changed)
     struct Message { QString role,id,body; };
-    struct Chat { QString id,title; QVector<Message> rows; };
+    struct Chat { QString id,title; QVector<Message> rows; AiImages images; bool loading=false; };
     QVector<Chat> chats_;
+    quint64 generation_ = 0;
     int current_ = -1, token_ = 0;
     QHash<int,QString> requests_;
     QString status_ = tr("AI 未连接"), task_, cwd_, requestedModel_;
@@ -52,7 +59,7 @@ class AiController : public QAbstractListModel {
     bool write(const QJsonObject& message) {
         if (!active_ || worker_.state() == QProcess::NotRunning || worker_.bytesToWrite()>4*1024*1024) return false;
         auto line = QJsonDocument(message).toJson(QJsonDocument::Compact)+'\n';
-        bool sent = line.size() <= 16*1024*1024 && worker_.write(line) == line.size();
+        bool sent = line.size() <= 24*1024*1024 && worker_.write(line) == line.size();
         line.fill(0);
         return sent;
     }
@@ -89,6 +96,12 @@ class AiController : public QAbstractListModel {
         auto preferred = result["defaultModel"].toString(requestedModel_);
         if (!preferred.isEmpty()) { list.removeAll(preferred); list.prepend(preferred); }
         if (!list.isEmpty()) models_=list;
+    }
+    void acceptImages() {
+        if (current_>=0 && !chats_[current_].images.files.isEmpty()) {
+            chats_[current_].images.files.clear();
+            emit changed();
+        }
     }
     void finish(QString text,pet::Activity activity) {
         terminal_.release();
@@ -154,6 +167,7 @@ class AiController : public QAbstractListModel {
                 finish(tr("已连接"),pet::Activity::Idle);
             } else if (op=="send" && busy_) {
                 task_=result["taskId"].toString();
+                acceptImages();
                 if (stopping_) stopRequest();
             } else if (op=="compact") finish(tr("已压缩对话"),pet::Activity::Idle);
             return;
@@ -180,6 +194,7 @@ class AiController : public QAbstractListModel {
         if (!task_.isEmpty() && !turn.isEmpty() && turn!=task_) return;
         if (kind=="taskStarted" && task_.isEmpty()) {
             task_=turn;
+            acceptImages();
             if (stopping_) stopRequest();
         } else if (kind=="taskFinished") {
             const auto outcome=event["status"].toString();
@@ -263,6 +278,7 @@ public:
     Q_INVOKABLE void open(QVariantMap profile,QString secret) {
         if (active_) return;
         beginResetModel();
+        ++generation_;
         chats_.clear();
         current_=-1;
         endResetModel();
@@ -315,8 +331,51 @@ public:
         emit changed();
         emit updated();
     }
+    QStringList images() const { return current_<0 ? QStringList{} : chats_[current_].images.names(); }
+    bool loadingImages() const { return current_>=0 && chats_[current_].loading; }
+    Q_INVOKABLE void chooseImages() {
+        if (!ready_ || busy_ || current_<0 || loadingImages()) return;
+        const auto start=generation_;
+        const int index=current_;
+        auto paths=QFileDialog::getOpenFileUrls(nullptr,tr("添加图片"),{},tr("图片 (*.png *.jpg *.jpeg *.gif *.webp *.bmp)"));
+        if (start==generation_ && index==current_) addImages(paths);
+    }
+    Q_INVOKABLE void removeImage(int i) {
+        if (!ready_ || busy_ || current_<0 || loadingImages()) return;
+        auto& files=chats_[current_].images.files;
+        if (i<0 || i>=files.size()) return;
+        files.removeAt(i);
+        emit changed();
+    }
+    Q_INVOKABLE void addImages(QList<QUrl> paths) {
+        if (!ready_ || busy_ || current_<0 || loadingImages() || paths.isEmpty() ||
+            profile_.value("mode",-1).toInt()!=0) return;
+        auto draft=std::make_shared<AiImages>(chats_[current_].images);
+        auto error=std::make_shared<QString>();
+        auto* loader=QThread::create([draft,error,paths]{ *error=draft->load(paths); });
+        connect(loader,&QThread::finished,loader,&QObject::deleteLater);
+        connect(loader,&QThread::finished,this,[this,draft,error,epoch=generation_,i=current_] {
+            if (epoch!=generation_) return;
+            chats_[i].loading=false;
+            if (error->isEmpty()) chats_[i].images=std::move(*draft);
+            if (ready_ && !busy_ && i==current_) status_=error->isEmpty() ? tr("发送时将图片提交给网关") : *error;
+            emit changed();
+        });
+        chats_[current_].loading=true;
+        loader->start();
+        emit changed();
+    }
     Q_INVOKABLE bool send(QString text,QString model,QString effort,TerminalSession* target=nullptr,int permission=0) {
-        if (!ready_ || busy_ || current_<0 || text.trimmed().isEmpty()) return false;
+        if (!ready_ || busy_ || current_<0 || loadingImages()) return false;
+        if (text.trimmed().isEmpty()) {
+            if (images().isEmpty()) return false;
+            text=tr("请分析我添加的附件。");
+        }
+        if (text.size()>32768) {
+            status_=tr("消息最多 32768 字符");
+            emit changed();
+            return false;
+        }
         auto& chat=chats_[current_];
         QString payload=text;
         if (permission!=0) {
@@ -329,13 +388,14 @@ public:
             payload+="\n\n[SerialCtl associated terminal session: "+terminal_.id()+
                      (permission==2 ? "; read/write enabled for this turn only.]" : "; read only for this turn.]");
         }
-        if (!request("send",{{"conversationId",chat.id},{"text",payload},{"defaultModel",model},{"effort",effort},{"cwd",cwd_}})) {
+        if (!request("send",{{"conversationId",chat.id},{"text",payload},{"imageDataUrls",chat.images.urls()},{"defaultModel",model},{"effort",effort},{"cwd",cwd_}})) {
             terminal_.release();
             return false;
         }
         if (chat.rows.isEmpty()) chat.title=text.simplified().left(28);
         busy_=true;
-        append("user",text);
+        const auto names=images();
+        append("user",names.isEmpty() ? text : text+"\n"+tr("图片  ")+names.join(" · "));
         if (permission) append("notice",tr("本轮终端授权  ")+terminal_.label());
         status(tr("正在思考…"),pet::Activity::Thinking);
         return true;
