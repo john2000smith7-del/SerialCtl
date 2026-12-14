@@ -71,19 +71,20 @@ public:
         for (auto item: entries_) if (matches(item.toObject())) list.append(item);
         return list;
     }
-    bool update(const QString& id, QString title={}, bool remove=false) {
+    bool update(const QString& id, QString title={}, bool remove=false,QString directory={}) {
         if (profile_.isEmpty() || id.isEmpty() || id.size()>1024) return false;
         QJsonArray next;
         for (auto item : entries_) {
             const auto entry=item.toObject();
             if (matches(entry) && entry["id"].toString()==id) {
+                if (directory.isEmpty()) directory=entry["directory"].toString();
                 if (title.isEmpty()) title=entry["title"].toString();
             } else next.append(entry);
         }
         if (!remove) {
             if (title.isEmpty()) title=QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss") + " · " +
                 QString::fromLatin1(QCryptographicHash::hash(id.toUtf8(),QCryptographicHash::Sha256).toHex().left(4));
-            next.prepend(QJsonObject{{"id",id},{"title",title},{"profile",profile_}});
+            next.prepend(QJsonObject{{"id",id},{"title",title},{"profile",profile_},{"directory",directory}});
         }
         return save(next);
     }

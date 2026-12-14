@@ -12,6 +12,7 @@ Item {
     property int lastChat: -1
     AiConnection { id: connection }
     AiHistory { id: archive }
+    AiDirectory { id: explorer }
     onVisibleChanged: if (visible && assistantChat.connected) prompt.forceActiveFocus()
     function quote() {
         var view = terminals.itemAt(sessions.selected)
@@ -86,12 +87,13 @@ Item {
         onClicked: { root.aiVisible = false; root.focusTerminal() } }
     Tool {
         id: pictures; y: 45; width: 84; anchors.right: grant.left
-        visible: assistantChat.connected && assistantChat.profile.mode === 0
+        readonly property bool files: assistantChat.profile.mode === 1 && !assistantChat.profile.provider
+        visible: assistantChat.connected && (assistantChat.profile.mode === 0 || files)
         enabled: !assistantChat.busy && !assistantChat.loadingImages
         opacity: enabled ? 1 : 0.45
-        label: assistantChat.loadingImages ? "读取中" : "加图片"
-        hint: "每条消息最多 8 张，单张 8 MiB，总共 16 MiB。发送时上传到网关。"
-        onClicked: assistantChat.chooseImages()
+        label: files ? "项目目录" : assistantChat.loadingImages ? "读取中" : "加图片"
+        hint: files ? "当前目录  "+(assistantChat.directory || "服务器默认")+"。选择其他目录新建对话。" : "每条消息最多 8 张，单张 8 MiB，总共 16 MiB。发送时上传到网关。"
+        onClicked: files ? explorer.open() : assistantChat.chooseImages()
     }
     Tool {
         id: grant; y: 45; width: 102; anchors.right: parent.right; anchors.rightMargin: 10
@@ -184,7 +186,7 @@ Item {
     Text {
         id: state; x: 18; y: 51; width: (pictures.visible ? pictures.x : grant.x)-24; font.pixelSize: 13
         elide: Text.ElideRight; textFormat: Text.PlainText; color: assistantChat.connected ? theme.accent : theme.muted
-        text: assistantChat.status + (assistantChat.terminalLabel ? "  ·  " + assistantChat.terminalLabel : page.monitor ? "  ·  " + (root.terminalSession.address || "未选择终端") : "")
+        text: assistantChat.status + (assistantChat.terminalLabel ? "  ·  " + assistantChat.terminalLabel : page.monitor ? "  ·  " + (root.terminalSession.address || "未选择终端") : pictures.files && assistantChat.directory ? "  ·  " + assistantChat.directory : "")
         ToolTip.visible: stateHover.containsMouse && truncated
         ToolTip.text: text
         MouseArea { id: stateHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
@@ -247,7 +249,7 @@ Item {
         radius: 12; color: theme.field; border.color: prompt.activeFocus ? theme.accent : theme.border
         DropArea {
             anchors.fill: parent
-            enabled: pictures.visible && pictures.enabled
+            enabled: pictures.visible && pictures.enabled && !pictures.files
             onDropped: {
                 if (drop.hasUrls) {
                     assistantChat.addImages(drop.urls)

@@ -10,6 +10,7 @@
 #include "AiTerminal.h"
 #include "AiImages.h"
 #include "AiRecent.h"
+#include "AiDirectories.h"
 #include "AiWorkspace.h"
 #include <QFileDialog>
 #include <QThread>
@@ -18,6 +19,7 @@
 namespace serialctl::qt {
 class AiController : public QAbstractListModel {
     Q_OBJECT
+    Q_PROPERTY(QString directory READ directory NOTIFY changed)
     Q_PROPERTY(QString terminalLabel READ terminalLabel NOTIFY changed)
     Q_PROPERTY(bool connected READ connected NOTIFY changed)
     Q_PROPERTY(bool active READ active NOTIFY changed)
@@ -32,13 +34,47 @@ class AiController : public QAbstractListModel {
     Q_PROPERTY(QStringList images READ images NOTIFY changed)
     Q_PROPERTY(bool loadingImages READ loadingImages NOTIFY changed)
     struct Message { QString role,id,body; };
-    struct Chat { QString id,title; QVector<Message> rows; AiImages images; bool loading=false; };
+    struct Chat { QString id,title; QVector<Message> rows; AiImages images; bool loading=false; QString directory; };
     QVector<Chat> chats_;
     quint64 generation_ = 0;
     int current_ = -1, token_ = 0;
     QHash<int,QString> requests_;
     QString status_ = tr("AI 未连接"), task_, cwd_, requestedModel_;
     QStringList models_;
+    int browseToken_=0;
+    QString browsePath_, creatingAt_;
+    QString resolvedDirectory(const QJsonObject& result,const QString& fallback) const {
+        const auto reported=result["cwd"].toString();
+        if (profile_.value("mode").toInt()==1 && directories::valid(reported)) return reported;
+        return fallback;
+    }
+    void listResult(const QString& op,const QJsonObject& event,const QJsonObject& result) {
+        browseToken_=0;
+        const auto error=event["error"].toString();
+        if (op=="home") {
+            auto path=result["stdout"].toString();
+            while (path.endsWith('\n') || path.endsWith('\r')) path.chop(1);
+            if (error.isEmpty() && result["exitCode"].toInt(-1)==0 && directories::valid(path))
+                return browseDirectory(path);
+            return emit directoryResult({}, {}, tr("无法获取主目录，可手动输入绝对路径"));
+        }
+        if (op=="list" && !error.isEmpty() &&
+            (error.contains("not found",Qt::CaseInsensitive) || error.contains("not supported",Qt::CaseInsensitive)
+              || error.contains("-32601"))) return queryDirectory("fallback");
+        if (!error.isEmpty() || (op=="list" && !result["entries"].isArray()) ||
+            (op=="fallback" && result["exitCode"].toInt(-1)!=0))
+            return emit directoryResult(browsePath_,{},error.isEmpty() ? tr("无法浏览此目录，可手动填写项目路径") : error);
+        emit directoryResult(browsePath_,directories::children(browsePath_,result,op=="fallback"),{});
+    }
+    void queryDirectory(const QString& op) {
+        if (!request(op,{{"path",browsePath_}})) return emit directoryResult({}, {}, tr("无法提交目录请求"));
+        browseToken_=token_;
+        QTimer::singleShot(8000,this,[this,token=token_]{
+            if (browseToken_!=token) return;
+            cancelBrowse();
+            emit directoryResult({}, {}, tr("读取目录超时，可手动填写项目路径"));
+        });
+    }
     QVariantMap verification_, profile_;
     QSettings& settings_;
     AiRecent recent_{settings_};
@@ -61,6 +97,7 @@ class AiController : public QAbstractListModel {
         workspace_.release();
         restoring_={};
         verification_.clear();
+        browseToken_=0;
         requests_.clear();
         task_.clear();
         status(status_.isEmpty() || status_ == tr("正在断开") ? tr("AI 未连接") : status_,pet::Activity::Offline);
@@ -109,7 +146,7 @@ class AiController : public QAbstractListModel {
     void accepted() {
         if (!remembered_ && current_>=0) {
             remembered_=true;
-            if (!recent_.update(chats_[current_].id))
+            if (!recent_.update(chats_[current_].id,{},false,directory()))
                 append("notice",tr("历史索引写入失败，原记录保留"));
             emit changed();
         }
@@ -161,6 +198,7 @@ class AiController : public QAbstractListModel {
             const auto op = requests_.take(event["token"].toInt());
             if (op.isEmpty()) return;
             const auto result = event["result"].toObject();
+            if (op=="home" || op=="list" || op=="fallback") return listResult(op,event,result);
             if (event.contains("error")) {
                 const auto reason = event["error"].toString(tr("AI 请求失败"));
                 if (op=="models" || op=="stop") {
@@ -182,6 +220,7 @@ class AiController : public QAbstractListModel {
                 if (id.isEmpty() || id!=entry["id"].toString())
                     return finish(tr("恢复失败，服务返回的会话不匹配"),pet::Activity::Failed);
                 Chat restored{id,entry["title"].toString(),{}};
+                restored.directory=resolvedDirectory(result,entry["directory"].toString(cwd_));
                 for (const auto& item: result["messages"].toArray()) {
                     const auto message=item.toObject();
                     const auto role=message["role"].toString();
@@ -205,6 +244,7 @@ class AiController : public QAbstractListModel {
                 beginResetModel();
                 chats_.push_back({id,tr("新对话 %1").arg(chats_.size()+1),{}});
                 current_=chats_.size()-1;
+                chats_[current_].directory=resolvedDirectory(result,creatingAt_);
                 endResetModel();
                 finish(tr("已连接"),pet::Activity::Idle);
             } else if (op=="send" && busy_) {
@@ -363,7 +403,7 @@ public:
         if (!ready_ || busy_ || entry.isEmpty()) return;
         const auto id=entry["id"].toString();
         for (int j=0; j<chats_.size(); ++j) if (chats_[j].id==id) return select(j);
-        if (!request("restore",{{"conversationId",id},{"cwd",cwd_},{"defaultModel",models_.value(0)}}))
+        if (!request("restore",{{"conversationId",id},{"cwd",entry["directory"].toString(cwd_)},{"defaultModel",models_.value(0)}}))
             return status(tr("无法提交恢复请求"),pet::Activity::Failed);
         restoring_=entry;
         busy_=true;
@@ -427,9 +467,26 @@ public:
         worker_.closeWriteChannel();
         status(tr("正在断开"),pet::Activity::Offline);
     }
-    Q_INVOKABLE void newChat() {
+    QString directory() const { return current_<0 ? cwd_ : chats_[current_].directory; }
+    Q_INVOKABLE void cancelBrowse() {
+        if (browseToken_) requests_.remove(browseToken_);
+        browseToken_=0;
+    }
+    Q_INVOKABLE void browseDirectory(QString path) {
+        cancelBrowse();
+        if (!ready_ || busy_ || profile_.value("mode").toInt()!=1 || profile_.value("provider").toInt()!=0 ||
+            (!path.isEmpty() && !directories::valid(path)))
+            return emit directoryResult({}, {}, tr("请连接 SSH Codex 并填写 Linux 绝对路径"));
+        while (path.size()>1 && path.endsWith('/')) path.chop(1);
+        browsePath_=path;
+        queryDirectory(path.isEmpty() ? "home" : "list");
+    }
+    Q_INVOKABLE void newChat(QString path=QString()) {
         if (!ready_ || busy_) return;
-        if (!request("new",{{"cwd",cwd_},{"defaultModel",models_.value(0)}})) return;
+        if (!path.isEmpty() && (profile_.value("mode").toInt()!=1 || !directories::valid(path)))
+            return status(tr("请填写有效的 Linux 绝对路径"),pet::Activity::Failed);
+        creatingAt_=path.isEmpty() ? directory() : path;
+        if (!request("new",{{"cwd",creatingAt_},{"defaultModel",models_.value(0)}})) return;
         busy_=true;
         status(tr("正在创建对话"),pet::Activity::Connecting);
     }
@@ -512,7 +569,7 @@ public:
             payload+="\n\n[SerialCtl active workspace: Windows local, this turn only. Use mcp_workspace_* with relative paths. ";
             payload+=access==1 ? "Read only.]" : access==2 ? "File read/write, no execution.]" : "File read/write and execution.]";
         }
-        if (!request("send",{{"conversationId",chat.id},{"text",payload},{"imageDataUrls",chat.images.urls()},{"defaultModel",model},{"effort",effort},{"cwd",cwd_}})) {
+        if (!request("send",{{"conversationId",chat.id},{"text",payload},{"imageDataUrls",chat.images.urls()},{"defaultModel",model},{"effort",effort},{"cwd",directory()}})) {
             terminal_.release();
             workspace_.release();
             return false;
@@ -536,6 +593,7 @@ public:
         stopRequest();
     }
 signals:
+    void directoryResult(QString path,QStringList children,QString error);
     void changed();
     void updated();
 };

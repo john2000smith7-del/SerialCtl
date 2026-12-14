@@ -26,6 +26,17 @@ int main(int argc,char** argv) {
     QSettings settings(dir.filePath("chat.ini"),QSettings::IniFormat);
     serialctl::qt::PetController pet;
     serialctl::qt::AiController ai(settings,pet);
+    using namespace serialctl::qt::directories;
+    CHECK(valid("/home/user/项目") && !valid("relative") && !valid("/one\ntwo"));
+    const QJsonObject ls{{"entries",QJsonArray{
+        QJsonObject{{"fileName","z"},{"isDirectory",true}},
+        QJsonObject{{"fileName","file"},{"isDirectory",false}},
+        QJsonObject{{"fileName",".."},{"isDirectory",true}},
+        QJsonObject{{"fileName","a/b"},{"isDirectory",true}},
+        QJsonObject{{"fileName","z"},{"isDirectory",true}}}}};
+    CHECK(children("/work/",ls,false)==QStringList{"/work/z"});
+    QJsonObject fallback{{"stdout",QStringLiteral("/work/ok\0/elsewhere/n\0/work/b/d\0/work/truncated")}};
+    CHECK(children("/work",fallback,true)==QStringList{"/work/ok"});
     const int port=qEnvironmentVariableIntValue("SERIALCTL_QT_MOCK_PORT");
     CHECK(dir.isValid() && port>0 && port<=65535);
     ai.open({{"url",QString("http://127.0.0.1:%1/v1").arg(port)},{"mode",0}},"loopback-only");

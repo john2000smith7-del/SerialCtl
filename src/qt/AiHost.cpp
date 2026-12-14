@@ -111,6 +111,7 @@ public:
         }
         if (op == "reject") return session_.Reject(msg.at("requestId"),msg.value("approval",false));
         static const std::map<std::string,Operation> operations{
+            {"home",Operation::ServerHome},{"list",Operation::ReadDirectory},{"fallback",Operation::DirectoryFallback},
             {"models",Operation::Models},{"defaults",Operation::Defaults},
             {"new",Operation::NewConversation},{"restore",Operation::RestoreConversation},
             {"send",Operation::StartTask},{"stop",Operation::StopTask},{"compact",Operation::CompactConversation}};
