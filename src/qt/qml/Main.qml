@@ -7,6 +7,12 @@ ApplicationWindow {
     id: root
     property bool discardOnClose: false
     onClosing: {
+        if (boardTest.fullRun) {
+            close.accepted = false
+            root.showBoard()
+            statusPopup.show("请先停止板卡测试并等待下电确认")
+            return
+        }
         if (notebook.dirty && !discardOnClose) {
             close.accepted = false
             confirm.openFor("")

@@ -48,7 +48,7 @@ if(WIN32)
     configure_file("${SERIALCTL_SOURCE_DIR}/app/tftp32.rc.in"
                    "${CMAKE_CURRENT_BINARY_DIR}/tftp32.rc" @ONLY)
     add_executable(serialctl-telnet
-        DeviceEndpoint.h ../ai/AiDeviceBridge.cpp ../terminal/TerminalModel.cpp ../power/PowerService.cpp ../logging/OperationAuditLogger.cpp
+        BoardEndpoint.h DeviceEndpoint.h ../ai/AiDeviceBridge.cpp ../terminal/TerminalModel.cpp ../power/PowerService.cpp ../logging/OperationAuditLogger.cpp
         KeywordEndpoint.h ../power/PowerKeywordRun.cpp
         TftpHost.h ../tftp/TftpServer.cpp ../tftp/TftpFileSource.cpp "${CMAKE_CURRENT_BINARY_DIR}/tftp32.rc"
         ../sftp/SftpClient.cpp ../sftp/SftpModel.cpp ../sftp/SftpController.cpp
@@ -87,7 +87,7 @@ if(WIN32)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/putty/prebuilt/${putty_arch}/psftp.exe"
             "$<TARGET_FILE_DIR:serialctl-telnet>/psftp.exe" VERBATIM)
-    set(power_sources PowerHost.cpp BoardBridge.h ../app/BoardSmokeTest.cpp ../update/UpdateManifest.cpp
+    set(power_sources PowerHost.cpp BoardBridge.h BoardWire.h ../app/BoardSmokeTest.cpp ../update/UpdateManifest.cpp
         ../connections/QueuedConnection.cpp ../connections/PasswordPipe.cpp ../connections/PuttyHostKey.cpp
         ../sftp/SftpClient.cpp ../sftp/SftpModel.cpp ../tftp/TftpFileSource.cpp ../tftp/TftpServer.cpp
         "${CMAKE_CURRENT_BINARY_DIR}/tftp32.rc"
@@ -96,6 +96,11 @@ if(WIN32)
         ../network/GatewayClient.cpp ../network/WebSocket.cpp ../network/ApiServer.cpp
         ../connections/NetworkConnect.cpp ../connections/ChildProcess.cpp)
     function(add_power_host target)
+        if(target STREQUAL "serialctl-board-fixture")
+            list(REMOVE_ITEM power_sources ../sftp/SftpClient.cpp ../sftp/SftpModel.cpp
+                ../tftp/TftpFileSource.cpp ../tftp/TftpServer.cpp "${CMAKE_CURRENT_BINARY_DIR}/tftp32.rc")
+            list(APPEND power_sources BoardFixture.cpp)
+        endif()
         add_executable(${target} ${power_sources})
         set_target_properties(${target} PROPERTIES AUTOMOC OFF)
         target_include_directories(${target} PRIVATE ../sftp ../tftp ../update ../power ../logging ../network ../platform
@@ -176,6 +181,29 @@ if(SERIALCTL_QT_TESTS)
     add_executable(qt_power_rules_test PowerRulesFileTest.cpp)
     target_link_libraries(qt_power_rules_test PRIVATE Qt5::Core)
     add_test(NAME qt_power_rules COMMAND qt_power_rules_test)
+    add_executable(qt_board_flow_test BoardFlowTest.cpp BoardController.h PowerController.h TftpController.h)
+    target_compile_definitions(qt_board_flow_test PRIVATE SERIALCTL_QT_BOARD_FIXTURE)
+    target_link_libraries(qt_board_flow_test PRIVATE qt_sessions Qt5::Network Qt5::Widgets)
+    if(MSVC)
+        target_compile_options(qt_board_flow_test PRIVATE /utf-8)
+    endif()
+    if(WIN32)
+        add_power_host(serialctl-board-fixture)
+        target_compile_definitions(serialctl-board-fixture PRIVATE SERIALCTL_QT_BOARD_FIXTURE SERIALCTL_POWER_TESTING)
+        add_dependencies(qt_board_flow_test serialctl-board-fixture serialctl-telnet)
+        if(DEFINED ENV{SERIALCTL_TEST_PASSWORD} AND Python3_Interpreter_FOUND)
+            execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import websockets.asyncio.server"
+                RESULT_VARIABLE have_websockets ERROR_QUIET)
+            if(have_websockets EQUAL 0)
+                add_test(NAME qt_board_flow COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/BoardLoopback.py" "$<TARGET_FILE:serialctl-ai>"
+                    "$<TARGET_FILE:serialctl-power>" "$<TARGET_FILE:qt_board_fake_plink>"
+                    "$<TARGET_FILE:serialctl-telnet>" "$<TARGET_FILE:serialctl-board-fixture>"
+                    "$<TARGET_FILE:qt_board_flow_test>")
+                set_tests_properties(qt_board_flow PROPERTIES TIMEOUT 165 RUN_SERIAL TRUE)
+            endif()
+        endif()
+    endif()
     add_executable(qt_power_binding_test PowerBindingTest.cpp PowerController.h)
     target_compile_definitions(qt_power_binding_test PRIVATE SERIALCTL_QT_POWER_SIM)
     target_link_libraries(qt_power_binding_test PRIVATE qt_sessions Qt5::Network Qt5::Widgets)

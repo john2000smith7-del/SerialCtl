@@ -55,6 +55,10 @@ class PowerHost {
     void execute(Json& request) {
         const auto op = request.at("type").get<std::string>();
         if (op == "poll") return;
+        if (board_.hardware()) {
+            if (op=="stop" || (op=="output" && !request.value("enabled",true))) board_.cancel();
+            else throw std::runtime_error(u8"板卡测试占用电源，请先停止测试并等待下电确认");
+        }
         if (op == "unshare") { unshare(); return; }
         if (check_.running()) {
             if (op == "stop" || op == "disconnect" || op == "lock" ||
@@ -159,7 +163,10 @@ class PowerHost {
 
 public:
     Json handle(Json request) {
-        if (request.value("type","")=="board") return board_.handle(request,local_);
+        if (request.value("type","")=="boardWire") { board_.wire(request); return nullptr; }
+        if (request.value("type","")=="board")
+            return board_.handle(request,local_,!paired_ && !check_.running() && sharedId_.empty() &&
+                                 pending_.empty() && cycle_.expired());
         if (request.value("type","") == "cycleReply") {
             if (const auto active = cycle_.lock()) {
                 if (request.contains("audit")) local_.LogKeywordEvent(wide(request.at("audit")));

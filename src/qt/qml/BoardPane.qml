@@ -8,6 +8,21 @@ Item {
     readonly property var view: state.view || ({})
     readonly property bool locked: !!state.running || boardTest.pending
     readonly property bool linked: !!state.bound && assistantChat.connected && assistantChat.profile.mode===1
+    readonly property var supply: powerController.state
+    readonly property string powerId: supply.connectionId || ""
+    readonly property string powerMode: supply.mode || ""
+    onPowerIdChanged: channel.index=0
+    onPowerModeChanged: channel.index=0
+    readonly property var output: (supply.channels||[])[channel.index-1] || ({})
+    readonly property string limits: output.paramsConfirmed ? output.setVoltage+" V / "+output.setCurrent+" A" : ""
+    readonly property string prerequisite: !linked ? "请先连接 SSH 构建服务器" :
+        !repo.text.trim() ? "请填写 HTTPS 仓库地址" : !boardTest.target ? "请选择已连接的板卡串口" :
+        !powerController.authorized || powerController.remote || !powerId || powerMode!=="independent" ?
+            "请在电源面板解锁并连接本机独立模式电源" :
+        !channel.index || !limits || output.output!==false || supply.readbackStale ?
+            "请选择已确认参数且回读为关闭的通道" :
+        !nic.input.currentText ? "请选择板卡可访问的本机网卡" :
+        tftp.busy ? "请先停止普通 TFTP 服务" : powerController.pending ? "等待电源操作完成" : ""
     property string customPrompt: ""
     property int selectedPhase: 0
     property var phases: ["环境检查","拉取源码","编译与生成测试项","传输并部署","等待板卡就绪","依次执行测试","下电并出结果"]
@@ -72,9 +87,40 @@ Item {
             Tool { width: ref.width; y: 21; selected: true; label: "分析提示词"; enabled: !page.locked
                 onClicked: { prompt.text=page.customPrompt || page.state.defaultPrompt || ""; editor.open() } }
         }
+        Row {
+            width: parent.width; spacing: 8
+            ConnectionChoice {
+                id: channel; label: "本机电源通道"; width: (parent.width-154)*0.44
+                enabled: !page.locked; model: ["选择通道","CH1","CH2","CH3"]
+            }
+            ConnectionChoice {
+                id: nic; label: "TFTP 网卡"; width: parent.width-154-channel.width
+                enabled: !page.locked; model: page.state.addresses || []
+            }
+            Tool { width: 44; y: 21; label: "刷新"; enabled: !page.locked; onClicked: boardTest.init() }
+            Tool {
+                width: 86; y: 21; label: "完整测试"; primary: enabled
+                enabled: !page.locked && !page.prerequisite; opacity: enabled ? 1 : 0.5
+                onClicked: {
+                    page.selectedPhase=7
+                    confirmRun.device=boardTest.target
+                    confirmRun.supplyId=page.powerId
+                    confirmRun.number=channel.index
+                    confirmRun.params=page.limits
+                    confirmRun.ip=nic.input.currentText
+                    confirmRun.server=assistantChat.profile.user+"@"+assistantChat.profile.host
+                    confirmRun.open()
+                }
+            }
+        }
+        Text {
+            width: parent.width; textFormat: Text.PlainText; color: theme.muted; elide: Text.ElideRight
+            visible: !page.state.running
+            text: page.prerequisite || ("CH"+channel.index+"   "+page.limits+"   ·   输出已关闭")
+        }
         Text {
             width: parent.width; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText; color: theme.muted
-            text: page.state.notice || page.view.stage || "前三道工序可单独运行。完整烧录和上下电尚未开放。"
+            text: page.state.notice || page.view.stage || "前三道工序可单独运行，完整测试会独占串口并控制电源。"
             maximumLineCount: 2; elide: Text.ElideRight
         }
     }
@@ -105,11 +151,26 @@ Item {
     }
     Popup {
         id: confirmRun; parent: Overlay.overlay; anchors.centerIn: parent
+        property var device
+        property string supplyId
+        property string ip
+        property string params
+        property string server
+        property int number
+        readonly property bool full: page.selectedPhase===7
+        readonly property bool valid: !full || (!page.prerequisite && device===boardTest.target &&
+            supplyId===page.powerId && params===page.limits && number===channel.index &&
+            ip===nic.input.currentText && server===assistantChat.profile.user+"@"+assistantChat.profile.host)
         width: 480; height: warning.implicitHeight+100; padding: 18; modal: true; focus: true
         background: Rectangle { color: theme.panel; radius: 12; border.color: theme.border }
         Text {
             id: warning; width: parent.width; wrapMode: Text.WrapAnywhere; color: theme.ink; textFormat: Text.PlainText
-            text: "运行"+page.phases[page.selectedPhase]+"  ·  "+(assistantChat.profile.host||"")+"\n\n"+
+            text: confirmRun.full ? (confirmRun.valid ?
+                  "完整测试  ·  "+confirmRun.server+"\n\n"+repo.text+"  "+(ref.text||"HEAD")+"\n"+
+                  confirmRun.device.address+"   ·   TFTP "+confirmRun.ip+"\n本机电源 CH"+confirmRun.number+
+                  "   "+confirmRun.params+"\n\n将执行远程编译与分析，下载固件，独占串口，给板卡上电并烧录。测试结束后执行下电，请核对接线和通道。" :
+                  "设备或参数已变化，请取消并重新核对。") :
+                  "运行"+page.phases[page.selectedPhase]+"  ·  "+(assistantChat.profile.host||"")+"\n\n"+
                   (page.selectedPhase ? repo.text+"  "+(ref.text||"HEAD")+"\n" : "")+
                   ["检查远程构建依赖。","在服务器临时目录检出指定版本。","在服务器拉取源码并执行编译与分析，可能调用远程 Codex。"][page.selectedPhase]+
                   "本次不操作板卡串口和电源。"
@@ -117,8 +178,16 @@ Item {
         Row {
             anchors.bottom: parent.bottom
             Tool { width: 222; label: "取消"; onClicked: confirmRun.close() }
-            Tool { width: 222; label: "开始"; primary: true; enabled: page.linked && !page.locked
-                onClicked: { boardTest.start(page.selectedPhase,repo.text,ref.text,page.customPrompt); confirmRun.close() } }
+            Tool { width: 222; label: confirmRun.full ? "确认上电并烧录" : "开始"; primary: true
+                enabled: page.linked && !page.locked && confirmRun.valid
+                onClicked: {
+                    if (confirmRun.full)
+                        boardTest.startFull(repo.text,ref.text,page.customPrompt,confirmRun.device,
+                                            confirmRun.supplyId,confirmRun.number,confirmRun.ip)
+                    else boardTest.start(page.selectedPhase,repo.text,ref.text,page.customPrompt)
+                    confirmRun.close()
+                }
+            }
         }
     }
     Popup {

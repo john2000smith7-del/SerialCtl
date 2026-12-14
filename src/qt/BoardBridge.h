@@ -1,5 +1,7 @@
 #pragma once
 #include "BoardSmokeTest.h"
+#include "BoardWire.h"
+#include "TftpServer.h"
 #include "Win32Helpers.h"
 #include "PuttyHostKey.h"
 #include "ChildProcess.h"
@@ -142,6 +144,7 @@ inline bool CaptureRemoteSshCommand(SshRemoteSnapshotConfig config, const std::w
 class Bridge {
     using Test = BoardSmokeTest;
     SshRemoteSnapshotConfig endpoint_;
+    std::shared_ptr<QueuedConnection> serial_;
     Test run_;
     Test::View view_;
     std::string notice_;
@@ -164,11 +167,14 @@ class Bridge {
         SecureZeroMemory(endpoint_.password.data(),endpoint_.password.size()*sizeof(wchar_t));
         endpoint_={};
     }
-    void start(const Json& msg,PowerService& power) {
+    void start(const Json& msg,PowerService& power,bool available) {
         if (run_.Running()) throw std::runtime_error(u8"工位任务正在运行");
         if (endpoint_.host.empty()) throw std::runtime_error(u8"先连接远程 SSH AI 服务器");
         const int phase=msg.at("phase").get<int>();
-        if (phase<0 || phase>2) throw std::runtime_error(u8"当前只支持前三道独立工序");
+        const bool full=phase==int(Test::Phase::Count);
+        if (!full && (phase<0 || phase>2)) throw std::runtime_error(u8"工序无效");
+        run_.Join();
+        serial_.reset();
         Test::Input input;
         input.singlePhase=Test::Phase(phase);
         input.repo=msg.value("repo","");
@@ -178,6 +184,37 @@ class Bridge {
         if (input.analysisPrompt.empty()) input.analysisPrompt=Test::DefaultAnalysisPrompt();
         if (phase && !Test::ValidSource(input.repo,input.ref))
             throw std::runtime_error(u8"请填写 HTTPS 仓库地址和有效分支或提交");
+        if (full) {
+            if (!available || !msg.value("confirmed",false) || !PowerService::ConnectionAvailable())
+                throw std::runtime_error(u8"请确认工位目标，解锁本机电源并停止共享和其他任务");
+            const auto run=msg.value("run","");
+            const auto state=power.State();
+            input.channel=msg.value("channel",0);
+            input.powerId=msg.value("powerId","");
+            input.tftpAddress=msg.value("address","");
+            const auto ips=TftpServer::EnumerateLocalIps();
+            if (input.tftpAddress.rfind("127.",0)==0 || std::find(ips.begin(),ips.end(),input.tftpAddress)==ips.end())
+                throw std::runtime_error(u8"请选择板卡可访问的本机网卡");
+            if (run.empty() || input.powerId.empty() || !state.value("connected",false) ||
+                state.value("connectionId","")!=input.powerId || state.value("mode","")!="independent" ||
+                state.value("readbackStale",false) || input.channel<1 || input.channel>3)
+                throw std::runtime_error(u8"工位或电源连接已变化，请重新核对");
+            const auto& ch=state.at("channels").at(input.channel-1);
+            if (!ch.value("paramsConfirmed",false) || ch.at("output")!=false ||
+                ch.at("setVoltage")!=msg.at("voltage") || ch.at("setCurrent")!=msg.at("current"))
+                throw std::runtime_error(u8"通道参数已变化、未确认或输出未关闭");
+            input.sshHost=endpoint_.host;
+            input.sshPort=endpoint_.port;
+            input.sshUser=endpoint_.username;
+            input.sshPassword=endpoint_.password;
+            input.serialLabel=wide(msg.at("serial"));
+            input.serialId=1; // One isolated serial adapter per run, keyed by run UUID.
+            serial_=std::make_shared<QueuedConnection>(std::make_unique<Wire>(run));
+            std::wstring error;
+            if (!serial_->Start([](const Bytes&){},[](const std::wstring&,bool){},error))
+                throw std::runtime_error(u8"无法启动工位串口");
+            input.serial=serial_;
+        }
         input.remote=[ssh=endpoint_](const std::wstring& command,DWORD timeout,std::string& output,
                 std::wstring& error,const std::atomic_bool& cancel,const Test::Output& progress) {
             return CaptureRemoteSshCommand(ssh,command,8*1024*1024,timeout,output,error,&cancel,progress);
@@ -186,8 +223,21 @@ class Bridge {
         notice_.clear();
     }
 public:
-    ~Bridge() { run_.RequestCancel(); run_.Join(); clear(); }
-    Json handle(Json& msg,PowerService& power) {
+    ~Bridge() {
+        if (serial_) serial_->Transport()->Stop();
+        run_.RequestCancel();
+        run_.Join();
+        clear();
+    }
+    bool hardware() const { return run_.UsesBoardHardware(); }
+    void cancel() { run_.RequestCancel(); }
+    void wire(const Json& msg) {
+        if (!serial_ || !hardware()) return;
+        auto* transport=static_cast<Wire*>(serial_->Transport());
+        try { transport->accept(msg); } catch (...) { transport->Stop(); }
+        if (!transport->IsConnected()) cancel();
+    }
+    Json handle(Json& msg,PowerService& power,bool available) {
         const auto op=msg.value("op","");
         try {
             if (op=="bind") {
@@ -198,13 +248,18 @@ public:
                 SecureZeroMemory(password.data(),password.size());
                 notice_.clear();
             } else if (op=="clear") clear();
-            else if (op=="start") start(msg,power);
+            else if (op=="start") start(msg,power,available);
             else if (op=="pause") run_.TogglePause();
             else if (op=="cancel") run_.RequestCancel();
         } catch (const std::exception& e) { notice_=e.what(); }
         Json response={{"running",run_.Running()},{"control",int(run_.RunControl())},
             {"bound",!endpoint_.host.empty()},{"notice",notice_}};
-        if (op=="bind" || op=="init") response["defaultPrompt"]=utf8(Test::DefaultAnalysisPrompt());
+        if (op=="bind" || op=="init") {
+            response["defaultPrompt"]=utf8(Test::DefaultAnalysisPrompt());
+            auto ips=Json::array();
+            for (const auto& ip:TftpServer::EnumerateLocalIps()) if (ip.rfind("127.",0)!=0) ips.push_back(ip);
+            response["addresses"]=ips;
+        }
         if (run_.Snapshot(view_) || op!="poll") {
             Json phases=Json::array(),results=Json::array();
             for (const auto& p:view_.phases) phases.push_back(progress(p));

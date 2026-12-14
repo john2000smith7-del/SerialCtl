@@ -83,7 +83,7 @@ int main(int argc, char** argv) {
     QObject::connect(&sessions.sharing, &SerialSharing::stopped, &power, &PowerController::unshare);
     QObject::connect(&power, &PowerController::gatewayReply, &sessions.sharing, &SerialSharing::powerReply);
     serialctl::qt::PetController petController;
-    serialctl::qt::BoardController board(power,sessions);
+    serialctl::qt::BoardController board(power,sessions,tftp);
     serialctl::qt::AiController ai(settings,petController);
     ai.buildServer=[&board](QJsonObject msg){ board.server(msg); };
     QQmlApplicationEngine engine;

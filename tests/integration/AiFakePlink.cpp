@@ -62,6 +62,19 @@ int wmain(int argc, wchar_t **argv) {
         if (command.find(L"python3 -I -u -c")!=std::wstring::npos) {
             if (command.find(L"slow-project.git")!=std::wstring::npos) Sleep(5000);
             std::cout<<"Git: checked out "<<std::string(40,'a')<<std::endl;
+            if (command.find(L"/fixture-full.git")!=std::wstring::npos) {
+                Json artifact={
+                    {"sha256","ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
+                    {"commit",std::string(40,'a')},{"started","fixture-time"},{"bytes",3},
+                    {"version",{{"command","version"},{"expect","{commit}"}}},
+                    {"buildTime",{{"command","date"},{"expect","{build_time}"}}},
+                    {"checks",Json::array({{{"name","Status"},{"command","status"},{"expect","ok"}}})},
+                    {"flash",{{"ready","fixture-loader"},{"steps",Json::array({
+                        {{"command","fixture {tftp_ip} {tftp_file}"},{"expect","fixture-done"}}})}}},
+                    {"boot",{{"ready","fixture-booted"}}}};
+                std::cout<<"SERIALCTL_SMOKE_RESULT "<<artifact.dump()<<std::endl;
+                return 0;
+            }
             std::cout<<R"(SERIALCTL_SMOKE_PLAN {"version":{"command":"version","expect":"{commit}"},"buildTime":{"command":"date","expect":"{build_time}"},"checks":[{"name":"status","instructions":[{"command":"status","expect":"ok"},{"command":"uptime","expect":"ready"}]}]})"<<std::endl;
             return 0;
         }

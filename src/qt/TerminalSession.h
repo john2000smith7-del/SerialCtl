@@ -44,7 +44,7 @@ public:
 
     QVariantList files() const { return files_; }
     QVariantMap transfer() const { return transfer_; }
-    bool transferring() const { return transfer_.value("busy").toBool(); }
+    bool transferring() const { return !boardRun_.isEmpty() || transfer_.value("busy").toBool(); }
     Q_INVOKABLE void transferAction(QString op, QString path = {}, int mode = 0, bool receive = false, qint64 length = 0);
     QVariantMap sftp() const { return sftp_; }
     Q_INVOKABLE void fileAction(QVariantMap request);
@@ -72,6 +72,7 @@ public:
     const TerminalModel& model() const { return model_; }
     void resize(int columns, int rows);
     void send(const QByteArray& data);
+    bool boardRequest(const QJsonObject& message);
     bool deviceRequest(const QJsonObject& message);
     bool keywordRequest(const QJsonObject& message);
     void sendText(const QByteArray& utf8, bool bracketed = false);
@@ -97,6 +98,7 @@ public:
     Q_INVOKABLE void stopSelection();
 
 signals:
+    void boardMessage(QJsonObject message);
     void deviceMessage(QJsonObject message);
     void keywordMessage(QJsonObject message);
     void shareMessage(const QJsonObject& message);
@@ -114,6 +116,7 @@ signals:
 private:
     bool sendFrame(quint32 type, const QJsonObject& message);
     QVariantList files_;
+    QString boardRun_;
     QVariantMap transfer_, sftp_;
     QTimer poll_, observe_;
     QString pendingOsc_, lastPrompt_;

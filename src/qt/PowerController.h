@@ -95,7 +95,9 @@ class PowerController : public QObject {
         const bool poll = msg["type"] == "poll";
         if (worker_.state() == QProcess::NotRunning) {
             if (poll) return;
-#ifdef SERIALCTL_QT_POWER_SIM
+#ifdef SERIALCTL_QT_BOARD_FIXTURE
+            const auto exe = QCoreApplication::applicationDirPath() + "/serialctl-board-fixture.exe";
+#elif defined(SERIALCTL_QT_POWER_SIM)
             const auto exe = QCoreApplication::applicationDirPath() + "/serialctl-power-sim.exe";
 #else
             const auto exe = QCoreApplication::applicationDirPath() + "/serialctl-power.exe";
@@ -113,7 +115,7 @@ class PowerController : public QObject {
             reset();
             return;
         }
-        if (msg["type"] == "board" || msg["type"] == "gateway" || msg["type"] == "cycleReply") return;
+        if (msg["type"] == "boardWire" || msg["type"] == "board" || msg["type"] == "gateway" || msg["type"] == "cycleReply") return;
         ++inFlight_;
         if (!poll) {
             submitting_ = true;
@@ -121,6 +123,12 @@ class PowerController : public QObject {
         }
     }
 public:
+    bool boardWire(QJsonObject msg) {
+        if (worker_.state()!=QProcess::Running || worker_.bytesToWrite()>2*1024*1024) return false;
+        msg["type"]="boardWire";
+        send(msg);
+        return true;
+    }
     void sendBoard(QJsonObject msg) { msg["type"]="board"; send(msg); }
     PowerController() {
         prepareTimer_.setSingleShot(true);
@@ -132,6 +140,7 @@ public:
         connect(&worker_, &QProcess::readyReadStandardOutput, this, [this] {
             while (worker_.canReadLine()) {
                 const auto next = QJsonDocument::fromJson(worker_.readLine()).object();
+                if (next.contains("boardWire")) { emit wireRequest(next["boardWire"].toObject()); continue; }
                 if (next.contains("board")) { emit boardMessage(next["board"].toObject()); continue; }
                 if (next.contains("cycle")) { cycle(next); continue; }
                 if (next.contains("reply")) {
@@ -256,6 +265,7 @@ public:
 signals:
     void changed();
     void gatewayReply(QJsonObject reply);
+    void wireRequest(QJsonObject request);
     void boardMessage(QJsonObject reply);
 };
 }

@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import json
+import os
 from websockets.exceptions import ConnectionClosed
 from websockets.asyncio.server import serve
 
@@ -12,6 +13,12 @@ pending = {"COM17": [], "COM18": []}
 async def deliver(com, data):
     peer, token = wires[com]
     await peer.send(json.dumps(dict(type="xfer_data", resource=com, token=token, data=data)))
+
+async def board_output(peer, token, text, delay):
+    await asyncio.sleep(delay)
+    if wires.get("COM17") == (peer,token):
+        await deliver("COM17",base64.b64encode((text+"\r\n").encode()).decode())
+
 
 async def gateway(socket):
     try:
@@ -48,13 +55,25 @@ async def session(socket):
             name = request["resource"]
             other = "COM18" if name == "COM17" else "COM17"
             token = request["params"]["token"]
+            board = os.getenv("SERIALCTL_FIXTURE_BOARD") == "1"
+            if board:
+                assert name=="COM17"
             if op == "transfer.begin":
                 wires[name] = (socket, token)
+                if board:
+                    asyncio.create_task(board_output(socket, token, "fixture-loader", .55))
             else:
                 assert wires[name] == (socket, token)
                 if op == "transfer.write":
                     data = request["params"]["data"]
-                    if other in wires:
+                    if board:
+                        command = base64.b64decode(data).decode().strip()
+                        replies = {"fixture 192.0.2.2 firmware.bin":"fixture-done", "version":"a"*40,
+                                   "date":"fixture-time", "status":"ok"}
+                        asyncio.create_task(board_output(socket, token, replies[command], .08))
+                        if command.startswith("fixture "):
+                            asyncio.create_task(board_output(socket, token, "fixture-booted", 3.2))
+                    elif other in wires:
                         await deliver(other, data)
                     else:
                         pending[other].append(data)
@@ -72,6 +91,7 @@ async def session(socket):
                 await deliver(name, data)
             pending[name].clear()
         if op == "input":
+            assert request["resource"] not in wires
             await socket.send(json.dumps(dict(type="event", kind="output", resource=request["resource"],
                                               data=request["params"]["data"])))
 

@@ -1,6 +1,8 @@
 #pragma once
 #include "PowerController.h"
 #include "SessionList.h"
+#include "TftpController.h"
+#include <QUuid>
 
 namespace serialctl::qt {
 class BoardController : public QObject {
@@ -10,6 +12,11 @@ class BoardController : public QObject {
     Q_PROPERTY(TerminalSession* target READ target NOTIFY devicesChanged)
     Q_PROPERTY(int selected READ selected NOTIFY devicesChanged)
     Q_PROPERTY(bool pending READ pending NOTIFY changed)
+    Q_PROPERTY(bool fullRun READ fullRun NOTIFY changed)
+    TftpController& tftp_;
+    QString run_;
+    QPointer<TerminalSession> pinned_;
+    QMetaObject::Connection link_,closed_,removed_;
     PowerController& power_;
     SessionList& sessions_;
     QPointer<TerminalSession> target_;
@@ -29,12 +36,37 @@ class BoardController : public QObject {
         power_.sendBoard(msg);
         if (msg["op"]!="poll") emit changed();
     }
+    void lost() {
+        if (run_.isEmpty()) return;
+        disconnect(link_);
+        disconnect(closed_);
+        disconnect(removed_);
+        if (pinned_ && pinned_->connected())
+            pinned_->boardRequest({{"run",run_},{"op","release"}});
+        pinned_.clear();
+        if (!power_.boardWire({{"run",run_},{"op","lost"}})) send({{"op","cancel"}});
+    }
+    void release() {
+        if (run_.isEmpty()) return;
+        disconnect(link_);
+        disconnect(closed_);
+        disconnect(removed_);
+        if (pinned_) pinned_->boardRequest({{"run",run_},{"op","release"}});
+        pinned_.clear();
+        run_.clear();
+        tftp_.reserveBoard(false);
+    }
     void refresh() {
         if (!serials().contains(target_)) target_.clear();
         emit devicesChanged();
     }
 public:
-    BoardController(PowerController& power,SessionList& sessions) : power_(power),sessions_(sessions) {
+    BoardController(PowerController& power,SessionList& sessions,TftpController& tftp) :
+        tftp_(tftp),power_(power),sessions_(sessions) {
+        connect(&power_,&PowerController::wireRequest,this,[this](const QJsonObject& msg) {
+            if (run_.isEmpty() || msg["run"].toString()!=run_) return;
+            if (!pinned_ || !pinned_->boardRequest(msg)) lost();
+        });
         connect(&sessions_,&QAbstractItemModel::rowsInserted,this,[this](const QModelIndex&,int first,int last) {
             for (int i=first;i<=last;++i) {
                 auto* s=sessions_.index(i).data(Qt::UserRole).value<TerminalSession*>();
@@ -48,12 +80,14 @@ public:
             if (inFlight_>0) --inFlight_;
             for (auto it=msg.begin();it!=msg.end();++it) state_[it.key()]=it.value().toVariant();
             if (state_["running"].toBool()) poll_.start(350);
-            else poll_.stop();
+            else { poll_.stop(); release(); }
             emit changed();
         });
         poll_.setSingleShot(true);
         connect(&poll_,&QTimer::timeout,this,[this]{ if (!inFlight_) send({{"op","poll"}}); });
     }
+    ~BoardController() override { release(); }
+    bool fullRun() const { return !run_.isEmpty(); }
     void server(QJsonObject settings) {
         settings["op"]=settings.isEmpty() ? "clear" : "bind";
         send(settings);
@@ -68,11 +102,43 @@ public:
     }
     int selected() const { return serials().indexOf(target_)+1; }
     Q_INVOKABLE void select(int index) {
-        if (state_["running"].toBool()) return;
+        if (fullRun() || state_["running"].toBool()) return;
         target_=serials().value(index-1);
         emit devicesChanged();
     }
-    Q_INVOKABLE void init() { if (!state_.contains("defaultPrompt")) send({{"op","init"}}); }
+    Q_INVOKABLE void init() { if (!pending() && !state_["running"].toBool()) send({{"op","init"}}); }
+    Q_INVOKABLE void startFull(QString repo,QString ref,QString prompt,TerminalSession* selected,
+                               QString powerId,int channel,QString address) {
+        if (pending() || !state_["bound"].toBool() || state_["running"].toBool() || fullRun()) return;
+        auto state=power_.state();
+        const auto channels=state["channels"].toList();
+        const auto output=channels.value(channel-1).toMap();
+        if (!target_ || target_!=selected || !target_->serial() || !target_->connected() ||
+            target_->running() || target_->transferring() || tftp_.busy() || !power_.authorized() ||
+            power_.remote() || power_.pending() || powerId.isEmpty() || state["connectionId"].toString()!=powerId ||
+            state["mode"].toString()!="independent" || !state["connected"].toBool() ||
+            state["readbackStale"].toBool() || !output.value("paramsConfirmed").toBool() ||
+            output.value("output").type()!=QVariant::Bool || output["output"].toBool() ||
+            !state_["addresses"].toStringList().contains(address)) {
+            state_["notice"]=tr("请重新核对串口、本机电源独立通道、已保存参数、关闭回读、网卡和 TFTP 状态");
+            emit changed();
+            return;
+        }
+        run_=QUuid::createUuid().toString(QUuid::WithoutBraces);
+        pinned_=target_;
+        tftp_.reserveBoard(true);
+        link_=connect(pinned_,&TerminalSession::boardMessage,this,[this](const QJsonObject& msg){
+            if (msg["run"].toString()==run_ && !power_.boardWire(msg)) lost();
+        });
+        closed_=connect(pinned_,&TerminalSession::stateChanged,this,[this]{
+            if (pinned_ && !pinned_->connected()) lost();
+        });
+        removed_=connect(pinned_,&QObject::destroyed,this,[this]{ lost(); });
+        send({{"op","start"},{"phase",7},{"confirmed",true},{"run",run_},{"serial",pinned_->address()},
+              {"voltage",output["setVoltage"].toDouble()},{"current",output["setCurrent"].toDouble()},
+              {"channel",channel},{"address",address},{"powerId",powerId},
+              {"repo",repo.trimmed()},{"ref",ref.trimmed()},{"prompt",prompt}});
+    }
     Q_INVOKABLE void start(int phase,QString repo,QString ref,QString prompt) {
         if (pending() || !state_["bound"].toBool() || state_["running"].toBool() || phase<0 || phase>2) return;
         send({{"op","start"},{"phase",phase},{"repo",repo.trimmed()},{"ref",ref.trimmed()},{"prompt",prompt}});

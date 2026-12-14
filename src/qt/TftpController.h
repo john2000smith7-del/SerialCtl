@@ -11,6 +11,7 @@ class TftpController : public QObject {
     Q_PROPERTY(QString status READ status NOTIFY changed)
     QProcess worker_;
     QTimer poll_;
+    bool reserved_=false;
     bool busy_ = false, listening_ = false, stopping_ = false;
     QString status_, endpoint_;
 
@@ -51,6 +52,7 @@ public:
             worker_.waitForFinished(1000);
         }
     }
+    void reserveBoard(bool value) { reserved_=value; }
     bool busy() const { return busy_; }
     bool listening() const { return listening_; }
     QString status() const { return status_; }
@@ -59,6 +61,7 @@ public:
     }
     Q_INVOKABLE void start(QString path, QString ip, int port) {
         if (busy_) return;
+        if (reserved_) return finish(tr("板卡测试正在使用 TFTP，请等待测试结束"));
         const QFileInfo root(path);
         if (path.trimmed().isEmpty() || !root.isAbsolute() || !root.isDir() || !root.isReadable())
             return finish(tr("请选择可读取的本地目录"));

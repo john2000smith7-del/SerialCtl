@@ -97,3 +97,18 @@ if __name__ == "__main__":
                 except subprocess.TimeoutExpired:
                     child.kill()
                     child.wait()
+        if len(sys.argv) == 7:
+            env = dict(os.environ, SERIALCTL_FIXTURE_BOARD="1")
+            test = Path(sys.argv[6]).resolve()
+            env["PATH"] = str(test.parent) + os.pathsep + env["PATH"]
+            for binary in sys.argv[4:]:
+                shutil.copy2(binary, root / Path(binary).name)
+            server = subprocess.Popen([sys.executable, str(Path(__file__).with_name("SharedLoopback.py"))],
+                                      stdout=subprocess.PIPE, env=env)
+            try:
+                assert server.stdout.readline().strip() == b"READY"
+                subprocess.run([str(root / test.name)], input=secret.encode()+b"\n",
+                               check=True, timeout=90, env=env)
+            finally:
+                server.terminate()
+                server.wait()
