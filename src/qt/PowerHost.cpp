@@ -1,5 +1,6 @@
 // One power service per GUI lifetime. Only the existing service decides authorization.
 #include "PowerService.h"
+#include "PowerCycleBridge.h"
 #include "RemotePowerClient.h"
 #include "RemotePowerProtocol.h"
 #include "NetworkConnect.h"
@@ -15,6 +16,7 @@ std::wstring wide(const std::string& value) {
 }
 
 class PowerHost {
+    std::weak_ptr<PowerCycleBridge> cycle_;
     PowerService local_;
     RemotePowerClient remote_;
     std::set<std::string> pending_;
@@ -161,7 +163,15 @@ class PowerHost {
             }
         }
         request["source"] = "local";
-        auto result = paired_ ? remote_.Submit(request, snapshot.at("mode")) : local_.Submit(request);
+        std::shared_ptr<PowerCycleBridge> observer;
+        if (op == "task" && request.contains("run")) {
+            if (paired_) throw std::runtime_error(u8"远程电源不支持本地关键词联动");
+            observer = std::make_shared<PowerCycleBridge>(request.at("run").get<unsigned>());
+            request.erase("run");
+        }
+        auto result = paired_ ? remote_.Submit(request, snapshot.at("mode")) :
+                                local_.Submit(request, {}, {}, observer);
+        if (observer && !result.contains("error")) cycle_ = observer;
         if (result.contains("error")) throw std::runtime_error(result["error"].get<std::string>());
         pending_.insert(result.at("id").get<std::string>());
         notice_ = u8"已提交，等待设备反馈";
@@ -169,6 +179,13 @@ class PowerHost {
 
 public:
     Json handle(Json request) {
+        if (request.value("type","") == "cycleReply") {
+            if (const auto active = cycle_.lock()) {
+                if (request.contains("audit")) local_.LogKeywordEvent(wide(request.at("audit")));
+                else active->receive(request);
+            }
+            return nullptr;
+        }
         if (request.value("type","") == "gateway") {
             Json result;
             try { result = serve(request); }
@@ -185,7 +202,8 @@ public:
                 it = pending_.erase(it);
             }
         } catch (const std::exception& e) { notice_ = e.what(); }
-        return {{"state",state()}, {"authorized",PowerService::ConnectionAvailable()},
+        const auto active = cycle_.lock();
+        return {{"run",active && active->Healthy() ? active->run : 0u},{"state",state()}, {"authorized",PowerService::ConnectionAvailable()},
                 {"pending",!pending_.empty()}, {"remote",paired_}, {"notice",notice_}};
     }
 };
@@ -207,8 +225,7 @@ int main() {
             auto request = serialctl::Json::parse(line, nullptr, false);
             SecureZeroMemory(line.data(), line.size());
             if (!request.is_object()) break;
-            std::cout << host.handle(std::move(request)).dump(-1, ' ', false,
-                         serialctl::Json::error_handler_t::replace) << std::endl;
+            serialctl::qt::writePowerReply(host.handle(std::move(request)));
         }
     }
     WSACleanup();

@@ -68,6 +68,10 @@
 
 选择通道、设置并保存参数后才能上电或循环，修改前先将所有通道下电。单次设定达到 5 V 或升压超过 1 V 需再次确认。无选中通道时下电作用于全部通道。切换模式前会提示三路输出将关闭。底部始终保留停止循环和下电入口。
 
+本地循环可启用关键词联动。先连接终端，在电源页编辑规则，或导入 Win32 的 power-keywords.json 后核对命令及动作。应用后点击开始循环，确认绑定目标。切换页面或选择其他会话不会转移任务。停止、原会话断开或更换编码会取消联动。暂停时使用“继续循环”。命令写入数来自原连接队列的写入结果，设备是否执行需查看实际返回。上电完成标志用于统计，命中与未命中动作各有独立延迟，每条子命令还可指定延迟及间隔。停止并保持供电会保留当前输出。
+
+规则仅保留到本次退出。要复用请显式导出，JSON 包含明文命令。每次启动默认关闭联动。远程电源不开放本地关键词联动。qt_power_rules 覆盖旧版单命令转换、读写及非法文件。提供 SERIALCTL_TEST_PASSWORD 后可运行 qt_power_binding_test，需同目录的 serialctl-power-sim.exe 和 serialctl-telnet.exe。测试使用两个本机 Telnet 会话和模拟电源。
+
 要让其他电脑使用本机电源，先启动串口共享，再在电源页单独确认共享。共享服务的访问策略同时生效，只读模式禁止远程写入。状态查询不显示配对码，读写模式的操作还需本机显示的当前配对码。停止共享或关闭 Test 后撤销电源共享。仅在可信网络使用。远程断开连接不会替代下电操作。
 
 测试构建提供独立 serialctl-power-sim.exe，模拟本地连接。只在隔离环境运行，不能作为生产组件交付。设置测试专用环境变量 SERIALCTL_TEST_PASSWORD 后执行 `python src/qt/PowerHostProbe.py <路径>/serialctl-power-sim.exe`。Windows 启用 SERIALCTL_QT_TESTS 且配置时提供该变量会注册 qt_power_sim。原生产授权门及电源服务测试分别为 power_connection_gate 和 power_service。
@@ -135,7 +139,7 @@ cmake --build build/qt
   x86_64-w64-mingw32-windres ../build/qt/tftp32.rc -o ../build/qt/tftp32.o
   x86_64-w64-mingw32-g++ -static -std=c++17 -D_WIN32_WINNT=0x0601 \
     -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN \
-    -Itftp tftp/{TftpFileSource,TftpServer}.cpp ../build/qt/tftp32.o -Ilogging -Isftp -Inetwork -I../third_party/json -Iapp -Iconnections -Iplatform -Iterminal -Ixfer \
+    -Ipower power/PowerKeywordRun.cpp -Itftp tftp/{TftpFileSource,TftpServer}.cpp ../build/qt/tftp32.o -Ilogging -Isftp -Inetwork -I../third_party/json -Iapp -Iconnections -Iplatform -Iterminal -Ixfer \
     qt/TelnetHost.cpp logging/SessionLogger.cpp sftp/{SftpClient,SftpModel,SftpController}.cpp network/{ApiServer,SessionService,WebSocket,GatewayClient}.cpp connections/{CmdConnection,CmdConsoleBridge}.cpp \
     app/{CommandMacroController,CommandDocument}.cpp \
     connections/{SerialConnection,SerialDevice,SerialPorts,SharedSerialConnection,TestHelperSerial,NetworkConnect}.cpp \

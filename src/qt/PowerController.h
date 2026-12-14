@@ -5,6 +5,9 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QTimer>
+#include <QPointer>
+#include "TerminalSession.h"
+#include "PowerRulesFile.h"
 
 namespace serialctl::qt {
 class PowerController : public QObject {
@@ -13,6 +16,7 @@ class PowerController : public QObject {
     Q_PROPERTY(bool authorized READ authorized NOTIFY changed)
     Q_PROPERTY(bool pending READ pending NOTIFY changed)
     Q_PROPERTY(bool remote READ remote NOTIFY changed)
+    Q_PROPERTY(QVariantMap keyword READ keyword NOTIFY changed)
     Q_PROPERTY(QString notice READ notice NOTIFY changed)
 
     QProcess worker_;
@@ -21,7 +25,64 @@ class PowerController : public QObject {
     int inFlight_ = 0;
     bool submitting_ = false;
 
+    QPointer<TerminalSession> bound_;
+    QMetaObject::Connection events_, stateChange_, destroyed_;
+    QTimer prepareTimer_;
+    QJsonObject task_;
+    QVariantMap keyword_;
+    unsigned token_ = 0;
+    bool started_ = false;
+
+    void release(const QString& reason, bool notify = true, bool finished = false) {
+        if (!bound_ && task_.isEmpty()) return;
+        prepareTimer_.stop();
+        disconnect(events_);
+        disconnect(stateChange_);
+        disconnect(destroyed_);
+        if (bound_) bound_->keywordRequest({{"cycle",finished ? "finish" : "cancel"},{"run",int(token_)}});
+        if (notify && started_ && worker_.state() == QProcess::Running)
+            send({{"type","cycleReply"},{"run",int(token_)},{"ok",false}});
+        bound_.clear();
+        task_ = {};
+        started_ = false;
+        keyword_["active"] = false;
+        keyword_["paused"] = false;
+        keyword_["message"] = reason;
+        emit changed();
+    }
+    void cycle(const QJsonObject& msg) {
+        if (!bound_ || msg["run"].toInt() != int(token_)) return;
+        if (msg["cycle"] == "cancel") return release(tr("关键词任务已取消"),false);
+        if (msg["cycle"] == "finish") return release(tr("关键词任务已结束"),false,true);
+        if (!bound_->keywordRequest(msg)) release(tr("关联终端不可用"));
+    }
+    void terminalReply(QJsonObject msg) {
+        if (!bound_ || msg["run"].toInt() != int(token_)) return;
+        if (msg.contains("audit")) {
+            if (worker_.bytesToWrite() > 1024 * 1024) return release(tr("关键词日志积压，停止任务"));
+            msg["type"] = "cycleReply";
+            send(msg);
+            return;
+        }
+        if (!msg["ok"].toBool())
+            return release(msg["error"].toString(tr("关联终端不可用，任务已取消")));
+        if (msg["cycle"] == "prepare") {
+            prepareTimer_.stop();
+            if (!authorized() || remote() || state()["connectionId"] != task_["target"].toVariant())
+                return release(tr("电源连接或权限已改变"));
+            started_ = true;
+            send(task_);
+        } else if (msg["cycle"] != "resume") {
+            send({{"type","cycleReply"},{"run",int(token_)},{"ok",true},
+                  {"ticket",msg["ticket"]},{"done",msg["done"]},{"action",msg["action"]}});
+        }
+        QVariantMap next = keyword_;
+        for (auto key : {"round","ready","timedOut","counts","paused"}) next[key] = msg[key].toVariant();
+        if (next != keyword_) { keyword_ = next; emit changed(); }
+    }
+
     void reset() {
+        release(tr("电源组件已退出"),false);
         timer_.stop();
         inFlight_ = 0;
         submitting_ = false;
@@ -32,7 +93,11 @@ class PowerController : public QObject {
         const bool poll = msg["type"] == "poll";
         if (worker_.state() == QProcess::NotRunning) {
             if (poll) return;
+#ifdef SERIALCTL_QT_POWER_SIM
+            const auto exe = QCoreApplication::applicationDirPath() + "/serialctl-power-sim.exe";
+#else
             const auto exe = QCoreApplication::applicationDirPath() + "/serialctl-power.exe";
+#endif
 #ifdef Q_OS_WIN
             worker_.start(exe, QStringList{});
 #else
@@ -44,7 +109,7 @@ class PowerController : public QObject {
             reset();
             return;
         }
-        if (msg["type"] == "gateway") return;
+        if (msg["type"] == "gateway" || msg["type"] == "cycleReply") return;
         ++inFlight_;
         if (!poll) {
             submitting_ = true;
@@ -53,6 +118,8 @@ class PowerController : public QObject {
     }
 public:
     PowerController() {
+        prepareTimer_.setSingleShot(true);
+        connect(&prepareTimer_, &QTimer::timeout, this, [this] { release(tr("等待终端超时")); });
         connect(&worker_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
             if (error == QProcess::FailedToStart) reset();
         });
@@ -60,6 +127,7 @@ public:
         connect(&worker_, &QProcess::readyReadStandardOutput, this, [this] {
             while (worker_.canReadLine()) {
                 const auto next = QJsonDocument::fromJson(worker_.readLine()).object();
+                if (next.contains("cycle")) { cycle(next); continue; }
                 if (next.contains("reply")) {
                     emit gatewayReply(next);
                     continue;
@@ -68,6 +136,8 @@ public:
                 if (inFlight_ > 0) --inFlight_;
                 const bool finished = submitting_ && inFlight_ == 0;
                 if (finished) submitting_ = false;
+                if (started_ && !inFlight_ && next["run"].toInt() != int(token_))
+                    release(tr("关键词任务已停止或启动失败"),false);
                 if (finished || next != reply_) {
                     reply_ = next;
                     emit changed();
@@ -81,6 +151,7 @@ public:
         });
     }
     ~PowerController() override {
+        release({},false);
         worker_.disconnect(this);
         worker_.closeWriteChannel();
         if (worker_.state() != QProcess::NotRunning) worker_.waitForFinished(-1);
@@ -88,9 +159,61 @@ public:
     QVariantMap state() const { return reply_["state"].toObject().toVariantMap(); }
     bool authorized() const { return reply_["authorized"].toBool(); }
     bool remote() const { return reply_["remote"].toBool(); }
-    bool pending() const { return submitting_ || reply_["pending"].toBool(); }
+    bool pending() const { return (bound_ && !started_) || submitting_ || reply_["pending"].toBool(); }
     QString notice() const { return reply_["notice"].toString(); }
 
+    QVariantMap keyword() const { return keyword_; }
+    Q_INVOKABLE QVariantMap importRules() {
+        const auto path = QFileDialog::getOpenFileName(nullptr,tr("导入关键词规则"),{},tr("规则 (*.json)"));
+        if (path.isEmpty()) return {};
+        const auto rules = powerRules::load(path);
+        return rules.isEmpty() ? QVariantMap{{"error",tr("规则无效、超过 1 MB 或无法读取")}} : rules;
+    }
+    Q_INVOKABLE QString exportRules(const QVariantMap& config) {
+        const auto path = QFileDialog::getSaveFileName(nullptr,tr("导出关键词规则"),"power-keywords.json",tr("规则 (*.json)"));
+        if (path.isEmpty()) return {};
+        return powerRules::save(path,config) ? tr("已导出规则") : tr("规则无效、超过 1 MB 或无法保存");
+    }
+    Q_INVOKABLE void clearKeywordResult() {
+        if (bound_) return;
+        keyword_.clear();
+        emit changed();
+    }
+    Q_INVOKABLE void startKeywords(TerminalSession* target, QVariantMap command, QVariantMap config) {
+        if (!authorized() || remote() || pending() || bound_) return;
+        if (!target || !target->connected()) {
+            keyword_ = {{"message",tr("请先选择已连接的终端")}};
+            emit changed();
+            return;
+        }
+        const auto rules = powerRules::normalize(QJsonObject::fromVariantMap(config));
+        if (rules.isEmpty()) {
+            keyword_ = {{"message",tr("规则格式错误，请核对单行内容、时间及规则数量")}};
+            emit changed();
+            return;
+        }
+        ++token_;
+        task_ = QJsonObject::fromVariantMap(command);
+        task_["type"] = "task";
+        task_["run"] = int(token_);
+        task_["target"] = state()["connectionId"].toString();
+        task_["expectedMode"] = state()["mode"].toString();
+        bound_ = target;
+        keyword_ = {{"active",true},{"target",target->address()}};
+        events_ = connect(target,&TerminalSession::keywordMessage,this,&PowerController::terminalReply);
+        stateChange_ = connect(target,&TerminalSession::stateChanged,this,[this] {
+            if (!bound_ || !bound_->connected()) release(tr("关联终端断开，任务已取消"));
+        });
+        destroyed_ = connect(target,&QObject::destroyed,this,[this] { release(tr("关联终端已关闭")); });
+        prepareTimer_.start(3000);
+        if (!target->keywordRequest({{"cycle","prepare"},{"run",int(token_)},{"target",target->address()},
+                                     {"config",rules}}))
+            return release(tr("规则过大或终端繁忙"));
+        emit changed();
+    }
+    Q_INVOKABLE void resumeKeywords() {
+        if (bound_ && started_) bound_->keywordRequest({{"cycle","resume"},{"run",int(token_)}});
+    }
     void gateway(QJsonObject msg) {
         if (!authorized() || !state().contains("pairingCode") ||
             worker_.state() != QProcess::Running || worker_.bytesToWrite() > 65536) {
@@ -109,6 +232,8 @@ public:
         if (!authorized() && op != "unlock") return;
         if (pending() && op != "stop" && op != "unshare" && op != "lock" && op != "disconnect" &&
             !(op == "output" && command.value("enabled") == false)) return;
+        if (op == "lock" || op == "disconnect" || op == "stop" ||
+            (op == "output" && !command.value("enabled").toBool())) release(tr("操作已停止"));
         send(QJsonObject::fromVariantMap(command));
     }
     Q_INVOKABLE void exportLog(bool csv) {

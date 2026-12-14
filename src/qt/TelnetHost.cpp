@@ -4,6 +4,7 @@
 #include "SerialConnection.h"
 #include "SerialShareHost.h"
 #include "TftpHost.h"
+#include "KeywordEndpoint.h"
 #include "SharedSerialConnection.h"
 #include <ws2tcpip.h>
 #include "SshVault.h"
@@ -64,12 +65,15 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
     std::wstring startWarning;
     serialctl::qt::RawTrace trace;
     serialctl::qt::SerialEndpoint endpoint;
+    serialctl::qt::KeywordEndpoint keywords;
     auto owner = std::make_shared<QueuedConnection>(std::move(transport));
     auto& connection = *owner;
+    struct CancelKeywords { serialctl::qt::KeywordEndpoint& run; ~CancelKeywords() { run.cancel(); } } cancelKeywords{keywords};
     const bool serial = dynamic_cast<SerialConnection*>(connection.Transport()) != nullptr;
     struct Detach { serialctl::qt::SerialEndpoint& endpoint; ~Detach() { endpoint.detach(); } } detach{endpoint};
     std::wstring error;
     const auto receive = [&](const Bytes& bytes) {
+        keywords.feed(bytes);
         trace.record("RX", bytes);
         if (serial) endpoint.output(bytes);
         const auto cmdPage = cmd ? connection.OutputCodePage() : 0;
@@ -113,12 +117,16 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
     serialctl::qt::TransferBridge transfer;
     std::uint32_t length;
     while (std::fread(&length, sizeof length, 1, stdin) == 1) {
-        if (serial && length == wire::Share) {
+        if ((serial && length == wire::Share) || length == wire::Keyword) {
             std::uint32_t size;
             if (std::fread(&size, sizeof size, 1, stdin) != 1 || !size || size > 1024 * 1024) return 2;
             std::string data(size, 0);
             if (std::fread(data.data(), 1, size, stdin) != size) return 2;
-            endpoint.handle(Json::parse(data), owner);
+            if (length == wire::Keyword) {
+                auto keywordOptions = options;
+                if (login) keywordOptions.ending = 0; // Win32 CreatePowerKeywordRun uses CR for SSH.
+                keywords.handle(Json::parse(data), owner, keywordOptions, cmd);
+            } else endpoint.handle(Json::parse(data), owner);
             continue;
         }
         if (length == wire::TraceStart || length == wire::TraceStop) {
@@ -130,13 +138,15 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
             if (std::fread(fields, sizeof fields, 1, stdin) != 1 || fields[1] > 3 || fields[2] > 1 ||
                 !(fields[0] == CP_UTF8 || fields[0] == 936 || fields[0] == 20936 || (cmd && !fields[0]))) return 2;
             const unsigned page = serialctl::qt::TextOptions::resolve(fields[0]);
+            const auto ending = cmd ? 2u : login ? 1u : fields[1];
+            if (page != options.page || options.ending != ending) keywords.cancel();
             if (cmd) connection.OverrideTextCodePage(page);
             {
                 std::lock_guard<std::mutex> lock(decodeMutex);
                 if (page != options.page) decoder.Reset();
                 options.page = page;
             }
-            options.ending = cmd ? 2 : login ? 1 : fields[1];
+            options.ending = ending;
             options.echo = !cmd && fields[2];
             continue;
         }

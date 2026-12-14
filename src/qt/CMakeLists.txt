@@ -47,6 +47,7 @@ if(WIN32)
     configure_file("${SERIALCTL_SOURCE_DIR}/app/tftp32.rc.in"
                    "${CMAKE_CURRENT_BINARY_DIR}/tftp32.rc" @ONLY)
     add_executable(serialctl-telnet
+        KeywordEndpoint.h ../power/PowerKeywordRun.cpp
         TftpHost.h ../tftp/TftpServer.cpp ../tftp/TftpFileSource.cpp "${CMAKE_CURRENT_BINARY_DIR}/tftp32.rc"
         ../sftp/SftpClient.cpp ../sftp/SftpModel.cpp ../sftp/SftpController.cpp
         TelnetHost.cpp RawTrace.h TextOptions.h LogHost.h ../logging/SessionLogger.cpp SftpBridge.h SshVault.h NotebookRun.h SessionProtocol.h CmdInput.h
@@ -65,7 +66,7 @@ if(WIN32)
         "${SERIALCTL_SOURCE_DIR}/xfer/TransferProtocol.cpp"
     )
     set_target_properties(serialctl-telnet PROPERTIES AUTOMOC OFF)
-    target_include_directories(serialctl-telnet PRIVATE ../tftp ../logging ../sftp ../app ../network ../../third_party/json "${SERIALCTL_SOURCE_DIR}/terminal"
+    target_include_directories(serialctl-telnet PRIVATE ../power ../tftp ../logging ../sftp ../app ../network ../../third_party/json "${SERIALCTL_SOURCE_DIR}/terminal"
         "${SERIALCTL_SOURCE_DIR}/connections"
         "${SERIALCTL_SOURCE_DIR}/platform"
         "${SERIALCTL_SOURCE_DIR}/xfer"
@@ -122,6 +123,22 @@ if(SERIALCTL_QT_TESTS)
                      "${CMAKE_CURRENT_SOURCE_DIR}/PowerHostProbe.py" "$<TARGET_FILE:serialctl-power-sim>")
             set_tests_properties(qt_power_sim PROPERTIES TIMEOUT 30)
         endif()
+    endif()
+    add_executable(qt_power_rules_test PowerRulesFileTest.cpp)
+    target_link_libraries(qt_power_rules_test PRIVATE Qt5::Core)
+    add_test(NAME qt_power_rules COMMAND qt_power_rules_test)
+    add_executable(qt_power_binding_test PowerBindingTest.cpp PowerController.h)
+    target_compile_definitions(qt_power_binding_test PRIVATE SERIALCTL_QT_POWER_SIM)
+    target_link_libraries(qt_power_binding_test PRIVATE qt_sessions Qt5::Network Qt5::Widgets)
+    if(WIN32)
+        add_dependencies(qt_power_binding_test serialctl-power-sim serialctl-telnet)
+    endif()
+    if(MSVC)
+        target_compile_options(qt_power_binding_test PRIVATE /utf-8)
+    endif()
+    if(DEFINED ENV{SERIALCTL_TEST_PASSWORD})
+        add_test(NAME qt_power_binding COMMAND qt_power_binding_test)
+        set_tests_properties(qt_power_binding PROPERTIES TIMEOUT 60)
     endif()
     add_executable(qt_shortcuts_test TerminalShortcutsTest.cpp TerminalShortcuts.h)
     target_link_libraries(qt_shortcuts_test PRIVATE Qt5::Gui)

@@ -118,6 +118,17 @@ QJsonObject TerminalSession::serialResource(const QString& id) const {
             {"operations",QJsonArray{"session.get","input","subscribe","unsubscribe","events"}}};
 }
 
+bool TerminalSession::keywordRequest(const QJsonObject& message) {
+    if (!connected_ || (host_.bytesToWrite() > 1024 * 1024 && message["cycle"] != "cancel")) return false;
+    auto payload = QJsonDocument(message).toJson(QJsonDocument::Compact);
+    if (payload.size() > 1024 * 1024) return false;
+    QByteArray frame;
+    QDataStream stream(&frame, QIODevice::WriteOnly);
+    stream.setByteOrder(QDataStream::LittleEndian);
+    stream << quint32(protocol::Keyword) << payload;
+    return host_.write(frame) == frame.size();
+}
+
 bool TerminalSession::shareRequest(const QJsonObject& message) {
     if (!localSerial() || !connected_ || (host_.bytesToWrite() > 1024 * 1024 && message["op"] == "input")) return false;
     QByteArray frame;
@@ -296,7 +307,9 @@ void TerminalSession::readStatus() {
     host_.setReadChannel(QProcess::StandardError);
     while (host_.canReadLine()) {
         const QByteArray line = host_.readLine().trimmed();
-        if (localSerial() && connected_ && line.startsWith("SHARE ")) {
+        if (connected_ && line.startsWith("KEYWORD ")) {
+            emit keywordMessage(QJsonDocument::fromJson(line.mid(8)).object());
+        } else if (localSerial() && connected_ && line.startsWith("SHARE ")) {
             auto msg = QJsonDocument::fromJson(line.mid(6)).object();
             if (msg.contains("event")) msg["codePage"] = int(codePage());
             emit shareMessage(msg);

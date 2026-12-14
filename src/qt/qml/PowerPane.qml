@@ -13,6 +13,9 @@ Item {
     readonly property bool grouped: connected && pane.snapshot.mode !== "independent"
     readonly property var channels: pane.snapshot.channels || []
     readonly property bool outputsOff: channels.length === 3 && channels.every(function(c) { return c.output === false })
+    property bool linked: false
+    readonly property var monitor: powerController.keyword
+    PowerRules { id: rules; onApplied: { powerController.clearKeywordResult(); pane.linked = true } }
     property bool editing: false
     property int mask: 0
     property string problem: ""
@@ -22,10 +25,10 @@ Item {
         return ch && ch.paramsConfirmed && typeof ch.setVoltage === "number" && typeof ch.setCurrent === "number"
     })
     readonly property string identity: connected ? pane.snapshot.connectionId + "/" + pane.snapshot.mode : ""
-    onIdentityChanged: { mask = 0; editing = false; confirm.close(); problem = "" }
+    onIdentityChanged: { mask = 0; editing = false; linked = false; rules.close(); confirm.close(); problem = "" }
     onVisibleChanged: {
         if (visible && unlocked && !connected) sessions.refreshPorts()
-        if (!visible) { password.text = ""; pairing.text = ""; editing = false; confirm.close() }
+        if (!visible) { rules.close(); password.text = ""; pairing.text = ""; editing = false; confirm.close() }
     }
     onUnlockedChanged: if (unlocked) sessions.refreshPorts()
     function submit(cmd) {
@@ -60,6 +63,7 @@ Item {
     }
     Popup {
         id: confirm
+        property var boundSession
         property string message
         property var command
         anchors.centerIn: parent
@@ -79,7 +83,15 @@ Item {
             Tool {
                 width: confirm.availableWidth / 2; label: "确认"; ink: theme.danger
                 enabled: pane.ready && (!confirm.command || confirm.command.type !== "batch" || pane.outputsOff)
-                onClicked: { pane.submit(confirm.command); editing = false; confirm.close() }
+                onClicked: {
+                    if (confirm.command.type === "task") {
+                        if (confirm.boundSession && confirm.boundSession === sessions.current && confirm.boundSession.connected)
+                            powerController.startKeywords(confirm.boundSession,confirm.command,rules.config)
+                        else pane.problem = "终端已变化，请重新启动循环"
+                    } else pane.submit(confirm.command)
+                    editing = false
+                    confirm.close()
+                }
             }
         }
     }
@@ -284,11 +296,41 @@ Item {
                     ConnectionField { id: offMs; label: "下电 ms"; width: 104; text: "1000"; input.validator: IntValidator { bottom: 100; top: 604800000 } }
                     ConnectionField { id: count; label: "循环次数"; width: 103; text: "1"; input.validator: IntValidator { bottom: 1; top: 1000000 } }
                 }
-                Row {
-                    Tool { width: 106; label: "开始循环"; selected: true
-                           enabled: pane.saved && onMs.input.acceptableInput && offMs.input.acceptableInput && count.input.acceptableInput
-                           onClicked: pane.submit({type:"task",channels:pane.selected,onMs:Number(onMs.text),offMs:Number(offMs.text),count:Number(count.text)}) }
-                    Text { y: 6; color: theme.muted; text: running ? "已完成 " + (pane.snapshot.task.completed || 0) + " / " + pane.snapshot.task.count : "选择通道并保存参数后可启动" }
+                Flow {
+                    width: parent.width; spacing: 8
+                    Tool {
+                        width: 106; label: "开始循环"; selected: true
+                        enabled: pane.saved && !pane.monitor.active && onMs.input.acceptableInput && offMs.input.acceptableInput && count.input.acceptableInput
+                        onClicked: {
+                            var cmd = {type:"task",channels:pane.selected,onMs:Number(onMs.text),offMs:Number(offMs.text),count:Number(count.text)}
+                            if (!pane.linked || powerController.remote) { pane.submit(cmd); return }
+                            if (!sessions.current.connected) { pane.problem = "请先连接要联动的终端"; return }
+                            pane.problem = ""
+                            confirm.boundSession = sessions.current
+                            pane.ask("将 " + rules.config.rules.length + " 条规则绑定到 " + sessions.current.address +
+                                     "。切换终端后，命令仍发送到此会话。确认开始循环？",cmd)
+                        }
+                    }
+                    Tool { width: 112; label: linked ? "编辑关键词" : "关键词联动"; visible: !powerController.remote
+                           enabled: pane.ready && !pane.monitor.active; onClicked: rules.open() }
+                    Tool { width: 94; label: "取消联动"; visible: linked && !running && !pane.monitor.active
+                           onClicked: pane.linked = false }
+                    Tool { width: 94; label: "继续循环"; primary: true; visible: !!pane.monitor.paused
+                           onClicked: powerController.resumeKeywords() }
+                }
+                Text {
+                    color: theme.muted; width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
+                    text: (running ? "已完成 " + (pane.snapshot.task.completed || 0) + " / " + pane.snapshot.task.count :
+                        linked ? "已启用 " + rules.config.rules.length + " 条规则" : "选择通道并保存参数后可启动") +
+                        (pane.monitor.active ? "  ·  " + pane.monitor.target + "  第 " + (pane.monitor.round || 0) + " 轮" +
+                        (pane.monitor.paused ? "  已暂停" : pane.monitor.timedOut ? "  上电超时" : pane.monitor.ready ? "  上电完成" : "") :
+                        linked && pane.monitor.message ? "  ·  " + pane.monitor.message : "")
+                }
+                Repeater {
+                    model: linked ? (pane.monitor.counts || []) : []
+                    Text { width: parent.width; wrapMode: Text.Wrap; color: modelData.failed ? theme.danger : theme.muted
+                           text: "规则 " + (index+1) + "    命中 " + modelData.hits + "    未命中 " + modelData.misses +
+                                 "    写入 " + modelData.written + "    失败 " + modelData.failed }
                 }
                 Flow {
                     width: parent.width; spacing: 6

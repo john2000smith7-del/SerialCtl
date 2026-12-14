@@ -72,6 +72,7 @@ public:
     const TerminalModel& model() const { return model_; }
     void resize(int columns, int rows);
     void send(const QByteArray& data);
+    bool keywordRequest(const QJsonObject& message);
     void sendText(const QByteArray& utf8, bool bracketed = false);
     void sendEnter();
     void sendSerialShortcut();
@@ -95,6 +96,7 @@ public:
     Q_INVOKABLE void stopSelection();
 
 signals:
+    void keywordMessage(QJsonObject message);
     void shareMessage(const QJsonObject& message);
     void loggingChanged();
     void logOpened(const QString& directory);
