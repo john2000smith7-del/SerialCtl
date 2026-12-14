@@ -1,5 +1,6 @@
 // One power service per GUI lifetime. Only the existing service decides authorization.
 #include "PowerService.h"
+#include "BoardBridge.h"
 #include "PowerCycleBridge.h"
 #include "PowerSelfTest.h"
 #include "RemotePowerClient.h"
@@ -19,6 +20,7 @@ std::wstring wide(const std::string& value) {
 class PowerHost {
     std::weak_ptr<PowerCycleBridge> cycle_;
     PowerService local_;
+    board::Bridge board_;
     PowerSelfTest check_{local_};
     RemotePowerClient remote_;
     std::set<std::string> pending_;
@@ -157,6 +159,7 @@ class PowerHost {
 
 public:
     Json handle(Json request) {
+        if (request.value("type","")=="board") return board_.handle(request,local_);
         if (request.value("type","") == "cycleReply") {
             if (const auto active = cycle_.lock()) {
                 if (request.contains("audit")) local_.LogKeywordEvent(wide(request.at("audit")));

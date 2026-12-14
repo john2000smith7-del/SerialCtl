@@ -81,6 +81,12 @@ AI 页右栏默认显示“修改”，可切回命令、SFTP、传输和 TFTP�
 
 qt_ai_loopback 用本地 HTTP 测试服务和两个 Telnet 回环端点验证流式中文回复、会话隔离、取消、敏感配置排除、默认拒绝、只读拒写、目标隔离、屏幕与增量观察、停止和断线撤权。另在临时目录验证越界读取拒绝、只读拒写、写入回读、命令授权和撤权。
 
+## 板卡测试工位
+
+从“测试”进入工位，使用远程 SSH AI 的同一连接配置。只在 SSH 验证通过后通过私有管道绑定构建服务器，断开即清除。当前支持原版的前三项独立操作，分别为环境检查、检出源码、编译与生成测试项。检出和编译将使用远端资源，运行前请核对地址和版本。可编辑本次分析提示词，查看测试卡片和记录。暂停在安全边界生效，取消等待远程任务收尾。切换页面保留当前运行和选择的串口。工位完整烧录、串口独占和电源联动尚未开放。
+
+Windows 启用测试时 qt_board_loopback 在临时目录用离线 Plink 模拟构建服务器，不访问外部仓库、不操作硬件。模拟程序仅供测试，不能随安装包交付。
+
 ## IT6332A 电源
 
 工具栏的电源页使用独立 serialctl-power.exe 复用 PowerService 与 RemotePowerClient。每次启动默认锁定。输入原本机 Test 密码并确认后仍需手动连接，支持 RS232 和远程 IPv4 配对。保留当前后端禁用 USB 的行为。关闭 Test 撤销授权并断开通信，不能据此推断实际输出已关闭。退出前应核对设备状态。
@@ -170,6 +176,8 @@ cmake --build build/qt
   x86_64-w64-mingw32-g++ -static -std=c++17 -D_WIN32_WINNT=0x0601 \
     -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN \
     -Ipower -Ilogging -Inetwork -I../third_party/json -Iapp -Iconnections -Iplatform -Iterminal \
+    -Iupdate -Itftp -Isftp app/BoardSmokeTest.cpp update/UpdateManifest.cpp ../build/qt/tftp32.o \
+    connections/{QueuedConnection,PasswordPipe,PuttyHostKey}.cpp sftp/{SftpClient,SftpModel}.cpp tftp/{TftpFileSource,TftpServer}.cpp \
     qt/PowerHost.cpp power/{PowerService,RemotePowerClient,PowerKeywordRun}.cpp \
     logging/{SessionLogger,OperationAuditLogger}.cpp network/{WebSocket,GatewayClient,ApiServer}.cpp \
     connections/{NetworkConnect,ChildProcess}.cpp -lws2_32 -lshell32 -ladvapi32 -lole32 -lcrypt32 \

@@ -83,6 +83,7 @@ class PowerController : public QObject {
     }
 
     void reset() {
+        emit boardMessage({{"running",false},{"bound",false},{"notice",tr("测试组件已退出，请重连构建服务器")}});
         release(tr("电源组件已退出"),false);
         timer_.stop();
         inFlight_ = 0;
@@ -106,11 +107,13 @@ class PowerController : public QObject {
 #endif
         }
         auto data = QJsonDocument(msg).toJson(QJsonDocument::Compact) + '\n';
-        if (worker_.write(data) != data.size()) {
+        auto written=worker_.write(data);
+        data.fill(0);
+        if (written != data.size()) {
             reset();
             return;
         }
-        if (msg["type"] == "gateway" || msg["type"] == "cycleReply") return;
+        if (msg["type"] == "board" || msg["type"] == "gateway" || msg["type"] == "cycleReply") return;
         ++inFlight_;
         if (!poll) {
             submitting_ = true;
@@ -118,6 +121,7 @@ class PowerController : public QObject {
         }
     }
 public:
+    void sendBoard(QJsonObject msg) { msg["type"]="board"; send(msg); }
     PowerController() {
         prepareTimer_.setSingleShot(true);
         connect(&prepareTimer_, &QTimer::timeout, this, [this] { release(tr("等待终端超时")); });
@@ -128,6 +132,7 @@ public:
         connect(&worker_, &QProcess::readyReadStandardOutput, this, [this] {
             while (worker_.canReadLine()) {
                 const auto next = QJsonDocument::fromJson(worker_.readLine()).object();
+                if (next.contains("board")) { emit boardMessage(next["board"].toObject()); continue; }
                 if (next.contains("cycle")) { cycle(next); continue; }
                 if (next.contains("reply")) {
                     emit gatewayReply(next);
@@ -251,5 +256,6 @@ public:
 signals:
     void changed();
     void gatewayReply(QJsonObject reply);
+    void boardMessage(QJsonObject reply);
 };
 }

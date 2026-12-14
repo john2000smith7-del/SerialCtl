@@ -1,6 +1,7 @@
 #include "AiController.h"
 #include "PetController.h"
 #include "PowerController.h"
+#include "BoardController.h"
 #include "TftpController.h"
 #include "SessionList.h"
 #include "SftpDialogs.h"
@@ -82,9 +83,12 @@ int main(int argc, char** argv) {
     QObject::connect(&sessions.sharing, &SerialSharing::stopped, &power, &PowerController::unshare);
     QObject::connect(&power, &PowerController::gatewayReply, &sessions.sharing, &SerialSharing::powerReply);
     serialctl::qt::PetController petController;
+    serialctl::qt::BoardController board(power,sessions);
     serialctl::qt::AiController ai(settings,petController);
+    ai.buildServer=[&board](QJsonObject msg){ board.server(msg); };
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("assistantChat", &ai);
+    engine.rootContext()->setContextProperty("boardTest", &board);
     engine.rootContext()->setContextProperty("companion", &petController);
     engine.rootContext()->setContextProperty("tftp", &tftp);
     engine.rootContext()->setContextProperty("powerController", &power);

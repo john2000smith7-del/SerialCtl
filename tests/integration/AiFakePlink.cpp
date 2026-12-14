@@ -1,3 +1,5 @@
+#include <fcntl.h>
+#include <io.h>
 // Offline process fixture only. Never shipped and never contacts an SSH host.
 #include "AiProtocol.h"
 #include <cstdlib>
@@ -51,6 +53,19 @@ int wmain(int argc, wchar_t **argv) {
         std::cerr << "The host key is not cached for this server\nkey fingerprint is:\nssh-ed25519 255 "
                      "SHA256:44uodpMmNt68MktdLXKNyvUzZhOewpe0uE2NpYtDoHM\n";
         return 1;
+    }
+    // Isolated Qt smoke fixture. No command is evaluated and no network is used.
+    if (std::getenv("SERIALCTL_FIXTURE_BOARD") && key && argc>1) {
+        const std::wstring command(argv[argc-1]);
+        _setmode(_fileno(stdout),_O_BINARY);
+        if (command.find(L"for tool in git python3 timeout")!=std::wstring::npos) return 0;
+        if (command.find(L"python3 -I -u -c")!=std::wstring::npos) {
+            if (command.find(L"slow-project.git")!=std::wstring::npos) Sleep(5000);
+            std::cout<<"Git: checked out "<<std::string(40,'a')<<std::endl;
+            std::cout<<R"(SERIALCTL_SMOKE_PLAN {"version":{"command":"version","expect":"{commit}"},"buildTime":{"command":"date","expect":"{build_time}"},"checks":[{"name":"status","instructions":[{"command":"status","expect":"ok"},{"command":"uptime","expect":"ready"}]}]})"<<std::endl;
+            return 0;
+        }
+        if (command.find(L"serialctl-smoke-")!=std::wstring::npos) return 0;
     }
     if (agyAcp) {
         if (reverseSpec.empty())

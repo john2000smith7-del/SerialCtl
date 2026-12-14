@@ -29,7 +29,7 @@ if(MSVC)
 endif()
 
 qt5_add_big_resources(pet_resources Pets.qrc)
-add_executable(serialctl-qt ${pet_resources} PetController.h AiDirectories.h AiWorkspace.h AiRecent.h AiImages.h AiTerminal.h AiController.h PowerController.h TftpController.h Main.cpp TerminalShortcuts.h SftpDialogs.h TerminalView.cpp TerminalView.h Resources.qrc)
+add_executable(serialctl-qt ${pet_resources} PetController.h AiDirectories.h AiWorkspace.h AiRecent.h AiImages.h AiTerminal.h AiController.h BoardController.h PowerController.h TftpController.h Main.cpp TerminalShortcuts.h SftpDialogs.h TerminalView.cpp TerminalView.h Resources.qrc)
 target_link_libraries(serialctl-qt PRIVATE qt_sessions qt_notebook Qt5::Core Qt5::Gui Qt5::Qml Qt5::Quick)
 
 if(WIN32)
@@ -87,7 +87,10 @@ if(WIN32)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/putty/prebuilt/${putty_arch}/psftp.exe"
             "$<TARGET_FILE_DIR:serialctl-telnet>/psftp.exe" VERBATIM)
-    set(power_sources PowerHost.cpp
+    set(power_sources PowerHost.cpp BoardBridge.h ../app/BoardSmokeTest.cpp ../update/UpdateManifest.cpp
+        ../connections/QueuedConnection.cpp ../connections/PasswordPipe.cpp ../connections/PuttyHostKey.cpp
+        ../sftp/SftpClient.cpp ../sftp/SftpModel.cpp ../tftp/TftpFileSource.cpp ../tftp/TftpServer.cpp
+        "${CMAKE_CURRENT_BINARY_DIR}/tftp32.rc"
         ../power/PowerService.cpp ../power/RemotePowerClient.cpp ../power/PowerKeywordRun.cpp
         ../logging/SessionLogger.cpp ../logging/OperationAuditLogger.cpp
         ../network/GatewayClient.cpp ../network/WebSocket.cpp ../network/ApiServer.cpp
@@ -95,7 +98,7 @@ if(WIN32)
     function(add_power_host target)
         add_executable(${target} ${power_sources})
         set_target_properties(${target} PROPERTIES AUTOMOC OFF)
-        target_include_directories(${target} PRIVATE ../power ../logging ../network ../platform
+        target_include_directories(${target} PRIVATE ../sftp ../tftp ../update ../power ../logging ../network ../platform
             ../connections ../terminal ../app ../../third_party/json)
         target_compile_definitions(${target} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0601)
         target_link_libraries(${target} PRIVATE ws2_32 shell32 advapi32 ole32 crypt32)
@@ -145,6 +148,22 @@ if(SERIALCTL_QT_TESTS)
     endif()
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
+        if(WIN32)
+            add_executable(qt_board_fake_plink ../../tests/integration/AiFakePlink.cpp ../mcp/McpProtocol.cpp)
+            set_target_properties(qt_board_fake_plink PROPERTIES AUTOMOC OFF
+                RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-fixtures")
+            target_include_directories(qt_board_fake_plink PRIVATE ../ai ../mcp ../platform ../app ../connections ../../third_party/json)
+            target_compile_definitions(qt_board_fake_plink PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0601)
+            if(MSVC)
+                target_compile_options(qt_board_fake_plink PRIVATE /utf-8)
+            elseif(MINGW)
+                target_link_options(qt_board_fake_plink PRIVATE -municode)
+            endif()
+            add_test(NAME qt_board_loopback COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/BoardLoopback.py" "$<TARGET_FILE:serialctl-ai>"
+                "$<TARGET_FILE:serialctl-power>" "$<TARGET_FILE:qt_board_fake_plink>")
+            set_tests_properties(qt_board_loopback PROPERTIES TIMEOUT 70)
+        endif()
         add_test(NAME qt_ai_loopback COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/AiLoopback.py" "$<TARGET_FILE:qt_ai_test>")
         set_tests_properties(qt_ai_loopback PROPERTIES TIMEOUT 60)
     endif()

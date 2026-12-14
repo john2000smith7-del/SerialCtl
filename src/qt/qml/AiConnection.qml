@@ -7,12 +7,13 @@ Popup {
     anchors.centerIn: parent
     width: 488; height: Math.min(parent.height - 16, form.implicitHeight+46)
     modal: true; focus: true; padding: 22
+    property bool forBuild: false
     readonly property bool gateway: mode.index === 0
     readonly property bool ssh: mode.index === 1
     background: Rectangle { radius: 12; color: theme.panel; border.color: theme.border }
     onOpened: {
         var p = assistantChat.profile
-        mode.index = p.mode === undefined ? 0 : p.mode
+        mode.index = forBuild ? 1 : p.mode === undefined ? 0 : p.mode
         provider.index = p.provider || 0
         url.text = p.url || ""
         modelName.text = p.model || ""
@@ -24,7 +25,7 @@ Popup {
         else if (ssh) host.input.forceActiveFocus()
         else path.input.forceActiveFocus()
     }
-    onClosed: secret.text = ""
+    onClosed: { secret.text = ""; forBuild=false }
     function connectNow() {
         if (!connectButton.enabled) return
         var profile = {mode: mode.index, provider: provider.index, cwd: gateway ? "" : path.text.trim(),
@@ -41,7 +42,7 @@ Popup {
         Row {
             spacing: 12
             ConnectionChoice {
-                id: mode; label: "连接方式"; width: 216
+                id: mode; enabled: !dialog.forBuild; label: "连接方式"; width: 216
                 model: ["API 网关","远程 SSH","本地 CLI"]
                 input.onActivated: { secret.text = ""; path.text = "" }
             }

@@ -91,6 +91,13 @@ ApplicationWindow {
     property int preferredLeft: 178
     property real progress: (collapsed || autoCollapse) ? 1 : 0
     readonly property TerminalSession terminalSession: sessions.current
+    property bool boardVisible: false
+    property bool boardVisited: false
+    function showBoard() {
+        boardVisited=true
+        powerVisible=aiVisible=false
+        boardVisible=true
+    }
     property bool aiVisible: false
     property bool powerVisible: false
     property bool busy: terminalSession.connected || terminalSession.connecting
@@ -126,9 +133,14 @@ ApplicationWindow {
                     compact: root.narrow
                     width: compact ? 48 : [96,94,108,100,94,84,94][index]
                     height: 36
-                    enabled: index <= 5
-                    selected: index === 5 ? root.aiVisible : index === 4 && (root.powerVisible || !!powerController.state.connected)
+                    selected: index === 6 ? root.boardVisible : index === 5 ? root.aiVisible : index === 4 && (root.powerVisible || !!powerController.state.connected)
                     onClicked: {
+                        if (index===6) {
+                            if (root.boardVisible) root.boardVisible=false
+                            else root.showBoard()
+                            return
+                        }
+                        root.boardVisible=false
                         if (index === 5) {
                             root.powerVisible = false
                             root.aiVisible = !root.aiVisible
@@ -239,10 +251,15 @@ ApplicationWindow {
                 enabled: sessions.selected >= 0 && !root.busy
                 onClicked: { terminalSession.reconnect(); root.focusTerminal() }
             }
+            Tool {
+                x: 16; y: 56; width: parent.width-32; visible: root.boardVisited
+                selected: root.boardVisible; label: boardTest.state.running ? "工位运行中" : "板卡测试"
+                onClicked: root.showBoard()
+            }
             ListView {
                 id: sessionList
                 x: 16
-                y: 62
+                y: root.boardVisited ? 96 : 62
                 width: parent.width - 32
                 height: Math.max(48, parent.height - y - (pet.visible ? 360 : 148))
                 clip: true
@@ -255,7 +272,7 @@ ApplicationWindow {
                     width: sessionList.width
                     height: 48
                     radius: 12
-                    readonly property bool chosen: index === sessions.selected
+                    readonly property bool chosen: !root.boardVisible && index === sessions.selected
                     color: chosen ? theme.accent : theme.raised
                     Icon {
                         x: 10
@@ -289,7 +306,7 @@ ApplicationWindow {
                     }
                     MouseArea {
                         anchors.fill: parent
-                        onClicked: { sessions.select(index); root.focusTerminal() }
+                        onClicked: { root.boardVisible=false; sessions.select(index); root.focusTerminal() }
                     }
                 }
             }
@@ -345,6 +362,10 @@ ApplicationWindow {
     }
     Rectangle {
         id: center
+        BoardPane {
+            visible: root.boardVisible
+            anchors.fill: parent; anchors.margins: 1
+        }
         AiPane {
             id: assistantPane
             visible: root.aiVisible
@@ -367,6 +388,7 @@ ApplicationWindow {
         color: theme.field
         Item {
             anchors.fill: parent
+            visible: !root.boardVisible
             anchors.topMargin: supply.height + assistantPane.height
             clip: true
             Image {
@@ -419,7 +441,7 @@ ApplicationWindow {
         id: sidePanel
         property int terminalTab: 0
         property int aiTab: 4
-        readonly property int tab: root.aiVisible ? aiTab : terminalTab
+        readonly property int tab: root.boardVisible ? 5 : root.aiVisible ? aiTab : terminalTab
         x: root.width - width - 12
         y: left.y
         width: Math.round(root.expanded + (48 - root.expanded) * root.progress)
@@ -436,7 +458,9 @@ ApplicationWindow {
             opacity: Math.max(0, 1 - root.progress * 3)
             visible: opacity > 0
             enabled: !root.collapsed
+            BoardEvidence { visible: root.boardVisible; anchors.fill: parent }
             Row {
+                visible: !root.boardVisible
                 spacing: 6
                 Repeater {
                     model: root.aiVisible ? ["命令", "SFTP", "传输", "TFTP", "修改"] : ["命令", "SFTP", "传输", "TFTP"]

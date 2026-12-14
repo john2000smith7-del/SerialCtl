@@ -11,6 +11,7 @@ Item {
     property var drafts: ({})
     property int lastChat: -1
     AiConnection { id: connection }
+    function connectBuildServer() { connection.forBuild=true; connection.open() }
     AiHistory { id: archive }
     AiDirectory { id: explorer }
     onVisibleChanged: if (visible && assistantChat.connected) prompt.forceActiveFocus()

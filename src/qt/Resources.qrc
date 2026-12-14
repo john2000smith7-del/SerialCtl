@@ -4,6 +4,8 @@
         <file>qml/AiPane.qml</file>
         <file>qml/AiHistory.qml</file>
         <file>qml/AiChanges.qml</file>
+        <file>qml/BoardPane.qml</file>
+        <file>qml/BoardEvidence.qml</file>
         <file>qml/AiDirectory.qml</file>
         <file>qml/AiConnection.qml</file>
         <file>qml/PetSprite.qml</file>

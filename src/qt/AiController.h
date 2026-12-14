@@ -15,6 +15,7 @@
 #include <QFileDialog>
 #include <QThread>
 #include <memory>
+#include <functional>
 
 namespace serialctl::qt {
 class AiController : public QAbstractListModel {
@@ -86,6 +87,14 @@ class AiController : public QAbstractListModel {
     AiTerminal terminal_;
     AiWorkspace workspace_;
     QProcess worker_;
+    QByteArray joiningSecret_;
+    bool boardLinked_=false;
+    void clearBuildServer() {
+        joiningSecret_.fill(0);
+        joiningSecret_.clear();
+        if (boardLinked_ && buildServer) buildServer({});
+        boardLinked_=false;
+    }
 
     void status(const QString& text, pet::Activity activity) {
         status_ = text;
@@ -93,6 +102,7 @@ class AiController : public QAbstractListModel {
         emit changed();
     }
     void reset() {
+        clearBuildServer();
         active_ = ready_ = busy_ = closing_ = stopping_ = false;
         terminal_.release();
         workspace_.release();
@@ -198,6 +208,13 @@ class AiController : public QAbstractListModel {
         }
         if (kind=="status") { status_=message; emit changed(); return; }
         if (kind=="ready") {
+            if (buildServer && profile_["mode"].toInt()==1) {
+                buildServer({{"host",profile_["host"].toString()},{"port",profile_.value("port",22).toInt()},
+                             {"user",profile_["user"].toString()},{"secret",QString::fromUtf8(joiningSecret_)}});
+                boardLinked_=true;
+                joiningSecret_.fill(0);
+                joiningSecret_.clear();
+            }
             recent_.load(profile_);
             ready_=true;
             setModels(event);
@@ -341,6 +358,7 @@ class AiController : public QAbstractListModel {
         if (!request("stop",{{"conversationId",chats_[current_].id},{"taskId",task_}})) close();
     }
 public:
+    std::function<void(QJsonObject)> buildServer;
     AiController(QSettings& settings,PetController& pet) : settings_(settings),pet_(pet) {
         for (auto key : {"mode","provider","host","user","port","url","cwd","model"}) {
             auto value=settings.value(QString("ai/")+key);
@@ -479,6 +497,7 @@ public:
         worker_.start(qEnvironmentVariable("SERIALCTL_WINE"),{path});
 #endif
         auto msg=QJsonObject::fromVariantMap(profile_);
+        if (buildServer && profile_["mode"].toInt()==1) joiningSecret_=secret.toUtf8();
         msg["secret"]=secret;
         msg["op"]="connect";
         if (!write(msg)) { close(); return; }
@@ -493,6 +512,7 @@ public:
     Q_INVOKABLE void close() {
         if (!active_ || closing_) return;
         closing_=true;
+        clearBuildServer();
         terminal_.release();
         workspace_.release();
         ready_=busy_=false;
