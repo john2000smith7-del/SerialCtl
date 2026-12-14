@@ -1,11 +1,17 @@
 #include "SerialSharing.h"
+#include "ContinuousLog.h"
 #include <QDir>
+#include <QSaveFile>
 #include <QJsonDocument>
 #include <QStandardPaths>
 #include <QtEndian>
 
 namespace serialctl::qt {
 SerialSharing::SerialSharing() {
+    exportTimer_.setSingleShot(true);
+    connect(&exportTimer_, &QTimer::timeout, this, [this] {
+        finishExport(tr("网络诊断读取超时，请重试"));
+    });
     connect(&process_, &QProcess::readyReadStandardOutput, this, &SerialSharing::read);
     connect(&process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) {
@@ -44,7 +50,28 @@ void SerialSharing::start(bool readOnly) {
     emit changed();
 }
 
+void SerialSharing::saveDiagnostics(const QString& path) {
+    if (path.isEmpty() || exporting()) return;
+    if (!active()) {
+        emit diagnosticsSaved(tr("共享服务已关闭，无法读取网络诊断"));
+        return;
+    }
+    exportPath_=path;
+    exportTimer_.start(5000);
+    publish({{"diagnosticsRequest",QString::number(++exportId_)}});
+    emit changed();
+}
+
+void SerialSharing::finishExport(const QString& message) {
+    if (!exporting()) return;
+    exportTimer_.stop();
+    exportPath_.clear();
+    emit changed();
+    emit diagnosticsSaved(message);
+}
+
 void SerialSharing::detach() {
+    finishExport(tr("共享服务已关闭，诊断导出已取消"));
     if (port_ != 0) {
         port_ = 0;
         ++generation_;
@@ -120,7 +147,23 @@ void SerialSharing::powerReply(const QJsonObject& reply) {
 void SerialSharing::read() {
     while (process_.canReadLine()) {
         auto msg = QJsonDocument::fromJson(process_.readLine()).object();
-        if (msg.contains("error")) {
+        if (msg.contains("diagnosticsReply")) {
+            if (!exporting() || msg["diagnosticsReply"].toString()!=QString::number(exportId_)) continue;
+            const auto data=msg["snapshot"].toObject();
+            if (data["port"].toInt()!=port_ || data["protocol"]!="serialctl.v1" || !data["records"].isArray()) {
+                finishExport(tr("网络诊断数据无效"));
+                continue;
+            }
+            if (ContinuousLog::reserved(exportPath_)) {
+                finishExport(tr("所选文件正在记录日志，请选择其他文件"));
+                continue;
+            }
+            const auto bytes=QJsonDocument(data).toJson();
+            QSaveFile file(exportPath_);
+            if (file.open(QIODevice::WriteOnly) && file.write(bytes)==bytes.size() && file.commit())
+                finishExport(tr("网络连接诊断已保存"));
+            else finishExport(tr("网络诊断写入失败，%1").arg(file.errorString()));
+        } else if (msg.contains("error")) {
             status_ = msg["error"].toString();
         } else if (msg["port"].toInt() > 0) {
             port_ = msg["port"].toInt();

@@ -29,6 +29,11 @@ class SftpDialogs : public QObject {
     }
 
 public:
+    Q_INVOKABLE QString diagnosticsPath() {
+        return QFileDialog::getSaveFileName(nullptr, tr("保存网络连接诊断"),
+            "SerialCtl-network-diagnostics.json", tr("JSON 文件 (*.json)"));
+    }
+
     Q_INVOKABLE QString serialFile(bool receive) {
         if (!receive) return QFileDialog::getOpenFileName(nullptr, tr("选择发送文件"));
         const auto path = QFileDialog::getSaveFileName(nullptr, tr("选择新的接收文件"), {}, {}, nullptr,

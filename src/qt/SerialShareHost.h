@@ -125,6 +125,15 @@ class SerialShareHost {
     }
 
     void dispatch(const Json& msg) {
+        if (msg.contains("diagnosticsRequest")) {
+            // Only the parent process can request this snapshot over stdin.
+            shareMessage(stdout, {{"diagnosticsReply",msg.at("diagnosticsRequest")},
+                {"snapshot",{{"protocol","serialctl.v1"},{"instance",server_.Instance()},
+                    {"port",server_.Port()},{"readOnly",server_.ReadOnly()},
+                    {"authRequired",server_.RequiresAuth()},{"activeClients",server_.ClientCount()},
+                    {"records",server_.Diagnostics()}}}});
+            return;
+        }
         const auto id = msg.at("id").get<std::string>();
         if (msg.contains("event")) {
             auto data = ws::Unbase64(msg.at("data"));

@@ -4,9 +4,13 @@ import QtQuick.Controls 2.15
 Popup {
     id: menu
     property var target: null
+    Connections {
+        target: serialSharing
+        function onDiagnosticsSaved(message) { statusPopup.show(message) }
+    }
     modal: true
     focus: true
-    width: 403; height: 450; padding: 14
+    width: 403; height: 486; padding: 14
     Overlay.modal: Rectangle { color: "transparent" }
     background: Rectangle { color: theme.panel; radius: 12; border.color: theme.border }
     function show(view, point) {
@@ -95,6 +99,17 @@ Popup {
                 ink: selected ? theme.danger : theme.accent
                 label: selected ? "停止 RX/TX 记录" : "记录 RX/TX 原始字节…"
                 onClicked: { const view = menu.target; menu.close(); view.toggleTrace() }
+            }
+        }
+        Tool {
+            width: parent.width
+            label: serialSharing.exporting ? "正在导出网络诊断…" : "保存网络连接诊断…"
+            enabled: serialSharing.active && !serialSharing.exporting
+            opacity: enabled ? 1 : 0.45
+            hint: "导出当前共享服务的连接记录，包含客户端地址和请求标识"
+            onClicked: {
+                menu.close()
+                serialSharing.saveDiagnostics(sftpDialogs.diagnosticsPath())
             }
         }
         Text {
