@@ -61,7 +61,12 @@ jobs:
           if ($version -eq 'PROJECT_VERSION=V2.0.31') {
             if ($previous -ne 'v2.0.30') { throw 'V2.0.31 requires the formal V2.0.30 baseline' }
           } else {
-            gh release download v2.0.6 --repo $env:GITHUB_REPOSITORY --pattern '*.zip' --dir older
+            $olderTag = 'v2.0.6'
+            if ($version -eq 'PROJECT_VERSION=V2.0.32') {
+              if ($previous -ne 'v2.0.31') { throw 'V2.0.32 requires the formal V2.0.31 previous release' }
+              $olderTag = 'v2.0.30'
+            }
+            gh release download $olderTag --repo $env:GITHUB_REPOSITORY --pattern '*.zip' --dir older
             if ($LASTEXITCODE -ne 0) { throw 'Cannot get older original client' }
           }
       - name: Install and restart real older clients

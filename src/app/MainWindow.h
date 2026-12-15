@@ -210,6 +210,7 @@ private:
     void PaintWindow(HDC dc);
     void DrawOwnerItem(const DRAWITEMSTRUCT& item);
     void ApplyTheme();
+    void SetThemeMode(UiThemeMode mode);
     void OpenConnectionDialog(int mode);
     void ConfigureConnectionDialog(HWND dialog, bool initialize = true);
     static void UpdateSerialPortSelector(HWND dialog, bool measureList);
@@ -345,7 +346,7 @@ private:
     void RefreshConnectionList();
     static std::wstring ConnectionCardTitle(const SessionState&);
 
-    void LoadUiState();
+    bool LoadUiState();
     void SaveUiState();
     void LoadTftpState();
     void SetRightPanelCollapsed(bool collapsed);

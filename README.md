@@ -2,7 +2,7 @@
 
 SerialCtl 是面向 Windows 的原生 C++17 / Win32 串口与远程终端工具。
 
-当前源码版本：`V2.0.31`（本地开发）。生产程序不依赖 .NET Framework，使用 `/MT` 静态运行库，并以 Windows 7 SP1 为最低系统版本。正式便携包须通过 MSVC 与 Windows 兼容性检查后生成。
+当前源码版本：`V2.0.32`（本地开发）。生产程序不依赖 .NET Framework，使用 `/MT` 静态运行库，并以 Windows 7 SP1 为最低系统版本。正式便携包须通过 MSVC 与 Windows 兼容性检查后生成。
 
 开发者与 AI 接手先读 [AGENTS.md](AGENTS.md)，再读 [架构](docs/architecture/README.md)、[UI 规则](docs/architecture/UI-DESIGN-GUIDE.md)、[构建发布操作](docs/architecture/build-release.md)和[发布包文件范围](docs/architecture/RELEASE-CONTENTS.md)。Windows 7 SP1 与原签名身份下的自动更新兼容均为发布红线；原私钥不随 clone 获取。
 
@@ -11,6 +11,8 @@ PR、main／标签保护配置、Actions权限、发布证据门槛及当前GitH
 V2.0.28 重构电源“连接/清空/设置/保存锁定/上电/下电”闭环并支持远程 1:1 操作，统一设置与各类小弹窗固定尺寸并排查修复文字遮挡，快捷键页增加“修改”按钮，SSH/SFTP 免指纹弹窗直连，Xfer 改为托管子进程引擎方案 A，AI 新增并默认使用 OpenAI 兼容 API 网关直连（含对话内切换与 Function Calling）。详见 [V2.0.28 发布说明](docs/package/RELEASE-NOTES-V2.0.28.md)。正式下载以 [GitHub Releases](https://github.com/john2000smith7-del/SerialCtl/releases) 为准；本地候选不等于正式发布。
 
 ## 主要功能
+
+V2.0.32 新增圣诞浅色主题，沿用右上角按钮切换圣诞浅色、深色和普通浅色。 见 [V2.0.32 发布说明](docs/package/RELEASE-NOTES-V2.0.32.md)。
 
 V2.0.31 补齐鲸鱼娘、水豚噜噜、小猫、Hello Kitty（经典版）和红围巾送花猫的桌宠资源。 见 [V2.0.31 发布说明](docs/package/RELEASE-NOTES-V2.0.31.md)。
 
@@ -27,7 +29,7 @@ V2.0.29 修复 Win32 板卡测试的侧栏导航。切到普通连接、AI 或�
 - 主屏幕逻辑行重排与 CMD 本地行编辑；VT/xterm 终端，支持 ANSI 16/256/RGB 色彩、备用屏幕、宽字符、bracketed paste 和 20,000 行回滚。
 - UTF-8、GBK、GB2312 编码，以及独立时间戳栏、选择、复制、粘贴、滚动和字体缩放。
 - 可编辑命令笔记、当前行/完整选中行运行、正文双击运行、批量提交/停止、TXT 拖入及导入导出；实际执行结果见终端输出。
-- 默认浅色主题，支持深色切换；设置位于右上角齿轮，左侧连接列表采用会话侧栏图标；桌面图标保持原样。
+- 默认圣诞浅色主题，支持深色和普通浅色切换；设置位于右上角齿轮，左侧连接列表采用会话侧栏图标；桌面图标保持原样。
 - 终端拖选完成自动复制、右键直接粘贴；顶部“设置”集中管理原终端菜单功能，明确全局与当前会话作用域。
 - 保留 IT6332A 电源面板与实时终端布局；默认禁用电源连接及操作，本地 Test 验证后才可在本次运行使用已有电源功能。
 - 本地 CMD 与自动启动的固定范围 AI 接口；支持 Linux 客户端与二进制安全的 WebSocket v1。
@@ -177,7 +179,7 @@ CMake 会从 `third_party/yy-thunks/yy-thunks.1.2.1.nupkg` 临时解出所需兼
 构建流程会重新构建并测试 x64，检查 PE 架构、文件版本、子系统版本 6.01 和禁止依赖，生成固定白名单内容，压缩后重新解压并核对 SHA-256。正式交付格式为（文件名不代表已经发布）：
 
 ```text
-SerialCtl-V2.0.31-Win7-x64.zip
+SerialCtl-V2.0.32-Win7-x64.zip
 update.json
 ```
 

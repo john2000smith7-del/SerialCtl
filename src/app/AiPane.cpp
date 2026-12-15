@@ -1,4 +1,5 @@
 #include "AiPane.h"
+#include "UiChristmasArt.h"
 #include "AiPetPane.h"
 #include "HostKeyDialog.h"
 #include "McpSecurity.h"
@@ -1972,6 +1973,16 @@ void AiPane::PaintTranscript(HDC target) {
         RECT titleRect{D(16), D(48) + std::max(0, (D(40) - titleHeight) / 2), r.right - D(16), 0};
         titleRect.bottom = titleRect.top + titleHeight;
         Draw(dc, title, titleRect, titleFont_, c.text, DT_CENTER | DT_WORDBREAK);
+        if (UiIsChristmas() && r.right >= singleLine.cx + D(132) && titleHeight <= D(30)) {
+            const int mid = (titleRect.left + titleRect.right) / 2;
+            const int y = (titleRect.top + titleRect.bottom) / 2;
+            const int left = mid - singleLine.cx / 2 - D(25);
+            const int right = mid + singleLine.cx / 2 + D(25);
+            UiDrawChristmasStar(dc, left, y - D(3), D(7), RGB(191, 149, 77));
+            UiDrawChristmasStar(dc, left - D(19), y + D(3), D(4), RGB(80, 136, 105));
+            UiDrawChristmasStar(dc, right, y - D(3), D(7), RGB(191, 149, 77));
+            UiDrawChristmasStar(dc, right + D(19), y + D(3), D(4), RGB(80, 136, 105));
+        }
         const int descriptionTop = std::max(D(96), static_cast<int>(titleRect.bottom) + D(8));
         Draw(dc, L"分析终端日志、排查服务器代码，或控制已连接电源。", {D(16), descriptionTop, r.right - D(16), descriptionTop + D(64)}, font_,
              c.muted, DT_CENTER | DT_WORDBREAK);

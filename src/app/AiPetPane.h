@@ -24,6 +24,7 @@ class AiPetPane {
     int DesiredHeight() const;
     bool Desktop() const { return Preferences().desktop; }
     void Present(bool aiPage, bool available);
+    void StartChristmasOpening();
     void Theme(bool dark);
     void Activity(pet::Activity activity);
     void ShowMenu(POINT point);

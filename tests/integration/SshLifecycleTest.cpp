@@ -214,7 +214,14 @@ int main(int argc, char** argv) {
           DWORD count = 0; GetProcessHandleCount(GetCurrentProcess(), &count);
           resourceTrace.push_back({{"cycle", index}, {"handles", count}, {"threads", Threads()}});
           if (index < 0) { handlesBefore = count; threadsBefore = Threads(); elapsed.clear(); }
-          else Require(count <= handlesBefore + 3 && Threads() <= threadsBefore + 1, "per-cycle SSH resource growth");
+          else {
+              if (count > handlesBefore + 3 || Threads() > threadsBefore + 1) {
+                  std::cerr << "resource_trace=" << resourceTrace.dump()
+                            << " handlesBefore=" << handlesBefore
+                            << " threadsBefore=" << threadsBefore << '\n';
+              }
+              Require(count <= handlesBefore + 3 && Threads() <= threadsBefore + 1, "per-cycle SSH resource growth");
+          }
         }
         DWORD afterCycles = 0; GetProcessHandleCount(GetCurrentProcess(), &afterCycles);
         {
