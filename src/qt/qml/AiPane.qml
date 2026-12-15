@@ -114,11 +114,13 @@ Item {
     Tool {
         id: pictures; y: 45; width: 84; anchors.right: grant.left
         readonly property bool files: assistantChat.profile.mode === 1 && !assistantChat.profile.provider
-        visible: assistantChat.connected && (assistantChat.profile.mode === 0 || files)
+        readonly property bool local: assistantChat.profile.mode === 2
+        visible: assistantChat.connected && (assistantChat.profile.mode === 0 || files || local)
         enabled: !assistantChat.busy && !assistantChat.loadingImages
         opacity: enabled ? 1 : 0.45
-        label: files ? "项目目录" : assistantChat.loadingImages ? "读取中" : "加图片"
-        hint: files ? "当前目录  "+(assistantChat.directory || "服务器默认")+"。选择其他目录新建对话。" : "每条消息最多 8 张，单张 8 MiB，总共 16 MiB。发送时上传到网关。"
+        label: files ? "项目目录" : assistantChat.loadingImages ? "读取中" : local ? "加附件" : "加图片"
+        hint: files ? "当前目录  "+(assistantChat.directory || "服务器默认")+"。选择其他目录新建对话。" :
+              local ? "发送时将文件副本提供给本机 CLI。最多 8 个，单个 8 MiB，合计 16 MiB。" : "每条消息最多 8 张，单张 8 MiB，总共 16 MiB。发送时上传到网关。"
         onClicked: files ? explorer.open() : assistantChat.chooseImages()
     }
     Tool {
@@ -302,7 +304,7 @@ Item {
             width: 154; selected: true
             enabled: !assistantChat.busy && !assistantChat.loadingImages
             label: (modelData.length > 10 ? modelData.slice(0,9)+"…" : modelData)+"  ×"
-            hint: "移除图片 " + modelData
+            hint: "移除附件 " + modelData
             onClicked: assistantChat.removeImage(index)
         }
     }

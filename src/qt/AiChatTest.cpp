@@ -109,6 +109,17 @@ int main(int argc,char** argv) {
     sample.fill(Qt::blue);
     CHECK(sample.save(path));
     const auto image=QUrl::fromLocalFile(path);
+    QFile attachment(dir.filePath("notes.txt"));
+    CHECK(attachment.open(QIODevice::WriteOnly) && attachment.write("snapshot")==8);
+    attachment.close();
+    const auto note=QUrl::fromLocalFile(attachment.fileName());
+    serialctl::qt::AiImages draft;
+    CHECK(!draft.load({note}).isEmpty());
+    CHECK(draft.load({note,image},true).isEmpty());
+    CHECK(attachment.remove());
+    const auto local=draft.localFiles();
+    CHECK(local.size()==2 && !local[0].toObject()["image"].toBool() && local[1].toObject()["image"].toBool());
+    CHECK(QByteArray::fromBase64(local[0].toObject()["base64"].toString().toLatin1())=="snapshot");
     ai.addImages({image});
     CHECK(!ai.send("too-early","fixture","low"));
     CHECK(waitFor([&]{ return !ai.loadingImages(); }));

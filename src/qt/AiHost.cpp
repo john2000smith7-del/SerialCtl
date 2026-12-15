@@ -2,6 +2,7 @@
 // network workers. Connection secrets are only accepted on the private pipe.
 #include "CodexSession.h"
 #include "LocalWorkspace.h"
+#include "LocalAttachments.h"
 #include "Win32Helpers.h"
 #include <condition_variable>
 #include <iostream>
@@ -85,6 +86,8 @@ class Host {
     std::mutex gate_;
     std::condition_variable wake_;
     bool closing_ = false, answered_ = false, accepted_ = false;
+    serialctl::qt::LocalAttachments attachments_;
+    bool local_ = false;
     CodexSession session_;
 
     bool verify(const HostKeyChallenge& challenge) {
@@ -103,7 +106,7 @@ class Host {
         const auto mode = msg.at("mode").get<int>();
         if (mode < 0 || mode > 2 || session_.Running()) throw std::runtime_error("Invalid AI connection");
         settings.connectionMode = AiConnectionMode(mode);
-        settings.localMode = mode == 2;
+        local_ = settings.localMode = mode == 2;
         settings.provider = msg.value("provider",0) == 1 && mode != 0 ? AiProvider::Antigravity : AiProvider::Codex;
         settings.workingDirectory = wide(msg.value("cwd",""));
         if (mode == 0) {
@@ -127,7 +130,7 @@ public:
         wake_.notify_all();
         session_.Shutdown();
     }
-    void handle(const Json& msg) {
+    void handle(Json& msg) {
         const auto op = msg.at("op").get<std::string>();
         if (op == "connect") return connect(msg);
         if (op == "verify") {
@@ -149,6 +152,15 @@ public:
             {"new",Operation::NewConversation},{"restore",Operation::RestoreConversation},
             {"send",Operation::StartTask},{"stop",Operation::StopTask},{"compact",Operation::CompactConversation}};
         const auto token = msg.at("token").get<unsigned>();
+        if (op=="send" && msg.at("params").contains("localFiles")) {
+            try {
+                if (!local_) throw std::runtime_error(u8"当前连接不支持本机附件");
+                attachments_.prepare(msg.at("params"));
+            } catch (const std::exception& e) {
+                publish({{"event","response"},{"token",token},{"error",e.what()}});
+                return;
+            }
+        }
         if (!operations.count(op) || !session_.Request(operations.at(op),token,msg.at("params")))
             publish({{"event","response"},{"token",token},{"error",u8"AI 服务尚未就绪或请求未能提交"}});
     }

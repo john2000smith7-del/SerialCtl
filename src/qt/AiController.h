@@ -570,7 +570,9 @@ public:
         if (!ready_ || busy_ || current_<0 || loadingImages()) return;
         const auto start=generation_;
         const int index=current_;
-        auto paths=QFileDialog::getOpenFileUrls(nullptr,tr("添加图片"),{},tr("图片 (*.png *.jpg *.jpeg *.gif *.webp *.bmp)"));
+        const bool local=profile_.value("mode").toInt()==2;
+        auto paths=QFileDialog::getOpenFileUrls(nullptr,local ? tr("添加附件") : tr("添加图片"),{},
+            local ? tr("所有文件 (*)") : tr("图片 (*.png *.jpg *.jpeg *.gif *.webp *.bmp)"));
         if (start==generation_ && index==current_) addImages(paths);
     }
     Q_INVOKABLE void removeImage(int i) {
@@ -581,17 +583,18 @@ public:
         emit changed();
     }
     Q_INVOKABLE void addImages(QList<QUrl> paths) {
-        if (!ready_ || busy_ || current_<0 || loadingImages() || paths.isEmpty() ||
-            profile_.value("mode",-1).toInt()!=0) return;
+        const auto mode=profile_.value("mode",-1).toInt();
+        if (!ready_ || busy_ || current_<0 || loadingImages() || paths.isEmpty() || (mode!=0 && mode!=2)) return;
         auto draft=std::make_shared<AiImages>(chats_[current_].images);
         auto error=std::make_shared<QString>();
-        auto* loader=QThread::create([draft,error,paths]{ *error=draft->load(paths); });
+        auto* loader=QThread::create([draft,error,paths,mode]{ *error=draft->load(paths,mode==2); });
         connect(loader,&QThread::finished,loader,&QObject::deleteLater);
         connect(loader,&QThread::finished,this,[this,draft,error,epoch=generation_,i=current_] {
             if (epoch!=generation_) return;
             chats_[i].loading=false;
             if (error->isEmpty()) chats_[i].images=std::move(*draft);
-            if (ready_ && !busy_ && i==current_) status_=error->isEmpty() ? tr("发送时将图片提交给网关") : *error;
+            if (ready_ && !busy_ && i==current_) status_=!error->isEmpty() ? *error :
+                profile_.value("mode").toInt()==2 ? tr("发送时暂存附件并提供给本地 CLI") : tr("发送时将图片提交给网关");
             emit changed();
         });
         chats_[current_].loading=true;
@@ -635,7 +638,13 @@ public:
             payload+="\n\n[SerialCtl active workspace: Windows local, this turn only. Use mcp_workspace_* with relative paths. ";
             payload+=access==1 ? "Read only.]" : access==2 ? "File read/write, no execution.]" : "File read/write and execution.]";
         }
-        if (!request("send",{{"conversationId",chat.id},{"text",payload},{"imageDataUrls",chat.images.urls()},{"defaultModel",model},{"effort",effort},{"cwd",directory()}})) {
+        QJsonObject params{{"conversationId",chat.id},{"text",payload},{"defaultModel",model},
+                           {"effort",effort},{"cwd",directory()}};
+        if (!chat.images.files.isEmpty()) {
+            if (profile_.value("mode").toInt()==2) params["localFiles"]=chat.images.localFiles();
+            else params["imageDataUrls"]=chat.images.urls();
+        }
+        if (!request("send",params)) {
             terminal_.release();
             workspace_.release();
             return false;
@@ -646,7 +655,7 @@ public:
         ++chat.turnSeq;
         emit changesUpdated();
         const auto names=images();
-        append("user",names.isEmpty() ? text : text+"\n"+tr("图片  ")+names.join(" · "));
+        append("user",names.isEmpty() ? text : text+"\n"+tr("附件  ")+names.join(" · "));
         if (access) append("notice",tr("本轮工作区授权  ")+workspace_.label());
         if (permission) append("notice",tr("本轮终端授权  ")+terminal_.label());
         status(tr("正在思考…"),pet::Activity::Thinking);

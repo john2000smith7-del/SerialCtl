@@ -73,7 +73,9 @@ AI 页通过 serialctl-ai.exe 复用 CodexSession、GatewayAiClient 与 CodexCli
 
 SSH Codex 连接后点击“项目目录”，可浏览主目录、上一级和子目录，或填写 Linux 绝对路径。点击“在此目录新建对话”后，项目目录随当前对话切换，原对话和草稿保留。目录列表最多展示 500 项，目录查询超时不会断开 SSH。历史索引同时记录所选项目路径，恢复时以服务返回的有效目录为准。
 
-网关模式可点击“加图片”或将本地图片拖入输入区。每条最多 8 张、单张最大 8 MiB、合计最大 16 MiB。支持 PNG、JPEG、GIF、WebP 和 BMP。选中时将原文件内容读入当前对话的内存草稿，点击附件即可移除，发送时连同图片内的元数据一起提交。请预先清除敏感信息。模型是否支持图片取决于实际服务。SSH、CLI 和普通文件附件仍待迁移。
+网关模式可点击“加图片”或将本地图片拖入输入区。每条最多 8 张、单张最大 8 MiB、合计最大 16 MiB。支持 PNG、JPEG、GIF、WebP 和 BMP。选中时将原文件内容读入当前对话的内存草稿，点击附件即可移除，发送时连同图片内的元数据一起提交。请预先清除敏感信息。模型是否支持图片取决于实际服务。网关普通文件和远程 SSH 附件仍待迁移。
+
+本地 CLI 模式可点击“加附件”或将普通文件、图片拖入输入区。上限为每条 8 个、单个 8 MiB、合计 16 MiB。发送时通过原 StageLocalAttachments 暂存所选副本，正文仅附文件名与暂存路径，图片另交给 CLI 的图片输入。服务接受后清空附件草稿，正常关闭助手时清理临时目录。异常终止可能留下副本。本机 CLI 可能向其服务商提交文件内容。Windows 下 qt_local_attachments 用独立临时目录中的离线测试程序验证附件和退出清理。
 
 实时终端可显示当前选中会话，选中终端文字后用“引用选区”、终端菜单的“发送选中内容到 AI”或 Ctrl+Shift+A 附加选区。只保留最近一次选区的前 16K 字符，可预览来源、检查内容或移除。草稿为空时填入分析提示词。切换对话清除附件，确认发送前不会提交选区。普通发送和 Ctrl+Enter 均不授权终端或工作区。点击“关联发送”后核对目标，再选择只读或读写。只读允许列出该会话、读取输出和 VT 屏幕、等待新输出。读写额外允许直接提交命令、文本和按键。队列接收不能证明设备已执行。授权仅限本轮对话中的 SerialCtl 终端工具，切换会话不会改变目标，断线、停止或结束后失效。此前已发送的内容可能保留在服务端上下文中。CLI 自身的账户权限不受此开关控制。电源恢复和引导操作暂未启用。
 
@@ -197,7 +199,7 @@ cmake --build build/qt
   x86_64-w64-mingw32-g++ -static -std=c++17 -D_WIN32_WINNT=0x0601 \
     -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN \
     -Iai -Imcp -Iplatform -Iconnections -Iapp -I../third_party/json \
-    qt/AiHost.cpp ai/{CodexClient,GatewayAiClient,LocalWorkspace}.cpp mcp/McpProtocol.cpp \
+    qt/AiHost.cpp ai/{CodexClient,GatewayAiClient,LocalWorkspace,AiAttachment}.cpp -lgdiplus mcp/McpProtocol.cpp \
     connections/{PasswordPipe,PuttyHostKey,ChildProcess}.cpp -lwinhttp -lws2_32 -ladvapi32 -lole32 -lcrypt32 -lshell32 \
     -o ../build/qt/serialctl-ai.exe
   x86_64-w64-mingw32-g++ -static -std=c++17 -municode -D_WIN32_WINNT=0x0601 \
