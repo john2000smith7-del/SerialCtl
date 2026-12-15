@@ -2,6 +2,8 @@
 #include "TerminalSession.h"
 #include <QFileDialog>
 #include <QHostAddress>
+#include <QJsonDocument>
+#include <QNetworkInterface>
 
 namespace serialctl::qt {
 class TftpController : public QObject {
@@ -9,7 +11,23 @@ class TftpController : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool listening READ listening NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
-    QProcess worker_;
+    Q_PROPERTY(QVariantMap progress READ progress NOTIFY changed)
+    Q_PROPERTY(QVariantMap directory READ directory NOTIFY directoryChanged)
+    QProcess worker_, listing_;
+    QString requested_, reading_;
+    QVariantMap progress_, directory_;
+
+    static QString native(QString path) {
+#ifndef Q_OS_WIN
+        path="Z:"+path.replace('/', '\\');
+#endif
+        return QDir::toNativeSeparators(path);
+    }
+    void loadDirectory() {
+        if (requested_.isEmpty() || listing_.state()!=QProcess::NotRunning) return;
+        reading_=requested_;
+        TerminalSession::launch(listing_, {"--tftp-list",native(reading_)});
+    }
     QTimer poll_;
     bool reserved_=false;
     bool busy_ = false, listening_ = false, stopping_ = false;
@@ -17,22 +35,67 @@ class TftpController : public QObject {
 
     void finish(const QString& message) {
         poll_.stop();
+        progress_.clear();
         busy_ = listening_ = stopping_ = false;
         status_ = message;
         emit changed();
     }
 public:
+    QVariantMap progress() const { return progress_; }
+    QVariantMap directory() const { return directory_; }
+    Q_INVOKABLE QStringList interfaces() const {
+        QStringList result{"127.0.0.1"};
+        for (const auto& device:QNetworkInterface::allInterfaces()) {
+            if (!(device.flags() & QNetworkInterface::IsUp)) continue;
+            for (const auto& entry:device.addressEntries()) {
+                const auto address=entry.ip();
+                if (address.protocol()==QAbstractSocket::IPv4Protocol && !address.isLoopback() &&
+                    address.toIPv4Address() && !result.contains(address.toString())) result.append(address.toString());
+            }
+        }
+        return result;
+    }
+    Q_INVOKABLE void inspect(const QString& path) {
+        requested_.clear();
+        directory_.clear();
+        const QFileInfo root(path);
+        if (!path.isEmpty()) {
+            if (root.isAbsolute() && !QDir(path).isRoot()) {
+                requested_=QDir::cleanPath(path);
+                directory_["loading"]=true;
+                loadDirectory();
+            } else directory_["error"]=tr("请选择专用下载目录");
+        }
+        emit directoryChanged();
+    }
     TftpController() {
+        connect(&listing_,&QProcess::errorOccurred,this,[this](QProcess::ProcessError error){
+            if (error!=QProcess::FailedToStart) return;
+            directory_={{"error",tr("无法启动目录读取组件")}};
+            emit directoryChanged();
+        });
+        connect(&listing_,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this]{
+            auto result=QJsonDocument::fromJson(listing_.readAllStandardOutput()).object().toVariantMap();
+            if (requested_!=reading_) return loadDirectory();
+            if (result.isEmpty()) result["error"]=tr("无法读取目录");
+            directory_=result;
+            emit directoryChanged();
+        });
         connect(&poll_, &QTimer::timeout, this, [this] {
             if (worker_.bytesToWrite() == 0) worker_.write("?", 1);
         });
         connect(&worker_, &QProcess::readyReadStandardOutput, this, [this] {
             while (worker_.canReadLine()) {
-                if (worker_.readLine().trimmed() == "READY" && !stopping_) {
+                const auto line=worker_.readLine().trimmed();
+                if (stopping_) continue;
+                if (line=="READY") {
                     listening_ = true;
-                    poll_.start(1000);
+                    poll_.start(500);
                     status_ = tr("只读服务运行中 · ") + endpoint_;
                     emit changed();
+                } else if (listening_) {
+                    const auto next=QJsonDocument::fromJson(line).object().toVariantMap();
+                    if (next!=progress_) { progress_=next; emit changed(); }
                 }
             }
         });
@@ -45,6 +108,11 @@ public:
         });
     }
     ~TftpController() override {
+        listing_.disconnect(this);
+        if (listing_.state()!=QProcess::NotRunning) {
+            listing_.kill();
+            listing_.waitForFinished(1000);
+        }
         worker_.disconnect(this);
         worker_.closeWriteChannel();
         if (worker_.state() != QProcess::NotRunning && !worker_.waitForFinished(3500)) {
@@ -71,13 +139,11 @@ public:
             return finish(tr("请填写本机 IPv4 地址和 1 到 65535 的端口"));
         path = root.canonicalFilePath();
         if (path.isEmpty() || QDir(path).isRoot()) return finish(tr("请选择专用下载目录"));
-#ifndef Q_OS_WIN
-        path = "Z:" + path.replace('/', '\\');
-#endif
+        inspect(path);
         busy_ = true;
         endpoint_ = address.toString() + ":" + QString::number(port);
         status_ = tr("正在启动…");
-        TerminalSession::launch(worker_, {"--tftp", QDir::toNativeSeparators(path),
+        TerminalSession::launch(worker_, {"--tftp", native(path),
                                           address.toString(), QString::number(port)});
         emit changed();
     }
@@ -92,5 +158,6 @@ public:
     }
 signals:
     void changed();
+    void directoryChanged();
 };
 }

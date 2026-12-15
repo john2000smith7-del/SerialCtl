@@ -354,6 +354,8 @@ int main() {
         return RunCmdConsoleBridge();
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
+    if (count == 3 && std::wstring(args[1]) == L"--tftp-list")
+        return serialctl::qt::listTftp(args[2]);
     if (count == 5 && std::wstring(args[1]) == L"--tftp")
         return serialctl::qt::runTftp(args[2], args[3], args[4]);
     if (count == 4 && std::wstring(args[1]) == L"--serial-share") {

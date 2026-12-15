@@ -10,8 +10,7 @@ import time
 SERVER = ("127.0.0.1", 10699)
 
 
-def tab_colors():
-    # Sample the empty padding above the Commands and TFTP captions.
+def panel_pixels(x, y, width, height, points):
     x11 = CDLL("libX11.so.6")
     x11.XOpenDisplay.restype = c_void_p
     x11.XDefaultRootWindow.restype = c_ulong
@@ -20,13 +19,29 @@ def tab_colors():
     if not display:
         raise RuntimeError("X11 display unavailable")
     window = c_ulong(x11.XDefaultRootWindow(display))
-    image = c_void_p(x11.XGetImage(display, window, 980, 94, 223, 1, c_ulong(-1), 2))
+    image = c_void_p(x11.XGetImage(display, window, x, y, width, height, c_ulong(-1), 2))
     if not image:
         raise RuntimeError("Could not sample the Qt tabs")
-    colors = (x11.XGetPixel(image, 0, 0), x11.XGetPixel(image, 222, 0))
+    colors = tuple(x11.XGetPixel(image, px, py) for px, py in points)
     x11.XDestroyImage(image)
     x11.XCloseDisplay(display)
     return colors
+
+
+def tab_colors():
+    return panel_pixels(980, 94, 223, 1, [(0, 0), (222, 0)])
+
+
+def start_button():
+    # Text wrapping varies with the desktop font. Locate the wide green button
+    # before clicking, then reuse its position to stop the service.
+    data = panel_pixels(1000, 355, 211, 185, [(x, y) for y in range(185) for x in (0, 210)])
+    def green(color):
+        red, g, blue = (color >> 16) & 255, (color >> 8) & 255, color & 255
+        return g > red + 30 and blue < g
+    rows = [y for y in range(185) if green(data[2*y]) and green(data[2*y+1])]
+    assert 24 <= len(rows) <= 40 and rows[-1] - rows[0] < 40, "Expected the idle read-only TFTP button"
+    return 355 + (rows[0] + rows[-1]) // 2
 
 
 def click(x, y):
@@ -86,13 +101,14 @@ def check(root):
     assert len(expected) == 131101 and not new.exists()
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as available:
         available.bind(SERVER)
-    click(1070, 430)  # Start the service using the normal panel button.
+    button = start_button()
+    click(1070, button)
     wait_for_listener(True)
     try:
         verify(expected, image, new)
     finally:
         click(1202, 104)
-        click(1070, 430)
+        click(1070, button)
     wait_for_listener(False)
     print("PASS panel stopped and released port")
 
