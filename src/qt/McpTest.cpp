@@ -40,11 +40,11 @@ int main(int argc,char** argv) {
     const int port = mcp.port();
     QNetworkAccessManager manager;
     manager.setProxy(QNetworkProxy::NoProxy);
-    QNetworkRequest request(QUrl(mcp.status()));
+    QNetworkRequest request(QUrl(mcp.endpoint()));
     request.setHeader(QNetworkRequest::ContentTypeHeader,"application/json");
-    auto rpc = [&](QString method,QString name={}) {
+    auto rpc = [&](QString method,QString name={}, QJsonObject args={}) {
         QJsonObject message{{"jsonrpc","2.0"},{"method",method},{"id",1}};
-        if (!name.isEmpty()) message["params"]=QJsonObject{{"name",name}};
+        if (!name.isEmpty()) message["params"]=QJsonObject{{"name",name},{"arguments",args}};
         auto* reply = manager.post(request,QJsonDocument(message).toJson(QJsonDocument::Compact));
         if (!waitUntil([&]{ return reply->isFinished(); })) return QJsonObject{};
         reply->deleteLater();
@@ -56,7 +56,21 @@ int main(int argc,char** argv) {
         return QJsonDocument::fromJson(content.first().toObject()["text"].toString().toUtf8()).object();
     };
     CHECK(rpc("initialize").contains("result"));
-    CHECK(rpc("tools/list")["result"].toObject()["tools"].toArray().size()==4);
+    const auto tools = rpc("tools/list")["result"].toObject()["tools"].toArray();
+    QStringList names;
+    for (const auto& tool : tools) names.append(tool.toObject()["name"].toString());
+    names.sort();
+    const QStringList expected{"app.health","app.service_status","app.status","session.list","session.ports"};
+    CHECK(names==expected);
+    auto checkStatus = [&] {
+        const auto status = call("app.service_status");
+        return status["serviceRunning"]==true && status["autoStart"]==false && status["readOnly"]==true &&
+               status["bindIp"]=="127.0.0.1" && status["port"].toInt()==port;
+    };
+    CHECK(checkStatus());
+    CHECK(rpc("tools/call","app.service_status",{{"port",1}}).contains("error"));
+    CHECK(rpc("tools/call","app.service_configure")["error"].toObject()["code"].toInt()==-32007);
+    CHECK(mcp.sessionCount()==0);
     CHECK(call("app.status")["guiRunning"].toBool());
     CHECK(call("app.health")["ok"].toBool());
     CHECK(call("session.ports")["ports"].isArray());
@@ -67,6 +81,7 @@ int main(int argc,char** argv) {
     CHECK(waitUntil([&]{ return sessions.current()->connected(); }));
     auto rows = [&]{ return call("session.list")["sessions"].toArray(); };
     CHECK(waitUntil([&]{ auto r=rows(); return r.size()==1 && r.first().toObject()["connected"].toBool(); }));
+    CHECK(mcp.sessionCount()==1);
     const auto row = rows().first().toObject();
     CHECK(row["kind"]=="telnet" && row["port"].toInt()==server.serverPort());
     sessions.disconnectAll();
@@ -74,9 +89,12 @@ int main(int argc,char** argv) {
     CHECK(waitUntil([&]{ auto r=rows(); return r.size()==1 && !r.first().toObject()["connected"].toBool(); }));
     sessions.closeAll();
     CHECK(waitUntil([&]{ return call("session.list")["sessions"]==QJsonArray{}; }));
+    CHECK(mcp.sessionCount()==0);
     mcp.stop();
+    CHECK(mcp.endpoint().isEmpty());
     CHECK(waitUntil([&]{ return !mcp.active(); }));
     mcp.start(port);
     CHECK(waitUntil([&]{ return mcp.port()==port; }));
+    CHECK(checkStatus());
     qInfo() << "PASS localhost MCP discovery, status, ports, denial, live Telnet list, removal and restart";
 }

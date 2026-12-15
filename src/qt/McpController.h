@@ -9,12 +9,16 @@ class McpController : public QObject {
     Q_OBJECT
     Q_PROPERTY(int port READ port NOTIFY changed)
     Q_PROPERTY(bool active READ active NOTIFY changed)
+    Q_PROPERTY(QString endpoint READ endpoint NOTIFY changed)
+    Q_PROPERTY(int sessionCount READ sessionCount NOTIFY changed)
+    Q_PROPERTY(bool stopping READ stopping NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
     SessionList& sessions_;
     QProcess worker_;
     QTimer deadline_;
     int port_ = 0, nextId_ = 0;
     bool stopping_ = false;
+    int sessionCount_ = 0;
     QString status_;
     QByteArray last_;
     void publish() {
@@ -30,6 +34,10 @@ class McpController : public QObject {
         if (data!=last_) {
             if (worker_.write(data)!=data.size()) { stop(); return; }
             last_ = data;
+            if (sessionCount_ != rows.size()) {
+                sessionCount_ = rows.size();
+                emit changed();
+            }
         }
     }
 public:
@@ -46,10 +54,10 @@ public:
                     AuditStore::ack(worker_,message["auditCleared"].toBool());
                     continue;
                 }
-                if (stopping_ || !message.contains("port")) continue;
+                if (stopping_ || !active() || !message.contains("port")) continue;
                 deadline_.stop();
                 port_ = message["port"].toInt();
-                status_ = QString("http://127.0.0.1:%1/mcp").arg(port_);
+                status_ = tr("运行中");
                 publish();
                 emit changed();
             }
@@ -57,13 +65,15 @@ public:
         connect(&worker_,&QProcess::errorOccurred,this,[this](QProcess::ProcessError error) {
             if (error==QProcess::FailedToStart) {
                 deadline_.stop();
+                stopping_ = false;
                 status_ = tr("无法启动 MCP 助手");
                 emit changed();
             }
         });
         connect(&worker_,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this](int code) {
             deadline_.stop();
-            port_ = 0;
+            port_ = sessionCount_ = 0;
+            last_.clear();
             status_ = stopping_ ? tr("已停止") : code==3 ? tr("监听失败，请检查端口是否占用") : tr("MCP 助手已退出");
             stopping_ = false;
             emit changed();
@@ -75,6 +85,11 @@ public:
     }
     int port() const { return port_; }
     bool active() const { return worker_.state()!=QProcess::NotRunning; }
+    bool stopping() const { return stopping_; }
+    int sessionCount() const { return sessionCount_; }
+    QString endpoint() const {
+        return port_ && !stopping_ ? QString("http://127.0.0.1:%1/mcp").arg(port_) : QString();
+    }
     QString status() const { return status_; }
     Q_INVOKABLE void start(int port) {
         if (active() || port<0 || port>65535) return;

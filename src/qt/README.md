@@ -230,7 +230,7 @@ SERIALCTL_WINE 可设为 Wine 启动脚本的绝对路径，脚本须透传全�
 
 从齿轮菜单打开“MCP 服务设置”，默认关闭。启动后只监听 127.0.0.1，默认端口 7080，填 0 使用系统分配的端口。关闭对话框继续运行，停止服务或退出程序释放端口。沿用原版回环免密访问，本机其他程序可以读取会话地址、名称与串口信息，仅在可信计算机上开启。
 
-复用原 McpHttpServer 与 McpDispatcher，当前仅开放 app.status、app.health、session.list、session.ports。Qt 只将会话元数据同步到助手。服务不提供终端正文、设备控制、工作区访问和跨机监听。qt_mcp_loopback 测试随机端口、工具列表、拒绝未开放操作、Telnet 连接与断开、移除会话和同端口重启。
+复用原 McpHttpServer 与 McpDispatcher，当前仅开放 app.status、app.health、app.service_status、session.list、session.ports。app.service_status 返回实际的监听地址和端口、只读标志、运行状态与自启动状态。面板会话数包含尚未移除的断开会话。停止时立即禁用复制地址。Qt 只将会话元数据同步到助手。服务不提供终端正文、设备控制、工作区访问和跨机监听。qt_mcp_loopback 测试随机端口、工具列表、拒绝未开放操作、Telnet 连接与断开、移除会话和同端口重启。
 
 ## 界面复测
 

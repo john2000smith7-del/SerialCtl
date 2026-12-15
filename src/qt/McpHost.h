@@ -9,7 +9,8 @@
 namespace serialctl::qt {
 // Limit both discovery and execution to the operations backed by the Qt snapshot.
 inline bool snapshotTool(const std::string& name) {
-    return name=="app.health" || name=="app.status" || name=="session.list" || name=="session.ports";
+    return name=="app.health" || name=="app.status" || name=="app.service_status" ||
+           name=="session.list" || name=="session.ports";
 }
 
 inline int runMcp(unsigned short port) {
@@ -34,6 +35,10 @@ inline int runMcp(unsigned short port) {
         return {{"error","Unsupported Qt operation"}};
     });
     McpHttpServer server;
+    dispatcher.SetServiceStatusProvider([&server] {
+        return Json{{"serviceRunning",server.IsRunning()},{"autoStart",false},
+                    {"bindIp",server.BindIp()},{"port",server.Port()},{"readOnly",true}};
+    });
     std::wstring error;
     auto request = [&](const std::string& ip,const std::string& body) -> std::string {
         const auto req = Json::parse(body,nullptr,false);
