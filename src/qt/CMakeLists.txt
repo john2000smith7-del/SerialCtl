@@ -127,6 +127,18 @@ if(WIN32)
         target_compile_options(serialctl-ai PRIVATE /utf-8)
     endif()
     add_dependencies(serialctl-qt serialctl-telnet serialctl-power serialctl-ai)
+    find_package(Python3 3.8 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        get_target_property(qt_qmake Qt5::qmake IMPORTED_LOCATION)
+        get_filename_component(qt_bin "${qt_qmake}" DIRECTORY)
+        add_custom_target(qt_candidate
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/QtPackage.py"
+                --build "$<TARGET_FILE_DIR:serialctl-qt>"
+                --deploy "${qt_bin}/windeployqt.exe"
+                --output "${CMAKE_CURRENT_BINARY_DIR}/candidates"
+            DEPENDS serialctl-qt
+            VERBATIM)
+    endif()
     if(MSVC)
         target_compile_options(serialctl-telnet PRIVATE /utf-8)
     endif()
@@ -158,6 +170,9 @@ if(SERIALCTL_QT_TESTS)
     endif()
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
+        add_test(NAME qt_embedded_resources COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/QtPackage.py" --check "$<TARGET_FILE:serialctl-qt>")
+        set_tests_properties(qt_embedded_resources PROPERTIES TIMEOUT 200)
         if(WIN32)
             add_executable(qt_attachment_fixture AttachmentCliFixture.cpp)
             set_target_properties(qt_attachment_fixture PROPERTIES AUTOMOC OFF

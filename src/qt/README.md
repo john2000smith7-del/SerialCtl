@@ -166,16 +166,20 @@ Windows 启用测试时 qt_board_loopback 在临时目录用离线 Plink 模拟�
 
 ## Windows 构建目标
 
-使用含 Qt Widgets、Quick Controls 2、Qt Quick Window 和对应 QML 插件的 Qt 5.15 x64 开发环境。以下命令在仓库根目录执行，Qt 路径按安装位置调整。
+使用 Python 3.8 以上版本，以及含 Qt Widgets、Quick Controls 2、Qt Quick Window 和对应 QML 插件的 Qt 5.15 x64 开发环境。以下命令在仓库根目录执行，Qt 路径按安装位置调整。
 
 ```powershell
 cmake -S src/qt -B build/qt -DCMAKE_PREFIX_PATH=C:/Qt/5.15.2/msvc2019_64 -DSERIALCTL_QT_TESTS=ON
 cmake --build build/qt --config Release
 ctest --test-dir build/qt -C Release --output-on-failure
-windeployqt --release --qmldir src/qt/qml build/qt/Release/serialctl-qt.exe
+cmake --build build/qt --config Release --target qt_candidate
 ```
 
-保留同目录下的 serialctl-telnet.exe、plink.exe 和 psftp.exe。运行时需要 Qt Network。上述 Windows 构建、Win7 SP1 真机、不同 DPI、完整打包及升级均待验证。
+qt_candidate 在空目录收集 serialctl-qt.exe、serialctl-telnet.exe、serialctl-power.exe、serialctl-ai.exe 和同架构 plink.exe、psftp.exe，校验 PuTTY 及随包许可文件。调用所选 Qt 套件的 windeployqt 部署运行库和 QML 模块。测试助手与本地用户数据不从构建目录复制。内置图集随主程序编译，用户另行安装的外置动画包不在候选包内。
+
+打包时使用隔离的 Qt 搜索路径启动候选程序，按 embedded.json 检查内嵌源文件的 SHA-256、解码图片、编译主 QML 组件。该检查不会创建业务窗口。生成 build/qt/candidates 下的 unsigned.zip 后逐项回读核对 sha256.json。解压后可执行 `./serialctl-qt.exe --verify-qt-resources ./embedded.json`，返回 0 表示资源核验通过。哈希清单用于检查内容一致性，不能验证发布者身份。
+
+这是内部测试候选包。Windows 实际部署、Qt 许可随附材料、干净机器运行库、Win7 SP1、不同 DPI、正式签名与升级仍需单独验证。
 
 ## Linux 与 Wine 联调
 

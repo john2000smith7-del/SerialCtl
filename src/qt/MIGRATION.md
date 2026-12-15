@@ -1,6 +1,6 @@
 # V3.0.0 Qt 前端与 Win32 的功能差距
 
-本表按用户可以完成的操作核对第四十六阶段源码。对照 [Win32 运行基线](../../docs/reviews/V2.0.32-christmas-theme/win32-baseline-review.md)、[原版使用说明](../../README.md) 和 [界面规则](../../docs/architecture/UI-DESIGN-GUIDE.md)。Qt 功能由独立的 [CMake 目标](CMakeLists.txt) 构建。表中“已接入”表示 Qt 有实际调用路径，平台验收另列。
+本表按用户可以完成的操作核对第四十七阶段源码。对照 [Win32 运行基线](../../docs/reviews/V2.0.32-christmas-theme/win32-baseline-review.md)、[原版使用说明](../../README.md) 和 [界面规则](../../docs/architecture/UI-DESIGN-GUIDE.md)。Qt 功能由独立的 [CMake 目标](CMakeLists.txt) 构建。表中“已接入”表示 Qt 有实际调用路径，平台验收另列。
 
 ## 当前可操作范围
 
@@ -28,7 +28,7 @@
 
 | 功能 | 验收时应覆盖 |
 | --- | --- |
-| 交付 | Qt 依赖、QML 插件、辅助程序和素材随包部署，正式入口、签名、自动更新、保留用户数据和回退验证 |
+| 交付 | 已增加 Windows 未签名候选包目标和编译后资源自检。待验证实际 Qt 部署、干净机器、正式入口、签名、自动更新、保留用户数据和回退 |
 
 ## 验证边界及建议顺序
 

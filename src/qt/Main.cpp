@@ -1,3 +1,4 @@
+#include "PackageCheck.h"
 #include "GitChanges.h"
 #include "McpController.h"
 #include "AuditStore.h"
@@ -57,6 +58,10 @@ int main(int argc, char** argv) {
     qmlRegisterUncreatableType<serialctl::qt::TerminalSession>("SerialCtl", 1, 0, "TerminalSession", "Owned by main");
     qmlRegisterType<serialctl::qt::TerminalView>("SerialCtl", 1, 0, "TerminalView");
 
+    qmlRegisterUncreatableType<serialctl::qt::TerminalShortcuts>("SerialCtl", 1, 0, "TerminalShortcuts", "Owned by main");
+    if (app.arguments().value(1) == "--verify-qt-resources")
+        return serialctl::qt::checkPackage(app.arguments().value(2));
+
     const auto families = QFontDatabase().families();
     QString family = app.font().family();
     for (const auto& candidate : {"Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "SimSun"}) {
@@ -89,7 +94,6 @@ int main(int argc, char** argv) {
     SftpDialogs dialogs;
     QSettings settings(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/qt-ui.ini",
                        QSettings::IniFormat);
-    qmlRegisterUncreatableType<serialctl::qt::TerminalShortcuts>("SerialCtl", 1, 0, "TerminalShortcuts", "Owned by main");
     serialctl::qt::TerminalShortcuts keys(settings);
     serialctl::qt::TftpController tftp;
     serialctl::qt::PowerController power;
