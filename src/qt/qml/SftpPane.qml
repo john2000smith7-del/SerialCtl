@@ -41,7 +41,10 @@ Item {
     function ensureListing() {
         if (visible && !transfers && online && !info.path) session.fileAction({op:"list"})
     }
-    onVisibleChanged: Qt.callLater(ensureListing)
+    onVisibleChanged: {
+        if (!visible) { context.close(); modeBox.close() }
+        Qt.callLater(ensureListing)
+    }
     onTransfersChanged: Qt.callLater(ensureListing)
     onOnlineChanged: Qt.callLater(ensureListing)
     onSessionChanged: {
@@ -51,6 +54,8 @@ Item {
         Qt.callLater(ensureListing)
     }
     function resetSelection() {
+        context.close()
+        modeBox.close()
         selected = []
         anchorIndex = -1
         dropIndex = -1
@@ -94,6 +99,19 @@ Item {
                 && owner === session && ready && info.path === path)
             owner.fileAction({op:"remove", path:path, items:items})
     }
+    function showMenu(row,point) {
+        if (!ready) return
+        if (row<0) resetSelection()
+        else if (selected.indexOf(row)<0) selectEntry(row,0)
+        context.x=Math.max(0,Math.min(point.x,pane.width-context.width))
+        context.y=Math.max(0,Math.min(point.y,pane.height-context.height))
+        context.open()
+    }
+    function copyPaths() {
+        const prefix=info.path.endsWith("/") ? info.path : info.path+"/"
+        sftpDialogs.copyRemotePaths(entries.map(function(e){ return prefix+e.name }))
+        statusPopup.show("远端路径已复制")
+    }
     function sizeText(n) {
         if (n < 1024) return n + " B"
         if (n < 1048576) return (n / 1024).toFixed(1) + " KB"
@@ -108,20 +126,41 @@ Item {
     Item {
         anchors.fill: parent
         visible: online && !transfers
-        Text {
-            x: 6; width: parent.width - 106; height: 32
-            text: pane.info.path || "."
-            MouseArea {
-                anchors.fill: parent
-                enabled: pane.ready
-                cursorShape: Qt.PointingHandCursor
-                onClicked: pathEditor.begin()
+        Flickable {
+            id: crumbs
+            width: parent.width-132; height: 32; clip: true
+            contentWidth: trail.width; contentHeight: height
+            boundsBehavior: Flickable.StopAtBounds
+            onContentWidthChanged: contentX=Math.max(0,contentWidth-width)
+            Row {
+                id: trail
+                Repeater {
+                    model: pane.info.crumbs || []
+                    Rectangle {
+                        width: Math.min(154,title.implicitWidth+18); height: 32; radius: 8
+                        color: part.containsMouse ? theme.raised : "transparent"
+                        Text {
+                            id: title; anchors.centerIn: parent; width: parent.width-10
+                            text: modelData.label+(index>0 && index+1<pane.info.crumbs.length ? "  ›" : "")
+                            textFormat: Text.PlainText; elide: Text.ElideMiddle; color: theme.ink
+                            horizontalAlignment: Text.AlignHCenter
+                        }
+                        MouseArea {
+                            id: part; anchors.fill: parent; hoverEnabled: true; enabled: pane.ready
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (modelData.path===pane.info.path) pathEditor.begin()
+                                else pane.session.fileAction({op:"navigate",target:modelData.path,path:pane.info.path})
+                            }
+                        }
+                        ToolTip.visible: part.containsMouse
+                        ToolTip.text: modelData.path
+                    }
+                }
             }
-            textFormat: Text.PlainText
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideLeft
-            color: theme.ink
         }
+        Tool { x: crumbs.width; width: 34; label: "…"; hint: "编辑远端路径"
+            enabled: pane.ready; onClicked: pathEditor.begin() }
         Tool {
             anchors.right: parent.right
             width: 96
@@ -154,7 +193,7 @@ Item {
                 model: ["名称", "大小", "修改时间"]
                 Tool {
                     width: pane.width * [0.43,0.24,0.33][index]
-                    label: modelData
+                    label: modelData+(pane.info.sortColumn===index ? (pane.info.ascending ? " ↑" : " ↓") : "")
                     enabled: pane.ready
                     onClicked: pane.session.fileAction({op:"sort",number:index})
                 }
@@ -176,6 +215,10 @@ Item {
                     pane.resetSelection()
                     event.accepted = true
                 }
+            }
+            MouseArea {
+                anchors.fill: parent; z: -1; acceptedButtons: Qt.RightButton
+                onClicked: pane.showMenu(-1,mapToItem(pane,mouse.x,mouse.y))
             }
             model: pane.session.files
             ScrollBar.vertical: ScrollBar {}
@@ -206,8 +249,13 @@ Item {
                 }
                 MouseArea {
                     id: hover; anchors.fill: parent; hoverEnabled: true
-                    onClicked: pane.selectEntry(index, mouse.modifiers)
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    onClicked: {
+                        if (mouse.button===Qt.RightButton) pane.showMenu(index,mapToItem(pane,mouse.x,mouse.y))
+                        else pane.selectEntry(index,mouse.modifiers)
+                    }
                     onDoubleClicked: {
+                        if (mouse.button!==Qt.LeftButton) return
                         pane.selectEntry(index, 0)
                         if (!pane.ready || !entry.safe) return
                         if (entry.folder) pane.session.fileAction({op:"open",name:entry.name})
@@ -275,6 +323,84 @@ Item {
                     onClicked: {
                         if (index === 2) pane.removeItem()
                         else edit.begin(index === 1)
+                    }
+                }
+            }
+        }
+    }
+    Popup {
+        id: context
+        width: 188; height: actions.height+12; padding: 6; focus: true
+        background: Rectangle { radius: 10; color: theme.panel; border.color: theme.border }
+        Column {
+            id: actions
+            Repeater {
+                model: ["编辑路径…",pane.info.follow ? "取消跟随终端" : "跟随终端","下载","上传文件…",
+                        "新建文件夹…","重命名…","删除…","修改权限…","复制路径","打开目录","刷新"]
+                Tool {
+                    width: context.width-12; height: 29; label: modelData
+                    enabled: pane.ready && (index===2 ? pane.entries.some(function(e){ return !e.folder }) :
+                            index===5 ? !!pane.chosen : index>=6 && index<=8 ? pane.usable :
+                            index===9 ? !!pane.chosen && pane.chosen.folder : true)
+                    opacity: enabled ? 1 : 0.4
+                    ink: index===6 ? theme.danger : theme.ink
+                    onClicked: {
+                        context.close()
+                        switch (index) {
+                        case 0: pathEditor.begin(); break
+                        case 1: pane.session.fileAction({op:"follow",enabled:!pane.info.follow}); break
+                        case 2: pane.transfer(false); break
+                        case 3: pane.transfer(true); break
+                        case 4: edit.begin(false); break
+                        case 5: edit.begin(true); break
+                        case 6: pane.removeItem(); break
+                        case 7: modeBox.begin(); break
+                        case 8: pane.copyPaths(); break
+                        case 9: pane.session.fileAction({op:"open",name:pane.chosen.name}); break
+                        case 10: pane.session.fileAction({op:"list"}); break
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Popup {
+        id: modeBox
+        property string directory
+        property var owner
+        property var items: []
+        function begin() {
+            owner=pane.session
+            directory=pane.info.path
+            items=pane.entries.map(function(e){return {name:e.name}})
+            permission.text=pane.chosen && pane.chosen.folder ? "755" : "644"
+            open()
+            permission.input.forceActiveFocus()
+            permission.input.selectAll()
+        }
+        width: pane.width; height: 168; y: (pane.height-height)/2; modal: true; focus: true
+        background: Rectangle { radius: 10; color: theme.panel; border.color: theme.border }
+        Column {
+            width: parent.width; spacing: 10
+            Text {
+                width: parent.width; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: theme.ink
+                text: pane.chosen ? pane.chosen.name+"  "+(pane.chosen.permissions || "") : "已选 "+modeBox.items.length+" 项"
+            }
+            ConnectionField {
+                id: permission; width: parent.width; label: "权限（3 或 4 位八进制数）"
+                input.maximumLength: 4
+                input.validator: RegExpValidator { regExp: /[0-7]{3,4}/ }
+                input.onAccepted: if (applyMode.enabled) applyMode.clicked()
+            }
+            Row {
+                Tool { width: (modeBox.width-24)/2; label: "取消"; onClicked: modeBox.close() }
+                Tool {
+                    id: applyMode; width: (modeBox.width-24)/2; label: "修改权限"; primary: enabled
+                    enabled: pane.usable && permission.input.acceptableInput && modeBox.owner===pane.session &&
+                             modeBox.directory===pane.info.path
+                    onClicked: {
+                        pane.session.fileAction({op:"chmod",path:modeBox.directory,items:modeBox.items,mode:permission.text})
+                        modeBox.close()
                     }
                 }
             }

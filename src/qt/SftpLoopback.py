@@ -85,6 +85,13 @@ class Files(ssh.SFTPServerInterface):
         return handle
 
     @status
+    def chattr(self, name, attrs):
+        if attrs.st_mode is None:
+            return ssh.SFTP_OP_UNSUPPORTED
+        self.path(name).chmod(attrs.st_mode & 0o777)
+        return ssh.SFTP_OK
+
+    @status
     def mkdir(self, name, attrs):
         self.path(name).mkdir()
         return ssh.SFTP_OK
@@ -165,6 +172,11 @@ def exercise(proc, secret, local, remote):
 
     run("list")
     assert "中文.txt" in [row["name"] for row in state["files"]]
+    assert state["crumbs"] == [{"label":"/","path":"/"}]
+    run("sort", number=1)
+    order = state["ascending"]
+    run("sort", number=1)
+    assert state["sortColumn"] == 1 and state["ascending"] != order
     run("mkdir", target="new")
     run("rename", name="new", target="renamed")
     for invalid in ["relative", "folder/file", "/path\ninvalid", "/path\x1a", "/path\0invalid"]:
@@ -219,6 +231,22 @@ def exercise(proc, secret, local, remote):
     run("list")
     send("remove", path="/", items=[dict(name=batch[0])])
     assert state["error"] and (remote / "samples" / batch[0]).exists()
+    assert [p["path"] for p in state["crumbs"]] == ["/", "/samples"]
+    if os.name != "nt":
+        items = [dict(name=n) for n in batch]
+        run("chmod", items=items, mode="640")
+        assert all((remote / "samples" / n).stat().st_mode & 0o777 == 0o640 for n in batch)
+        send("chmod", path="/stale", items=items, mode="600")
+        assert state["error"]
+        send("chmod", items=items+[dict(name="missing")], mode="600")
+        assert state["error"]
+        send("chmod", items=items, mode="888")
+        while state["busy"]:
+            time.sleep(0.1)
+            send("poll")
+        assert state["error"]
+        assert all((remote / "samples" / n).stat().st_mode & 0o777 == 0o640 for n in batch)
+        print("PASS rejected stale, missing and invalid mode requests")
     run("downloads", items=[dict(name=n, local=path("copy-" + n)) for n in batch])
     for name in batch:
         assert (local / ("copy-" + name)).read_bytes() == name.encode()

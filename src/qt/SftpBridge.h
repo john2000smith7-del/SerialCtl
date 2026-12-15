@@ -74,18 +74,23 @@ class SftpBridge {
             }
             const auto found = entries.find(name);
             if (found == entries.end()) {
-                if (op == "remove") { error_ = L"选中项目已变化，未执行删除"; return; }
+                if (op == "remove" || op == "chmod") { error_ = L"选中项目已变化，未执行操作"; return; }
                 ++failed;
                 continue;
             }
             const auto remote = JoinSftpRemotePath(dir, name);
-            if (op == "remove") {
+            if (op == "remove" || op == "chmod") {
                 paths.push_back(remote);
                 directories.push_back(found->second->directory);
             } else if (local.empty() || found->second->directory ||
                        !controller_.EnqueueDownload(1, remote, local, found->second->size, replace, error_)) {
                 ++failed;
             }
+        }
+        if (op == "chmod") {
+            if (!controller_.Mutate(1, endpoint, Controller::Mutation::ChangeMode, paths, field(request,"mode"), {}))
+                error_ = L"无法修改选中项目的权限";
+            return;
         }
         if (!paths.empty() && !controller_.Mutate(1, endpoint, Controller::Mutation::Delete, paths, {}, directories))
             error_ = L"无法删除选中项目";
@@ -131,10 +136,15 @@ class SftpBridge {
         Json out = {{"follow",session_.sftpFollowTerminal},{"path",utf(controller_.Directory())},{"busy",controller_.Busy()},
                     {"active",controller_.ActiveTransfer() != 0},{"error",utf(error_)}};
         if (changed_) {
+            out["sortColumn"]=int(controller_.SortColumn());
+            out["ascending"]=controller_.SortAscending();
+            auto& crumbs=out["crumbs"]=Json::array();
+            for (const auto& part: BuildSftpBreadcrumbs(controller_.Directory()))
+                crumbs.push_back({{"label",utf(part.label)},{"path",utf(part.path)}});
             auto& files = out["files"] = Json::array();
             for (const auto& e : controller_.Entries())
                 files.push_back({{"name",utf(e.name)},{"folder",e.directory},{"size",e.size},
-                    {"modified",utf(e.modifiedText)},{"safe",e.pathSafe && !e.symlink}});
+                    {"permissions",utf(e.permissions)},{"modified",utf(e.modifiedText)},{"safe",e.pathSafe && !e.symlink}});
             changed_ = false;
         }
         auto& tasks = out["tasks"] = Json::array();
@@ -173,7 +183,7 @@ class SftpBridge {
             return;
         }
         const auto name = field(request,"name");
-        if (op == "uploads" || op == "downloads" || op == "remove") return batch(request, endpoint);
+        if (op == "uploads" || op == "downloads" || op == "remove" || op == "chmod") return batch(request, endpoint);
         if (op == "sort") {
             if (id > 2) return;
             controller_.ToggleSort(static_cast<SftpSortColumn>(id));

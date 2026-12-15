@@ -1,5 +1,7 @@
 #pragma once
 #include <QFileDialog>
+#include <QGuiApplication>
+#include <QClipboard>
 #include <QMessageBox>
 #include <QRegularExpression>
 #include <QSet>
@@ -29,6 +31,9 @@ class SftpDialogs : public QObject {
     }
 
 public:
+    Q_INVOKABLE void copyRemotePaths(const QStringList& paths) {
+        if (!paths.isEmpty()) QGuiApplication::clipboard()->setText(paths.join("\r\n"));
+    }
     Q_INVOKABLE QString gitDirectory() {
         return QFileDialog::getExistingDirectory(nullptr,tr("选择本地 Git 工作区（仅预览）"));
     }
