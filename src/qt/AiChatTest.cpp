@@ -176,7 +176,12 @@ int main(int argc,char** argv) {
             ai.select(0);
             CHECK(ai.changes().isEmpty());
             ai.select(saved);
-            CHECK(!ai.changes().isEmpty());
+            CHECK(!ai.changes().isEmpty() && ai.turnChanges()==ai.changes());
+            const auto previousChanges=ai.changes();
+            CHECK(ai.send("next turn without workspace","fixture","low"));
+            CHECK(ai.turnChanges().isEmpty() && ai.changes()==previousChanges);
+            CHECK(waitFor([&]{ return !ai.busy(); },18000));
+            CHECK(ai.turnChanges().isEmpty() && ai.changes()==previousChanges);
         }
         if (level>=2) {
             CHECK(output.open(QIODevice::ReadOnly) && output.readAll()=="updated");

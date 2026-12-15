@@ -20,6 +20,7 @@
 namespace serialctl::qt {
 class AiController : public QAbstractListModel {
     Q_OBJECT
+    Q_PROPERTY(QVariantList turnChanges READ turnChanges NOTIFY changesUpdated)
     Q_PROPERTY(QVariantList changes READ changes NOTIFY changesUpdated)
     Q_PROPERTY(QString directory READ directory NOTIFY changed)
     Q_PROPERTY(QString terminalLabel READ terminalLabel NOTIFY changed)
@@ -36,7 +37,7 @@ class AiController : public QAbstractListModel {
     Q_PROPERTY(QStringList images READ images NOTIFY changed)
     Q_PROPERTY(bool loadingImages READ loadingImages NOTIFY changed)
     struct Message { QString role,id,body; };
-    struct Chat { QString id,title; QVector<Message> rows; AiImages images; bool loading=false; QString directory; QVariantList changes; };
+    struct Chat { QString id,title; QVector<Message> rows; AiImages images; bool loading=false; QString directory; QVariantList changes; quint64 turnSeq=0; };
     QVector<Chat> chats_;
     quint64 generation_ = 0;
     int current_ = -1, token_ = 0;
@@ -169,7 +170,7 @@ class AiController : public QAbstractListModel {
             }
         }
         entries.prepend(QVariantMap{
-            {"turn",task_},
+            {"turn",task_},{"sequence",chats_[current_].turnSeq},
             {"source",source},{"path",item["path"].toString().left(4096)},
             {"action",item["action"].toString()},{"detail",item["detail"].toString().left(4096)},
             {"diff",diff.left(49152)},{"addedLines",item["addedLines"].toInt()},
@@ -521,6 +522,16 @@ public:
         worker_.closeWriteChannel();
         status(tr("正在断开"),pet::Activity::Offline);
     }
+    QVariantList turnChanges() const {
+        QVariantList result;
+        if (current_<0) return result;
+        const auto& chat=chats_[current_];
+        for (const auto& entry : chat.changes) {
+            if (entry.toMap()["sequence"].toULongLong()!=chat.turnSeq) break;
+            result.append(entry);
+        }
+        return result;
+    }
     QVariantList changes() const { return current_<0 ? QVariantList{} : chats_[current_].changes; }
     QString directory() const { return current_<0 ? cwd_ : chats_[current_].directory; }
     Q_INVOKABLE void cancelBrowse() {
@@ -632,6 +643,8 @@ public:
         if (chat.rows.isEmpty() && chat.title==tr("新对话 %1").arg(current_+1)) chat.title=text.simplified().left(28);
         busy_=true;
         remembered_=false;
+        ++chat.turnSeq;
+        emit changesUpdated();
         const auto names=images();
         append("user",names.isEmpty() ? text : text+"\n"+tr("图片  ")+names.join(" · "));
         if (access) append("notice",tr("本轮工作区授权  ")+workspace_.label());

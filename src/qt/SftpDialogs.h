@@ -29,6 +29,9 @@ class SftpDialogs : public QObject {
     }
 
 public:
+    Q_INVOKABLE QString gitDirectory() {
+        return QFileDialog::getExistingDirectory(nullptr,tr("选择本地 Git 工作区（仅预览）"));
+    }
     Q_INVOKABLE QString auditPath() {
         return QFileDialog::getSaveFileName(nullptr,tr("导出操作日志"),"serialctl-operations-audit.jsonl","JSON Lines (*.jsonl)");
     }

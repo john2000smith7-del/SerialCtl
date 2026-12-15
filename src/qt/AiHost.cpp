@@ -21,6 +21,34 @@ void publish(const Json& message) {
     std::cout << line << std::endl;
 }
 
+// The changes pane never shares its directory or permissions with the model.
+int gitMain() {
+    std::string line,error;
+    if (!std::getline(std::cin,line) || line.size()>128*1024) return 2;
+    const auto request=Json::parse(line,nullptr,false);
+    if (!request.is_object() || !request.contains("root") || !request.at("root").is_string() ||
+        !request.contains("history") || !request.at("history").is_boolean() ||
+        !request.contains("preview") || !request.at("preview").is_string()) return 2;
+    LocalWorkspaceService service;
+    if (!service.Configure(true,wide(request.at("root").get<std::string>()),true,error)) {
+        publish({{"notice",error},{"entries",Json::array()}});
+        return 0;
+    }
+    const auto result=service.ReadGitFileChanges(service.Snapshot(),request.at("history").get<bool>(),
+                                                request.at("preview").get<std::string>());
+    Json entries=Json::array();
+    for (const auto& r : result.records) {
+        using Layer=FileChangeRecord::GitLayer;
+        const auto source=r.gitLayer==Layer::Staged ? u8"已暂存" : r.gitLayer==Layer::Unstaged ? u8"未暂存" :
+                          r.gitLayer==Layer::Untracked ? u8"未跟踪" : r.gitRevision.substr(0,8);
+        entries.push_back({{"id",r.changeId},{"path",r.path},{"action",r.action},{"source",source},
+                           {"detail",r.detail},{"diff",r.diffText},{"truncated",r.truncated},
+                           {"addedLines",r.addedLines},{"removedLines",r.removedLines}});
+    }
+    publish({{"entries",entries},{"notice",result.notice},{"preview",result.previewId}});
+    return 0;
+}
+
 // One disposable process per authorized turn. Neither the root nor the
 // access mode can be selected or changed by model-supplied tool arguments.
 int workspaceMain() {
@@ -128,6 +156,7 @@ public:
 }
 
 int main(int argc,char** argv) {
+    if (argc==2 && std::string(argv[1])=="--git-changes") return gitMain();
     if (argc==2 && std::string(argv[1])=="--workspace") return workspaceMain();
     Host host;
     std::string line;

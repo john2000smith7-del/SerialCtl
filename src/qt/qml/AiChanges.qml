@@ -3,26 +3,88 @@ import QtQuick.Controls 2.15
 
 Item {
     id: pane
-    property var entries: assistantChat.changes
+    property int scope: 0
+    property string folder: ""
+    property string requested: ""
+    readonly property bool git: scope >= 2
+    property var entries: git ? gitChanges.entries : scope===0 ? assistantChat.turnChanges : assistantChat.changes
     property int selected: 0
     readonly property var current: entries[selected] || ({})
+    function refresh(id) {
+        if (git && folder) gitChanges.query(folder, scope===3, id || "")
+        else gitChanges.clear()
+    }
+    function changeScope(index) {
+        if (scope===index) return
+        viewer.close()
+        selected=0
+        scope=index
+        refresh("")
+    }
+    Connections {
+        target: gitChanges
+        function onUpdated() {
+            if (!pane.git || gitChanges.busy || !viewer.visible) return
+            if (gitChanges.preview !== pane.requested) { viewer.close(); return }
+            for (var i=0; i<gitChanges.entries.length; ++i) {
+                if (gitChanges.entries[i].id===pane.requested) { pane.selected=i; return }
+            }
+            viewer.close()
+        }
+    }
+    Timer {
+        interval: 10000; repeat: true
+        running: pane.visible && pane.git && !!pane.folder && !viewer.visible && !gitChanges.busy && (!gitChanges.notice || gitChanges.notice==="Git 工作区干净" || gitChanges.notice==="仓库暂无提交")
+        onTriggered: pane.refresh("")
+    }
     function action(key) {
         return ({create:"新增", edit:"编辑", move:"移动", delete:"删除"})[key] || "修改"
     }
     onEntriesChanged: {
+        if (git) return
         selected=0
         viewer.close()
         files.positionViewAtBeginning()
     }
+    Row {
+        id: scopes; width: parent.width; spacing: 3
+        Repeater {
+            model: ["本轮","全部","Git 状态","Git 历史"]
+            Tool {
+                width: (scopes.width-9)/4; label: modelData; selected: pane.scope===index
+                onClicked: pane.changeScope(index)
+            }
+        }
+    }
+    Row {
+        id: controls; anchors.top: scopes.bottom; visible: pane.git
+        height: visible ? 34 : 0; width: parent.width
+        Tool { width: parent.width*0.4; label: "选择目录"; ink: theme.accent
+            onClicked: {
+                var path=sftpDialogs.gitDirectory()
+                if (path) { pane.folder=path; pane.refresh("") }
+            }
+        }
+        Tool { width: parent.width*0.3; label: "刷新"; enabled: !!pane.folder && !gitChanges.busy
+            onClicked: pane.refresh("") }
+        Tool { width: parent.width*0.3; label: "清除"; enabled: !!pane.folder
+            onClicked: { pane.folder=""; gitChanges.clear() } }
+    }
     Text {
-        id: summary; width: parent.width; y: 6
-        text: entries.length ? "本次对话  ·  " + entries.length + " 条改动" : "本次对话暂无文件改动"
+        id: summary; width: parent.width; anchors.top: controls.bottom; anchors.topMargin: 6
+        text: pane.git ? pane.folder || "选择可信的本地 Git 工作区" :
+              (pane.scope===0 ? "本轮" : "本次对话") + (entries.length ? "  ·  " + entries.length + " 条改动" : "暂无文件改动")
+        elide: Text.ElideMiddle; textFormat: Text.PlainText
         color: theme.ink; font.pixelSize: 15; font.bold: true
     }
     Text {
         id: guide; anchors.top: summary.bottom; anchors.topMargin: 8; width: parent.width
         wrapMode: Text.Wrap; font.pixelSize: 12; color: theme.muted
-        text: "显示最近的工具和服务端变更报告，最多 100 条。点击文件查看差异。"
+        maximumLineCount: 4; elide: Text.ElideRight; textFormat: Text.PlainText
+        text: !pane.git ? "显示最近的工具和服务端变更报告，最多 100 条。点击文件查看差异。" :
+              !pane.folder ? "仅在本机预览，不授予 AI 访问权限。" :
+              gitChanges.busy ? "正在读取 Git 数据…" : gitChanges.notice ||
+              (pane.scope===3 ? "最近 30 次提交" : "工作区") + " · " + pane.entries.length + " 条文件改动"
     }
     ListView {
         id: files; anchors.top: guide.bottom; anchors.topMargin: 10; width: parent.width
@@ -42,10 +104,18 @@ Item {
                 }
                 Text {
                     width: parent.width; elide: Text.ElideRight; color: theme.accent; font.pixelSize: 12
-                    text: modelData.source+" · "+pane.action(modelData.action)+"    +"+modelData.addedLines+"   −"+modelData.removedLines
+                    textFormat: Text.PlainText
+                    text: modelData.source+" · "+pane.action(modelData.action)+
+                          (pane.scope===3 ? "  "+modelData.detail.split("\n")[0].replace(/^[a-f0-9]+ +/, "") :
+                           pane.git ? "" : "    +"+modelData.addedLines+"   −"+modelData.removedLines)
                 }
             }
-            onClicked: { pane.selected=index; viewer.open() }
+            onClicked: {
+                pane.selected=index
+                pane.requested=modelData.id || ""
+                viewer.open()
+                if (pane.git && gitChanges.preview!==pane.requested) pane.refresh(pane.requested)
+            }
         }
     }
     Popup {
@@ -72,7 +142,9 @@ Item {
                 readOnly: true; selectByMouse: true; wrapMode: TextEdit.WrapAnywhere
                 textFormat: TextEdit.PlainText; font.family: "Consolas"; font.pixelSize: 14
                 color: theme.ink; background: Rectangle { color: theme.field; radius: 8 }
-                text: viewer.visible ? pane.current.diff || pane.current.detail || "该操作未返回文本差异。" : ""
+                text: !viewer.visible ? "" : pane.git && gitChanges.busy ? "正在读取 Git 补丁…" :
+                      pane.git ? (pane.current.detail || "")+"\n\n"+(pane.current.diff || "") :
+                      pane.current.diff || pane.current.detail || "该操作未返回文本差异。"
             }
         }
     }
