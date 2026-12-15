@@ -152,7 +152,8 @@ class SftpBridge {
             tasks.push_back({{"number",t.id},{"name",utf(t.name)},{"state",int(t.state)},
                 {"upload",t.direction == Controller::Direction::Upload},{"percent",t.percent},
                 {"bytes",t.transferred},{"total",t.total},{"speed",t.bytesPerSecond},
-                {"error",utf(t.error)},{"replace",t.replaceExisting}});
+                {"error",utf(t.error)},{"replace",t.replaceExisting},
+                {"target",utf(t.direction == Controller::Direction::Upload ? t.remotePath : t.localPath)}});
         const auto line = "SFTP " + out.dump() + "\n";
         std::fwrite(line.data(), 1, line.size(), stderr);
         std::fflush(stderr);
@@ -173,8 +174,19 @@ class SftpBridge {
         if (op == "cancel") return controller_.Cancel(id);
         if (op == "clear") return controller_.ClearFinished();
         if (op == "retry") {
-            for (const auto& task : controller_.Transfers())
-                if (task.id == id && !task.replaceExisting) controller_.Retry(id, true);
+            for (const auto& task : controller_.Transfers()) {
+                if (task.id != id) continue;
+                if (task.replaceExisting) {
+                    const auto& target = task.direction == Controller::Direction::Upload ? task.remotePath : task.localPath;
+                    if (target.empty() || field(request, "confirmedTarget") != target) {
+                        error_ = L"请重新确认覆盖目标";
+                        return;
+                    }
+                }
+                controller_.Retry(id, true, task.replaceExisting);
+                return;
+            }
+            error_ = L"任务已移除";
             return;
         }
         const auto& dir = controller_.Directory();

@@ -219,6 +219,20 @@ def exercise(proc, secret, local, remote):
     assert state["tasks"][-1]["state"] == 4 and not (local / "partial.bin").exists()
     run("retry", number=number)
     assert (local / "partial.bin").read_bytes() == (remote / "slow.bin").read_bytes()
+    (local / "existing.bin").write_bytes(b"keep")
+    send("downloads", items=[dict(name="slow.bin", local=path("existing.bin"), replace=True)])
+    task = state["tasks"][-1]
+    assert task["replace"] and task["target"] == path("existing.bin")
+    number = task["number"]
+    time.sleep(0.65)
+    run("cancel", number=number)
+    for target in ["", path("other.bin")]:
+        send("retry", number=number, confirmedTarget=target)
+        assert state["error"] and state["tasks"][-1]["state"] == 4
+        assert (local / "existing.bin").read_bytes() == b"keep"
+    run("retry", number=number, confirmedTarget=task["target"])
+    assert (local / "existing.bin").read_bytes() == (remote / "slow.bin").read_bytes()
+    print("PASS overwrite retry requires matching target")
     run("mkdir", target="samples")
     batch = ["one.txt", "二 号.txt"]
     for name in batch:

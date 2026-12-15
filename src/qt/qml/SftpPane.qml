@@ -42,13 +42,14 @@ Item {
         if (visible && !transfers && online && !info.path) session.fileAction({op:"list"})
     }
     onVisibleChanged: {
-        if (!visible) { context.close(); modeBox.close() }
+        if (!visible) { context.close(); modeBox.close(); taskMenu.close() }
         Qt.callLater(ensureListing)
     }
-    onTransfersChanged: Qt.callLater(ensureListing)
+    onTransfersChanged: { context.close(); taskMenu.close(); Qt.callLater(ensureListing) }
     onOnlineChanged: Qt.callLater(ensureListing)
     onSessionChanged: {
         resetSelection()
+        taskMenu.close()
         edit.close()
         pathEditor.close()
         Qt.callLater(ensureListing)
@@ -473,6 +474,55 @@ Item {
             }
         }
     }
+    readonly property bool hasFinished: (info.tasks || []).some(function(t){ return t.state >= 2 })
+    function taskById(number) {
+        const rows = info.tasks || []
+        for (let i=0; i<rows.length; ++i)
+            if (rows[i].number === number) return rows[i]
+        return null
+    }
+    function retryTask(number) {
+        const owner = session, task = taskById(number)
+        if (!online || !task || task.state <= 2) return
+        if (task.replace && (!task.target || !sftpDialogs.confirm(
+                task.upload ? "重试并覆盖远端文件？" : "重试并覆盖本地文件？",
+                owner.address+"\n"+task.target))) return
+        const current = taskById(number)
+        if (online && owner === session && current && current.state > 2 &&
+                current.replace === task.replace && current.target === task.target)
+            owner.fileAction({op:"retry",number:number,confirmedTarget:task.replace ? task.target : ""})
+    }
+    Popup {
+        id: taskMenu
+        property double taskNumber: -1
+        readonly property var task: pane.taskById(taskNumber)
+        width: 166; height: 108; padding: 6; focus: true
+        background: Rectangle { radius: 10; color: theme.panel; border.color: theme.border }
+        function show(number, point) {
+            taskNumber = number
+            x = Math.max(0,Math.min(point.x,pane.width-width))
+            y = Math.max(0,Math.min(point.y,pane.height-height))
+            open()
+        }
+        Column {
+            Repeater {
+                model: ["取消传输","重试","清理已结束记录"]
+                Tool {
+                    width: taskMenu.width-12; height: 32; label: modelData
+                    enabled: pane.online && (index===2 ? pane.hasFinished : !!taskMenu.task &&
+                            (index===0 ? taskMenu.task.state<2 : taskMenu.task.state>2))
+                    opacity: enabled ? 1 : 0.4
+                    onClicked: {
+                        const number = taskMenu.taskNumber
+                        taskMenu.close()
+                        if (index===1) pane.retryTask(number)
+                        else if (index===0) pane.session.fileAction({op:"cancel",number:number})
+                        else pane.session.fileAction({op:"clear"})
+                    }
+                }
+            }
+        }
+    }
     Item {
         anchors.fill: parent
         visible: online && transfers
@@ -483,6 +533,7 @@ Item {
         Tool {
             anchors.right: parent.right; width: 62; label: "清理"
             hint: "清理已结束记录"
+            enabled: pane.hasFinished; opacity: enabled ? 1 : 0.4
             onClicked: pane.session.fileAction({op:"clear"})
         }
         ListView {
@@ -490,6 +541,10 @@ Item {
             Keys.onPressed: pane.handleKey(event)
             y: 42; height: parent.height - y - 52; width: parent.width; clip: true
             model: tasks
+            MouseArea {
+                anchors.fill: parent; z: -1; acceptedButtons: Qt.RightButton
+                onClicked: taskMenu.show(-1,mapToItem(pane,mouse.x,mouse.y))
+            }
             ScrollBar.vertical: ScrollBar {}
             Text {
                 anchors.centerIn: parent
@@ -497,15 +552,22 @@ Item {
             }
             delegate: Item {
                 width: queue.width; height: 86
+                MouseArea {
+                    anchors.fill: parent; acceptedButtons: Qt.RightButton
+                    onClicked: taskMenu.show(model.number,mapToItem(pane,mouse.x,mouse.y))
+                }
                 Text {
                     x: 4; y: 4; width: parent.width-68; color: theme.ink; elide: Text.ElideMiddle
                     textFormat: Text.PlainText; text: (model.upload ? "上传  " : "下载  ") + model.name
                 }
                 Tool {
                     anchors.right: parent.right; width: 58
-                    visible: model.state < 2 || (model.state > 2 && !model.replace)
+                    visible: model.state !== 2
                     label: model.state < 2 ? "取消" : "重试"
-                    onClicked: pane.session.fileAction({op:model.state < 2 ? "cancel":"retry",number:model.number})
+                    onClicked: {
+                        if (model.state < 2) pane.session.fileAction({op:"cancel",number:model.number})
+                        else pane.retryTask(model.number)
+                    }
                 }
                 Rectangle {
                     y: 36; width: parent.width; height: 4; radius: 2; color: theme.raised
