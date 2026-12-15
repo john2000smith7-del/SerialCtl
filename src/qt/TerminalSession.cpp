@@ -1,5 +1,6 @@
 #include "AuditStore.h"
 #include "TerminalSession.h"
+#include "SftpShell.h"
 #include "SessionProtocol.h"
 #include <QCoreApplication>
 #include <QDataStream>
@@ -320,6 +321,28 @@ void TerminalSession::transferAction(QString op, QString path, int mode, bool re
                      {"receive",receive}, {"length",length}, {"note",tr("正在启动传输")}};
         emit transferChanged();
     }
+}
+
+bool TerminalSession::sftpShellAction(const QString& action, const QString& directory, const QString& name) {
+    if (!ssh() || !connected_ || running_ || transferring() || host_.bytesToWrite() > 1024 * 1024 ||
+        !sftp_.value("loaded").toBool() || sftp_.value("busy").toBool() ||
+        directory != sftp_.value("path").toString()) return false;
+    if (action == "enter") {
+        for (const auto& row : files_) {
+            const auto entry = row.toMap();
+            if (entry.value("name").toString() != name || !entry.value("safe").toBool() ||
+                !entry.value("folder").toBool()) continue;
+            const auto command = sftpShell::enter(directory, name);
+            if (command.isEmpty() || command.size() > 4096) return false;
+            sendText(command);
+            return true;
+        }
+        return false;
+    }
+    if (action != "pwd" && action != "hook") return false;
+    sendText(sftpShell::query(action == "hook"));
+    fileAction({{"op","follow"},{"enabled",true}});
+    return true;
 }
 
 void TerminalSession::fileAction(QVariantMap request) {

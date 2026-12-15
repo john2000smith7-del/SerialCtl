@@ -48,6 +48,7 @@ Item {
     onTransfersChanged: { context.close(); taskMenu.close(); Qt.callLater(ensureListing) }
     onOnlineChanged: Qt.callLater(ensureListing)
     onSessionChanged: {
+        ++listingRevision
         resetSelection()
         taskMenu.close()
         edit.close()
@@ -63,7 +64,7 @@ Item {
     }
     Connections {
         target: pane.session
-        function onFilesChanged() { pane.resetSelection() }
+        function onFilesChanged() { ++pane.listingRevision; pane.resetSelection() }
     }
     function selectEntry(row, modifiers) {
         const all = session.files
@@ -107,6 +108,20 @@ Item {
         context.x=Math.max(0,Math.min(point.x,pane.width-context.width))
         context.y=Math.max(0,Math.min(point.y,pane.height-context.height))
         context.open()
+    }
+    property int listingRevision: 0
+    function shellAction(action) {
+        const owner = session, directory = info.path, revision = listingRevision
+        const name = action === "enter" && chosen ? chosen.name : ""
+        const question = action === "enter" ? "在终端进入选中目录？" :
+                         action === "hook" ? "为当前 Bash/Zsh 启用目录通知？不会修改配置文件。" :
+                         "执行 pwd 并跟随当前终端目录？"
+        const detail = owner.address + "\n请确认终端已回到空闲 Shell 提示符。" +
+                       (name ? "\n"+directory+(directory.endsWith("/") ? "" : "/")+name : "")
+        if (!sftpDialogs.confirm(question,detail)) return
+        if (!visible || transfers || owner !== session || revision !== listingRevision ||
+                !ready || !owner.sftpShellAction(action,directory,name))
+            statusPopup.show("未发送，请检查 SSH 连接、目录和命令执行状态")
     }
     function copyPaths() {
         const prefix=info.path.endsWith("/") ? info.path : info.path+"/"
@@ -337,12 +352,15 @@ Item {
             id: actions
             Repeater {
                 model: ["编辑路径…",pane.info.follow ? "取消跟随终端" : "跟随终端","下载","上传文件…",
-                        "新建文件夹…","重命名…","删除…","修改权限…","复制路径","打开目录","刷新"]
+                        "新建文件夹…","重命名…","删除…","修改权限…","复制路径","打开目录",
+                        "在终端进入此目录…","从当前终端获取目录…","启用 Shell 目录通知…","刷新"]
                 Tool {
                     width: context.width-12; height: 29; label: modelData
                     enabled: pane.ready && (index===2 ? pane.entries.some(function(e){ return !e.folder }) :
                             index===5 ? !!pane.chosen : index>=6 && index<=8 ? pane.usable :
-                            index===9 ? !!pane.chosen && pane.chosen.folder : true)
+                            index===9 || index===10 ? !!pane.chosen && pane.chosen.folder &&
+                                (index===9 || !pane.session.running) :
+                            index===11 || index===12 ? !pane.session.running : true)
                     opacity: enabled ? 1 : 0.4
                     ink: index===6 ? theme.danger : theme.ink
                     onClicked: {
@@ -358,7 +376,10 @@ Item {
                         case 7: modeBox.begin(); break
                         case 8: pane.copyPaths(); break
                         case 9: pane.session.fileAction({op:"open",name:pane.chosen.name}); break
-                        case 10: pane.session.fileAction({op:"list"}); break
+                        case 10: pane.shellAction("enter"); break
+                        case 11: pane.shellAction("pwd"); break
+                        case 12: pane.shellAction("hook"); break
+                        case 13: pane.session.fileAction({op:"list"}); break
                         }
                     }
                 }

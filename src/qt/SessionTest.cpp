@@ -1,4 +1,7 @@
 #include "TerminalSession.h"
+#include "SftpShell.h"
+#include <QStandardPaths>
+#include <QDir>
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QTcpServer>
@@ -20,8 +23,45 @@ static bool waitUntil(Condition condition) {
     return true;
 }
 
+static bool checkSftpShell() {
+    using namespace serialctl::qt::sftpShell;
+    if (!enter("/home", "../other").isEmpty() || !enter("/home", "..").isEmpty() ||
+        !enter("/home", "bad\rname").isEmpty() || !enter("/bad\x1b", "ok").isEmpty() ||
+        !enter(".", "relative").isEmpty()) return false;
+#ifdef Q_OS_UNIX
+    QTemporaryDir tmp;
+    const QString name = QStringLiteral("中文 50% ' $(echo test);");
+    if (!tmp.isValid() || !QDir(tmp.path()).mkdir(name)) return false;
+    const auto osc = "\033]7;file://localhost" + (tmp.path()+"/"+name).toUtf8().replace("%","%25") + "\007";
+    for (const QString shell : {"bash", "zsh"}) {
+        const auto exe = QStandardPaths::findExecutable(shell);
+        if (exe.isEmpty()) { qWarning() << "Skipped missing shell" << shell; continue; }
+        const bool bash = shell == "bash";
+        for (QByteArray setup : { "PROMPT_COMMAND='true'", "PROMPT_COMMAND='true;'", "PROMPT_COMMAND=(true)" }) {
+            if (!bash) setup = "precmd_functions=(true)";
+            const auto hooks = bash ? R"sh(printf '%s' "${PROMPT_COMMAND[*]}")sh" : R"sh(printf '%s' "${precmd_functions[*]}")sh";
+            auto script = enter(tmp.path(),name) + query(false) + setup + "\n" + query(true) + query(true) + hooks;
+            QProcess process;
+            QStringList args = bash ? QStringList{"--noprofile","--norc"} : QStringList{"-f"};
+            process.start(exe,args << "-c" << QString::fromUtf8(script.replace('\r','\n')));
+            if (!process.waitForFinished(5000)) return false;
+            const auto result = process.readAllStandardOutput();
+            if (process.exitCode() || !result.startsWith(osc+osc+osc+"true") ||
+                result.count("__serialctl_cwd") != 1) {
+                qCritical() << shell << result << process.readAllStandardError();
+                return false;
+            }
+            if (!bash) break;
+        }
+        qInfo() << "PASS shell directory query, quoting and repeated hook" << shell;
+    }
+#endif
+    return true;
+}
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
+    if (!checkSftpShell()) return 101;
     QTcpServer server;
     serialctl::qt::TerminalSession session;
     if (!session.available() || !server.listen(QHostAddress::LocalHost)) {
@@ -33,6 +73,7 @@ int main(int argc, char** argv) {
         qCritical() << "Connection failed" << session.status();
         return 2;
     }
+    if (session.sftpShellAction("pwd", "/", {})) return 102;
     auto* peer = server.nextPendingConnection();
     peer->write("SerialCtl ");
     peer->write(QStringLiteral("回环").toUtf8());

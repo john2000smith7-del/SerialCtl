@@ -48,6 +48,7 @@ public:
     bool transferring() const { return !boardRun_.isEmpty() || transfer_.value("busy").toBool(); }
     Q_INVOKABLE void transferAction(QString op, QString path = {}, int mode = 0, bool receive = false, qint64 length = 0);
     QVariantMap sftp() const { return sftp_; }
+    Q_INVOKABLE bool sftpShellAction(const QString& action, const QString& directory, const QString& name);
     Q_INVOKABLE void fileAction(QVariantMap request);
     bool available() const;
     void clearScreen();
