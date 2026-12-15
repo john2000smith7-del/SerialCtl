@@ -1,14 +1,12 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 
-Popup {
+Item {
     id: box
-    anchors.centerIn: parent
-    width: 478; height: 277; padding: 18
-    modal: true
-    focus: true
-    background: Rectangle { color: theme.panel; border.color: theme.border; radius: 12 }
+    signal close()
+    implicitHeight: content.height
     Column {
+        id: content
         width: parent.width
         spacing: 10
         Text { height: 24; text: "MCP 本机服务"; font.bold: true; color: theme.ink }

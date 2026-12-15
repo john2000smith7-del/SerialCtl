@@ -1,14 +1,10 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 
-Popup {
+Item {
     id: box
-    anchors.centerIn: parent
-    width: 764; height: 506; padding: 14
-    modal: true
-    focus: true
-    closePolicy: Popup.CloseOnEscape
-    background: Rectangle { color: theme.panel; border.color: theme.border; radius: 12 }
+    signal close()
+    implicitHeight: content.height
     property var draft: []
     property bool customF2
     property int recording: -1
@@ -24,8 +20,6 @@ Popup {
         recording = -1
         warning = ""
     }
-    onAboutToShow: reset(false)
-    onClosed: root.focusTerminal()
     function record(event) {
         event.accepted = true
         if (event.isAutoRepeat || [Qt.Key_Control,Qt.Key_Shift,Qt.Key_Alt,Qt.Key_Meta].indexOf(event.key) >= 0) return
@@ -52,9 +46,9 @@ Popup {
         warning = ""
     }
     Column {
+        id: content
         width: parent.width
         spacing: 2
-        Text { height: 25; text: "快捷键设置"; font.bold: true; color: theme.ink }
         Text {
             width: parent.width; height: 22
             text: box.warning || "点击键位重新录入，退格清除，Esc 取消录入。"
@@ -62,17 +56,17 @@ Popup {
             font.pixelSize: 13
         }
         Grid {
-            columns: 2; columnSpacing: 24; rowSpacing: 3
+            columns: 2; columnSpacing: 24; rowSpacing: root.height < 570 ? 0 : 3
             Repeater {
                 model: [0,9,1,10,2,11,3,12,4,13,5,14,6,15,7,16,8,17,18,19]
                 Row {
                     property int action: modelData
                     Text {
-                        width: 176; height: 32; verticalAlignment: Text.AlignVCenter
+                        width: 176; height: root.height < 570 ? 29 : 32; verticalAlignment: Text.AlignVCenter
                         text: box.names[parent.action]; color: theme.ink
                     }
                     Tool {
-                        width: 180
+                        width: 180; height: root.height < 570 ? 29 : 32
                         primary: box.recording === parent.action
                         selected: !primary
                         label: primary ? "请按下快捷键…" : box.draft[parent.action] || "未设置"
@@ -87,7 +81,7 @@ Popup {
         }
         Row {
             Text {
-                width: 176; height: 32; verticalAlignment: Text.AlignVCenter
+                width: 176; height: root.height < 570 ? 29 : 32; verticalAlignment: Text.AlignVCenter
                 text: "串口 F2"; color: theme.ink
             }
             Tool {

@@ -11,9 +11,11 @@
         <file>qml/PetSprite.qml</file>
         <file>qml/PetOptions.qml</file>
         <file>qml/TerminalMenu.qml</file>
-        <file>qml/ShortcutDialog.qml</file>
+        <file>qml/TerminalActions.qml</file>
+        <file>qml/SettingsDialog.qml</file>
+        <file>qml/ShortcutSettings.qml</file>
         <file>qml/AuditDialog.qml</file>
-        <file>qml/McpDialog.qml</file>
+        <file>qml/McpSettings.qml</file>
         <file>qml/SerialShareDialog.qml</file>
         <file>qml/TerminalSearchBar.qml</file>
         <file>qml/ConnectionDialog.qml</file>

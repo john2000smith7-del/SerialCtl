@@ -84,13 +84,13 @@ ApplicationWindow {
     property bool rightPaste: true
     Palette { id: theme; mode: root.themeMode }
     TerminalMenu { id: terminalMenu }
-    ShortcutDialog { id: shortcutDialog }
+    SettingsDialog { id: settingsDialog }
     AuditDialog { id: auditDialog }
-    McpDialog { id: mcpDialog }
     SerialShareDialog { id: serialShareDialog }
     onTerminalSessionChanged: {
         if (searchBar) searchBar.dismiss()
         if (terminalMenu) terminalMenu.close()
+        if (settingsDialog) settingsDialog.close()
     }
     property bool collapsed: false
     readonly property bool autoCollapse: width < left.width + 774
@@ -246,7 +246,7 @@ ApplicationWindow {
             width: 8; height: 8; radius: 4
             color: theme.accent
         }
-        onClicked: terminalMenu.show(terminals.itemAt(sessions.selected), Qt.point(x, y + height + 6))
+        onClicked: settingsDialog.present(terminals.itemAt(sessions.selected),0)
     }
     Tool {
         x: root.width - 44
