@@ -27,8 +27,8 @@ Item {
         clip: true
         Image {
             source: sprite.frame.atlas || ""
-            width: parent.width*8
-            height: sourceSize.width ? parent.height * 8 * sourceSize.height/sourceSize.width : 0
+            width: parent.width * (sprite.frame.external ? 1 : 8)
+            height: sprite.frame.external ? parent.height : sourceSize.width ? parent.height * 8 * sourceSize.height/sourceSize.width : 0
             x: -((sprite.frame.cell || 0)%8)*parent.width
             y: -Math.floor((sprite.frame.cell || 0)/8)*parent.height
             mipmap: true

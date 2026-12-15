@@ -1,5 +1,6 @@
 #pragma once
 #include "PetClips.h"
+#include "PetPacks.h"
 #include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QCursor>
@@ -15,6 +16,7 @@ class PetController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QStringList characters READ characters CONSTANT)
     Q_PROPERTY(QStringList actions READ actions NOTIFY actionsChanged)
+    PetPacks packs_;
     QElapsedTimer clock_;
     pet::Model model_;
     pet::RoamingClock roaming_;
@@ -29,6 +31,7 @@ class PetController : public QObject {
     int lastCell_ = -1;
     bool lastFacing_ = false, lastLabel_ = false;
 public:
+    QImage packImage(int index) const { return packs_.image(index); }
     PetController() { clock_.start(); }
     QStringList characters() const {
         QStringList labels;
@@ -54,7 +57,7 @@ public:
         model_.Configure(prefs,now);
         model_.Persistent(true,now);
         if (!initialized_ || old != prefs.character) {
-            active_ = nullptr;
+            active_ = nullptr; packs_.reset();
             if (enabled && opening && prefs.character == pet::Character::RedScarfCat)
                 model_.Play(pet::Action::Treat,now,true);
             emit actionsChanged();
@@ -67,13 +70,13 @@ public:
     }
     Q_INVOKABLE void play(int index) {
         const auto list = pet::ActionsFor(model_.Preferences().character);
-        active_ = nullptr;
+        active_ = nullptr; packs_.reset();
         if (index < 0 || unsigned(index) >= list.count) model_.Stop(clock_.elapsed());
         else model_.Play(list.items[index].action,clock_.elapsed());
     }
     Q_INVOKABLE void tap() {
         const auto c = model_.Preferences().character;
-        active_ = nullptr;
+        active_ = nullptr; packs_.reset();
         model_.Play(c == pet::Character::Cat ? pet::Action::Listen :
                     c == pet::Character::RedScarfCat ? pet::Action::Treat : pet::Action::Wave,clock_.elapsed());
     }
@@ -84,10 +87,11 @@ public:
     // Preserve a shaped, click-through silhouette on desktops without composition.
     Q_INVOKABLE void shape(QWindow* window, const QVariantMap& frame, int side) {
         const auto source = frame.value("atlas").toString();
-        if (!window || !window->isVisible() || !source.startsWith("qrc:/pets/")) return;
+        const bool external = source.startsWith("image://petpack/");
+        if (!window || !window->isVisible() || (!external && !source.startsWith("qrc:/pets/"))) return;
         if (source != maskSource_) {
             maskSource_ = source;
-            maskAtlas_ = QImage(source.mid(3));
+            maskAtlas_ = external ? packImage(source.section('/',-1).toInt()) : QImage(source.mid(3));
             lastCell_ = -1;
         }
         if (maskAtlas_.isNull()) return;
@@ -98,7 +102,7 @@ public:
         const QRect rect((window->width()-side)/2 + qBound(-20,qRound(side*frame.value("shift").toDouble()),20),
                          window->height()-5-height-qRound(side*frame.value("lift").toDouble()),side,height);
         if (cell != lastCell_ || rect != lastRect_ || facing != lastFacing_ || label != lastLabel_) {
-            const int tile = maskAtlas_.width()/8;
+            const int tile = maskAtlas_.width()/(external ? 1 : 8);
             auto image = maskAtlas_.copy(cell%8*tile,cell/8*tile,tile,tile).mirrored(facing,false)
                             .scaled(rect.size(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
             mask_ = QRegion(QBitmap::fromImage(image.createAlphaMask(Qt::ThresholdDither))).translated(rect.topLeft());
@@ -138,10 +142,13 @@ public:
         const char* clip = c == pet::Character::Whale ?
             clips::ClipIdForWhale(frame.pose,action,pos.moving,frame.punching) :
             pos.moving ? "walk" : clips::ActionIdForStandardPose(c,frame.pose);
-        const auto entry = clip ? clips::FindEmbeddedAction(c,clip) : nullptr;
+        double anchor = 231;
+        const int custom = packs_.sample(int(c),clip,now,anchor);
+        const auto entry = custom<0 && clip ? clips::FindEmbeddedAction(c,clip) : nullptr;
         unsigned cell = 0;
         if (entry != active_) { active_ = entry; started_ = now; }
-        if (entry) {
+        if (custom>=0) { name = QString("image://petpack/%1").arg(custom); }
+        else if (entry) {
             const auto index = (now-started_)/entry->frameMs;
             cell = entry->startCell + unsigned(entry->loop ? index%entry->count :
                 std::min<quint64>(index,entry->count-1));
@@ -150,9 +157,9 @@ public:
             name = frame.pose >= 36 ? "-actions" : "";
             cell = frame.pose >= 36 ? frame.pose-36 : frame.pose;
         }
-        return {{"atlas","qrc:/pets/ai-pet"+name+".png"},{"cell",cell},
+        return {{"atlas",custom>=0 ? name : "qrc:/pets/ai-pet"+name+".png"},{"external",custom>=0},{"cell",cell},
                 {"label",QString::fromStdWString(frame.label)},{"breath",frame.breath},
-                {"shift",frame.x},{"lift",frame.lift},{"walkX",pos.x},{"walkY",pos.y},{"left",left_}};
+                {"shift",frame.x},{"lift",frame.lift+(anchor-231.)/256.},{"walkX",pos.x},{"walkY",pos.y},{"left",left_}};
     }
 signals:
     void actionsChanged();

@@ -20,6 +20,17 @@
 #include <QQuickImageProvider>
 #include <QPainter>
 
+class PetFrames : public QQuickImageProvider {
+    const serialctl::qt::PetController& pets_;
+public:
+    explicit PetFrames(const serialctl::qt::PetController& pets) : QQuickImageProvider(Image), pets_(pets) {}
+    QImage requestImage(const QString& id, QSize* size, const QSize&) override {
+        auto frame = pets_.packImage(id.toInt());
+        if (size) *size = frame.size();
+        return frame;
+    }
+};
+
 class UtilityIcons : public QQuickImageProvider {
 public:
     UtilityIcons() : QQuickImageProvider(Image), atlas_(":/art/utilities.png") {}
@@ -89,6 +100,7 @@ int main(int argc, char** argv) {
     serialctl::qt::AiController ai(settings,petController);
     ai.buildServer=[&board](QJsonObject msg){ board.server(msg); };
     QQmlApplicationEngine engine;
+    engine.addImageProvider("petpack",new PetFrames(petController));
     engine.rootContext()->setContextProperty("operationAudit", &audit);
     engine.rootContext()->setContextProperty("assistantChat", &ai);
     engine.rootContext()->setContextProperty("boardTest", &board);
