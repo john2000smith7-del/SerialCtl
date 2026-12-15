@@ -90,6 +90,17 @@ int main(int argc,char** argv) {
     ai.open({{"url",QString("http://127.0.0.1:%1/v1").arg(port)},{"mode",0}},"loopback-only");
     CHECK(waitFor([&]{ return ai.connected() && ai.current()==0 && !ai.busy(); }));
     CHECK(ai.models().value(0)=="fixture");
+    if (qEnvironmentVariableIsSet("SERIALCTL_TEST_DISPOSABLE_HISTORY")) {
+        QString note;
+        const auto listener=QObject::connect(&ai,&serialctl::qt::AiController::importFinished,
+                                            [&](const QString& result){ note=result; });
+        CHECK(ai.importHistory() && !ai.importHistory());
+        ai.cancelHistoryImport();
+        CHECK(ai.importHistory());
+        CHECK(waitFor([&]{ return !note.isEmpty(); }));
+        CHECK(note.contains("没有可新增") && !ai.busy());
+        QObject::disconnect(listener);
+    }
     CHECK(ai.send("first","fixture","low"));
     CHECK(!ai.send("duplicate","fixture","low"));
     CHECK(waitFor([&]{ return !ai.busy(); }));
@@ -266,6 +277,40 @@ int main(int argc,char** argv) {
     const auto bytes=file.readAll();
     for (auto secret: {"loopback-only","test-tools-","fixture-local","test-image","base64","board-a"})
         CHECK(!bytes.contains(secret));
+    {
+        QSettings store(dir.filePath("legacy.ini"),QSettings::IniFormat);
+        serialctl::qt::AiRecent history(store);
+        const QVariantMap profile{{"mode",2},{"cwd","C:/demo"}};
+        history.load(profile);
+        CHECK(history.update("original","保留名称"));
+        const QJsonArray rows{
+            QJsonObject{{"id","original"},{"title","should not replace"}},
+            QJsonObject{{"id","second"},{"title","导入标题"},{"localWorkspace","ignored"}},
+            QJsonObject{{"id","second"},{"title","duplicate"}},
+            QJsonObject{{"id","bad\nid"},{"title","invalid"}}};
+        CHECK(history.importLegacy(rows,"C:/demo")==1);
+        CHECK(history.importLegacy(rows,"C:/demo")==0);
+        history.load(profile);
+        CHECK(history.visible().size()==2);
+        CHECK(history.visible().first().toObject()["title"]=="保留名称");
+        CHECK(history.visible().last().toObject()["title"]=="导入标题");
+        CHECK(history.search(" DEMO ","").size()==1);
+        CHECK(history.search("导入","").first().toMap()["sourceIndex"].toInt()==1);
+        CHECK(history.search("","C:/demo").first().toMap()["title"]=="导入标题");
+        CHECK(history.search("absent","").isEmpty());
+        const auto before=store.value("ai/recent").toByteArray();
+        CHECK(!before.contains("ignored") && !before.contains("duplicate"));
+        QJsonArray full;
+        for (int n=0;n<100;++n) full.append(QJsonObject{{"id",QString::number(n)},{"title","title"}});
+        CHECK(history.importLegacy(full,"")==-2 && store.value("ai/recent").toByteArray()==before);
+        CHECK(history.importLegacy({QJsonObject{{"id","third"}}},QString(66000,'x'))==-2);
+        CHECK(store.value("ai/recent").toByteArray()==before);
+        history.load({{"mode",2},{"cwd","C:/other"}});
+        CHECK(history.visible().isEmpty());
+        store.setValue("ai/recent",QByteArray("[]"));
+        CHECK(history.importLegacy(rows,"")==-1 && store.value("ai/recent").toByteArray()=="[]");
+        qInfo() << "PASS history import, duplicate, profile, capacity and concurrent edit guards";
+    }
     settings.setValue("ai/recent",QByteArray("invalid"));
     isolated.load({{"mode",1}});
     CHECK(!isolated.update("thread") && settings.value("ai/recent").toByteArray()=="invalid");

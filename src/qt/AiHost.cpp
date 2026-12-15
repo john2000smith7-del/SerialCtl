@@ -4,6 +4,7 @@
 #include "LocalWorkspace.h"
 #include "RemoteAttachments.h"
 #include "Win32Helpers.h"
+#include "AiLegacyHistory.h"
 #include <condition_variable>
 #include <iostream>
 #include <mutex>
@@ -89,6 +90,7 @@ class Host {
     serialctl::qt::LocalAttachments attachments_;
     serialctl::qt::RemoteAttachments upload_;
     bool local_ = false, gateway_ = false, remoteCodex_ = false;
+    std::string historyProfile_;
     CodexSession session_;
 
     bool verify(const HostKeyChallenge& challenge) {
@@ -124,6 +126,13 @@ class Host {
         }
         std::wstring error;
         if (!ValidateServer(settings,error)) throw std::runtime_error(WideToMultiByte(error,CP_UTF8));
+        std::wstring profile;
+        if (gateway_) profile=L"gw:"+settings.gatewayBaseUrl;
+        else {
+            if (settings.provider==AiProvider::Antigravity) profile=L"agy:";
+            profile+=local_ ? L"local" : settings.host+L":"+std::to_wstring(settings.port)+L"/"+settings.username;
+        }
+        historyProfile_=WideToMultiByte(profile,CP_UTF8);
         if (!session_.Connect(std::move(settings),publish,[this](const auto& prompt) { return verify(prompt); }))
             throw std::runtime_error(u8"未能启动 AI 客户端");
     }
@@ -156,6 +165,12 @@ public:
             {"new",Operation::NewConversation},{"restore",Operation::RestoreConversation},
             {"send",Operation::StartTask},{"stop",Operation::StopTask},{"compact",Operation::CompactConversation}};
         const auto token = msg.at("token").get<unsigned>();
+        if (op=="legacyHistory") {
+            const auto entries=serialctl::qt::legacyHistory(historyProfile_,msg.at("params").value("cwd",""),local_,gateway_);
+            if (!entries.is_array()) publish({{"event","response"},{"token",token},{"error",u8"无法读取旧版历史或数据格式不正确"}});
+            else publish({{"event","response"},{"token",token},{"result",{{"entries",entries}}}});
+            return;
+        }
         if (op=="uploadStart" || op=="uploadNext") {
             try {
                 if (!remoteCodex_) throw std::runtime_error(u8"此连接不支持 SSH 附件");

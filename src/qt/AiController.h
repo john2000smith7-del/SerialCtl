@@ -46,7 +46,8 @@ class AiController : public QAbstractListModel {
     QHash<int,QString> requests_;
     QString status_ = tr("AI 未连接"), task_, cwd_, requestedModel_;
     QStringList models_;
-    int browseToken_=0;
+    int browseToken_=0, importToken_=0;
+    QString importDirectory_;
     QString browsePath_, creatingAt_;
     QString resolvedDirectory(const QJsonObject& result,const QString& fallback) const {
         const auto reported=result["cwd"].toString();
@@ -165,6 +166,7 @@ class AiController : public QAbstractListModel {
         restoring_={};
         verification_.clear();
         browseToken_=0;
+        importToken_=0;
         requests_.clear();
         task_.clear();
         status(status_.isEmpty() || status_ == tr("正在断开") ? tr("AI 未连接") : status_,pet::Activity::Offline);
@@ -312,6 +314,17 @@ class AiController : public QAbstractListModel {
             const auto op = requests_.take(event["token"].toInt());
             if (op.isEmpty()) return;
             const auto result = event["result"].toObject();
+            if (op=="legacyHistory") {
+                importToken_=0;
+                if (!ready_ || busy_ || directory()!=importDirectory_ || !result["entries"].isArray())
+                    return emit importFinished(tr("导入未完成，请检查旧版历史和当前连接"));
+                const int count=recent_.importLegacy(result["entries"].toArray(),importDirectory_);
+                if (count>0) emit changed();
+                emit importFinished(count==-2 ? tr("历史容量不足，未写入任何条目") :
+                    count<0 ? tr("历史文件异常或已变化，请重新连接后再试") :
+                    count==0 ? tr("当前连接没有可新增的旧版记录") : tr("已导入 %1 条旧版记录").arg(count));
+                return;
+            }
             if (op=="uploadStart" || op=="uploadNext") return uploadReply(event,result);
             if (op=="home" || op=="list" || op=="fallback") return listResult(op,event,result);
             if (event.contains("error")) {
@@ -517,6 +530,24 @@ public:
         QStringList list;
         if (ready_) for (auto item: recent_.visible()) list.append(item.toObject()["title"].toString());
         return list;
+    }
+    Q_INVOKABLE QVariantList searchRecent(const QString& query) const {
+        return ready_ ? recent_.search(query,directory()) : QVariantList{};
+    }
+    Q_INVOKABLE bool importHistory() {
+        if (!ready_ || busy_ || importToken_ || !request("legacyHistory",{{"cwd",directory()}})) return false;
+        importDirectory_=directory();
+        importToken_=token_;
+        QTimer::singleShot(8000,this,[this,token=token_] {
+            if (token!=importToken_) return;
+            cancelHistoryImport();
+            emit importFinished(tr("读取旧版历史超时"));
+        });
+        return true;
+    }
+    Q_INVOKABLE void cancelHistoryImport() {
+        if (importToken_) requests_.remove(importToken_);
+        importToken_=0;
     }
     Q_INVOKABLE bool editRecent(int i,QString title,bool remove) {
         const auto entry=recent_.visible().at(i).toObject();
@@ -763,6 +794,7 @@ public:
         stopRequest();
     }
 signals:
+    void importFinished(const QString& note);
     void attachmentsAccepted();
     void changesUpdated();
     void directoryResult(QString path,QStringList children,QString error);

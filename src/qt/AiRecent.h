@@ -5,6 +5,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
+#include <QSet>
 
 namespace serialctl::qt {
 // Persist only the conversation handle and a generated or explicitly chosen
@@ -70,6 +71,45 @@ public:
         QJsonArray list;
         for (auto item: entries_) if (matches(item.toObject())) list.append(item);
         return list;
+    }
+    QVariantList search(const QString& query, const QString& directory) const {
+        QVariantList here, other;
+        int source=0;
+        for (const auto& row: visible()) {
+            const auto item=row.toObject();
+            const auto title=item["title"].toString(), path=item["directory"].toString();
+            if ((title+" "+path).contains(query.trimmed(),Qt::CaseInsensitive)) {
+                auto& list=path==directory ? here : other;
+                list.append(QVariantMap{{"sourceIndex",source},{"title",title},{"directory",path}});
+            }
+            ++source;
+        }
+        here.append(other);
+        return here;
+    }
+    int importLegacy(const QJsonArray& rows,const QString& directory) {
+        if (!writable_ || profile_.isEmpty() || rows.size()>100) return -1;
+        auto next=entries_;
+        QSet<QString> ids;
+        for (const auto& row: visible()) ids.insert(row.toObject()["id"].toString());
+        for (const auto& row: rows) {
+            const auto entry=row.toObject();
+            auto id=entry["id"].toString();
+            if (id.isEmpty() || id.size()>1024 || id.trimmed()!=id || ids.contains(id)) continue;
+            bool invalid=false;
+            for (auto ch:id) if (ch.category()==QChar::Other_Control) invalid=true;
+            if (invalid) continue;
+            auto title=entry["title"].toString().simplified().left(80);
+            if (!title.isEmpty() && title.at(title.size()-1).isHighSurrogate()) title.chop(1);
+            if (title.isEmpty()) title=QStringLiteral("旧版会话");
+            next.append(QJsonObject{{"id",id},{"title",title},{"profile",profile_},{"directory",directory}});
+            ids.insert(id);
+        }
+        const int count=next.size()-entries_.size();
+        if (!count) return 0;
+        // A manual import must never evict current records or silently truncate a batch.
+        if (next.size()>100 || QJsonDocument(next).toJson(QJsonDocument::Compact).size()>65536) return -2;
+        return save(next) ? count : -1;
     }
     bool update(const QString& id, QString title={}, bool remove=false,QString directory={}) {
         if (profile_.isEmpty() || id.isEmpty() || id.size()>1024) return false;
