@@ -29,7 +29,7 @@ if(MSVC)
 endif()
 
 qt5_add_big_resources(pet_resources Pets.qrc)
-add_executable(serialctl-qt ${pet_resources} PetController.h AiDirectories.h AiWorkspace.h AiRecent.h AiImages.h AiTerminal.h AiController.h BoardController.h PowerController.h TftpController.h Main.cpp TerminalShortcuts.h SftpDialogs.h TerminalView.cpp TerminalView.h Resources.qrc)
+add_executable(serialctl-qt ${pet_resources} McpController.h PetController.h AiDirectories.h AiWorkspace.h AiRecent.h AiImages.h AiTerminal.h AiController.h BoardController.h PowerController.h TftpController.h Main.cpp TerminalShortcuts.h SftpDialogs.h TerminalView.cpp TerminalView.h Resources.qrc)
 target_link_libraries(serialctl-qt PRIVATE qt_sessions qt_notebook Qt5::Core Qt5::Gui Qt5::Qml Qt5::Quick)
 
 if(WIN32)
@@ -48,6 +48,7 @@ if(WIN32)
     configure_file("${SERIALCTL_SOURCE_DIR}/app/tftp32.rc.in"
                    "${CMAKE_CURRENT_BINARY_DIR}/tftp32.rc" @ONLY)
     add_executable(serialctl-telnet
+        McpHost.h ../mcp/McpDispatcher.cpp ../mcp/McpProtocol.cpp ../mcp/McpHttpServer.cpp
         BoardEndpoint.h DeviceEndpoint.h ../ai/AiDeviceBridge.cpp ../terminal/TerminalModel.cpp ../power/PowerService.cpp ../logging/OperationAuditLogger.cpp
         KeywordEndpoint.h ../power/PowerKeywordRun.cpp
         TftpHost.h ../tftp/TftpServer.cpp ../tftp/TftpFileSource.cpp "${CMAKE_CURRENT_BINARY_DIR}/tftp32.rc"
@@ -73,6 +74,10 @@ if(WIN32)
         "${SERIALCTL_SOURCE_DIR}/platform"
         "${SERIALCTL_SOURCE_DIR}/xfer"
     )
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../../VERSION")
+    file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../../VERSION" qt_version REGEX "^CPP_VERSION=")
+    string(REPLACE "CPP_VERSION=" "" qt_version "${qt_version}")
+    target_compile_definitions(serialctl-telnet PRIVATE SERIALCTL_APP_VERSION="${qt_version}")
     target_compile_definitions(serialctl-telnet PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0601)
     target_link_libraries(serialctl-telnet PRIVATE ws2_32 shell32 advapi32 ole32 setupapi crypt32)
     if(CMAKE_SIZEOF_VOID_P EQUAL 8)
@@ -246,13 +251,19 @@ if(SERIALCTL_QT_TESTS)
     endif()
     add_test(NAME qt_tftp_directory COMMAND qt_tftp_directory_test)
     set_tests_properties(qt_tftp_directory PROPERTIES TIMEOUT 60)
+    add_executable(qt_mcp_test McpTest.cpp McpController.h)
+    add_test(NAME qt_mcp_loopback COMMAND qt_mcp_test)
+    set_tests_properties(qt_mcp_loopback PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+    if(MSVC)
+        target_compile_options(qt_mcp_test PRIVATE /utf-8)
+    endif()
     add_executable(qt_audit_test AuditTest.cpp)
     add_test(NAME qt_operation_audit COMMAND qt_audit_test)
     set_tests_properties(qt_operation_audit PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
     add_executable(qt_diagnostics_test DiagnosticsTest.cpp)
     add_test(NAME qt_network_diagnostics COMMAND qt_diagnostics_test)
     set_tests_properties(qt_network_diagnostics PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
-    foreach(target IN ITEMS qt_audit_test qt_session_test qt_session_list_test qt_diagnostics_test qt_tftp_directory_test)
+    foreach(target IN ITEMS qt_mcp_test qt_audit_test qt_session_test qt_session_list_test qt_diagnostics_test qt_tftp_directory_test)
         target_link_libraries(${target} PRIVATE qt_sessions Qt5::Network)
         if(WIN32)
             add_dependencies(${target} serialctl-telnet)

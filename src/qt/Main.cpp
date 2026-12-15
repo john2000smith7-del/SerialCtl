@@ -1,3 +1,4 @@
+#include "McpController.h"
 #include "AuditStore.h"
 #include "AiController.h"
 #include "PetController.h"
@@ -67,6 +68,7 @@ int main(int argc, char** argv) {
     QCoreApplication::setApplicationName("SerialCtl");
     serialctl::qt::AuditStore audit(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
     serialctl::qt::SessionList sessions;
+    serialctl::qt::McpController mcp(sessions);
     QObject::connect(&sessions, &serialctl::qt::SessionList::challenge, &app,
         [](serialctl::qt::TerminalSession* session, const QString& previous, const QString& next) {
             auto* prompt = new QMessageBox(QMessageBox::Warning, QStringLiteral("核对 SSH 主机身份"),
@@ -102,6 +104,7 @@ int main(int argc, char** argv) {
     QQmlApplicationEngine engine;
     engine.addImageProvider("petpack",new PetFrames(petController));
     engine.rootContext()->setContextProperty("operationAudit", &audit);
+    engine.rootContext()->setContextProperty("mcpService", &mcp);
     engine.rootContext()->setContextProperty("assistantChat", &ai);
     engine.rootContext()->setContextProperty("boardTest", &board);
     engine.rootContext()->setContextProperty("companion", &petController);

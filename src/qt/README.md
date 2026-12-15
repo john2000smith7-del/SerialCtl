@@ -175,6 +175,7 @@ cmake --build build/qt
   x86_64-w64-mingw32-windres ../build/qt/tftp32.rc -o ../build/qt/tftp32.o
   x86_64-w64-mingw32-g++ -static -std=c++17 -D_WIN32_WINNT=0x0601 \
     -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN \
+    '-DSERIALCTL_APP_VERSION="V3.0.0"' mcp/{McpDispatcher,McpProtocol,McpHttpServer}.cpp \
     -Iai -Imcp ai/AiDeviceBridge.cpp terminal/TerminalModel.cpp power/PowerService.cpp logging/OperationAuditLogger.cpp \
     -Ipower power/PowerKeywordRun.cpp -Itftp tftp/{TftpFileSource,TftpServer}.cpp ../build/qt/tftp32.o -Ilogging -Isftp -Inetwork -I../third_party/json -Iapp -Iconnections -Iplatform -Iterminal -Ixfer \
     qt/TelnetHost.cpp logging/SessionLogger.cpp sftp/{SftpClient,SftpModel,SftpController}.cpp network/{ApiServer,SessionService,WebSocket,GatewayClient}.cpp connections/{CmdConnection,CmdConsoleBridge}.cpp \
@@ -209,6 +210,12 @@ build/qt/serialctl-qt
 ```
 
 SERIALCTL_WINE 可设为 Wine 启动脚本的绝对路径，脚本须透传全部参数和标准流。Wine 使用默认 Z 盘映射。qt_notebook_io 在临时目录验证文件读写、错误保护和备份。qt_telnet_loopback 监听随机本机端口，验证中文接收、按键、命令选区、去重、停止、行数限制及远端关闭。qt_session_list 同时打开两个回环连接和本地 CMD，执行 echo 验证命令归属、切换停止、草稿历史、批量粘贴、断开和重连。缺少辅助程序时仍可查看界面。
+
+## MCP 本机只读服务
+
+从齿轮菜单打开 MCP，默认关闭。启动后只监听 127.0.0.1，默认端口 7080，填 0 使用系统分配的端口。关闭对话框继续运行，停止服务或退出程序释放端口。沿用原版回环免密访问，本机其他程序可以读取会话地址、名称与串口信息，仅在可信计算机上开启。
+
+复用原 McpHttpServer 与 McpDispatcher，当前仅开放 app.status、app.health、session.list、session.ports。Qt 只将会话元数据同步到助手。服务不提供终端正文、设备控制、工作区访问和跨机监听。qt_mcp_loopback 测试随机端口、工具列表、拒绝未开放操作、Telnet 连接与断开、移除会话和同端口重启。
 
 ## 界面复测
 

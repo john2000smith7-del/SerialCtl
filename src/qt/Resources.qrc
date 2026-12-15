@@ -13,6 +13,7 @@
         <file>qml/TerminalMenu.qml</file>
         <file>qml/ShortcutDialog.qml</file>
         <file>qml/AuditDialog.qml</file>
+        <file>qml/McpDialog.qml</file>
         <file>qml/SerialShareDialog.qml</file>
         <file>qml/TerminalSearchBar.qml</file>
         <file>qml/ConnectionDialog.qml</file>

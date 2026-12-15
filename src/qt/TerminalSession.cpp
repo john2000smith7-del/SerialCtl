@@ -116,6 +116,16 @@ void TerminalSession::connectCmd() {
     start();
 }
 
+QJsonObject TerminalSession::mcpSummary(int id) const {
+    const int mode = ssh() ? 0 : localSerial() ? 1 : serial() ? 3 : cmd() ? 4 : 2;
+    static const char* const kinds[] = {"ssh","serial","telnet","remoteSerial","cmd"};
+    return {{"id",QString("session-%1").arg(id)},{"name",address_},{"mode",mode},{"kind",kinds[mode]},
+            {"connected",connected_},{"remoteCom",mode==3 ? serialArgs_.value(3) : QString()},
+            {"host",serial() ? serialArgs_.value(1) : cmd() ? QString() : hostName_},
+            {"port",mode==3 ? serialArgs_.value(2).toInt() : cmd() || serial() ? 0 : port_},
+            {"codePage",int(codePage())}};
+}
+
 QJsonObject TerminalSession::serialResource(const QString& id) const {
     return {{"id",id},{"kind","serial"},{"name",address_},{"com",serialArgs_.value(1)},
             {"friendlyName",address_},{"baudRate",serialArgs_.value(2).toInt()},

@@ -86,6 +86,7 @@ ApplicationWindow {
     TerminalMenu { id: terminalMenu }
     ShortcutDialog { id: shortcutDialog }
     AuditDialog { id: auditDialog }
+    McpDialog { id: mcpDialog }
     SerialShareDialog { id: serialShareDialog }
     onTerminalSessionChanged: {
         if (searchBar) searchBar.dismiss()

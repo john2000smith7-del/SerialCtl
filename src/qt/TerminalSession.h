@@ -63,6 +63,7 @@ public:
     Q_INVOKABLE void cancelExport();
     bool ssh() const { return !user_.isEmpty(); }
     bool localSerial() const { return serialArgs_.value(0) == "--serial"; }
+    QJsonObject mcpSummary(int id) const;
     QJsonObject serialResource(const QString& id) const;
     bool shareRequest(const QJsonObject& message);
     bool serial() const { return !serialArgs_.isEmpty(); }

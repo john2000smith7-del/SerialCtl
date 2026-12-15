@@ -355,6 +355,7 @@ static int openSsh(wchar_t** args) {
         int(std::wcstol(args[5], nullptr, 10)), int(std::wcstol(args[6], nullptr, 10)), confirmIdentity), false, &login);
 }
 
+#include "McpHost.h"
 int main() {
     int count = 0;
     auto args = CommandLineToArgvW(GetCommandLineW(), &count);
@@ -364,6 +365,15 @@ int main() {
         return RunCmdConsoleBridge();
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
+    if (count == 3 && std::wstring(args[1]) == L"--mcp-readonly") {
+        wchar_t* end = nullptr;
+        const auto port = std::wcstoul(args[2],&end,10);
+        WSADATA startup{};
+        if (end==args[2] || *end || port>65535 || WSAStartup(MAKEWORD(2,2),&startup)) return 2;
+        const auto result = serialctl::qt::runMcp(static_cast<unsigned short>(port));
+        WSACleanup();
+        return result;
+    }
     if (count == 3 && std::wstring(args[1]) == L"--tftp-list")
         return serialctl::qt::listTftp(args[2]);
     if (count == 5 && std::wstring(args[1]) == L"--tftp")

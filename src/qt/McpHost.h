@@ -1,0 +1,79 @@
+#pragma once
+#include "McpHttpServer.h"
+#include "McpDispatcher.h"
+#include "AuditHost.h"
+#include "SerialPorts.h"
+#include "Win32Helpers.h"
+#include <iostream>
+
+namespace serialctl::qt {
+// Limit both discovery and execution to the operations backed by the Qt snapshot.
+inline bool snapshotTool(const std::string& name) {
+    return name=="app.health" || name=="app.status" || name=="session.list" || name=="session.ports";
+}
+
+inline int runMcp(unsigned short port) {
+    using namespace mcp;
+    AuditHost audit;
+    std::mutex mutex;
+    Json sessions = Json::array();
+    McpDispatcher dispatcher;
+    dispatcher.SetGuiStatusChecker([]{ return true; });
+    dispatcher.SetGuiExecutor([&](const std::string& method,const Json&) -> Json {
+        if (method=="session.list") {
+            std::lock_guard<std::mutex> lock(mutex);
+            return {{"ok",true},{"sessions",sessions}};
+        }
+        if (method=="session.ports") {
+            Json ports = Json::array();
+            for (const auto& p : EnumerateSerialPorts())
+                ports.push_back({{"port",WideToMultiByte(p.port,CP_UTF8)},
+                                 {"friendlyName",WideToMultiByte(p.friendlyName,CP_UTF8)}});
+            return {{"ok",true},{"ports",ports}};
+        }
+        return {{"error","Unsupported Qt operation"}};
+    });
+    McpHttpServer server;
+    std::wstring error;
+    auto request = [&](const std::string& ip,const std::string& body) -> std::string {
+        const auto req = Json::parse(body,nullptr,false);
+        if (!req.is_object()) return McpProtocol::MakeErrorResponse(nullptr,ErrInvalidRequest,"Invalid request").dump();
+        const auto id = req.value("id",Json(nullptr));
+        const auto method = req.find("method");
+        if (method!=req.end() && *method=="tools/list") {
+            auto response = McpProtocol::HandleToolsList(id);
+            auto& tools = response["result"]["tools"];
+            for (auto it=tools.begin(); it!=tools.end(); ) {
+                if (snapshotTool(it->value("name",""))) ++it;
+                else it = tools.erase(it);
+            }
+            return response.dump();
+        }
+        if (method!=req.end() && *method=="tools/call") {
+            const auto params = req.find("params");
+            if (params==req.end() || !params->is_object() || !params->contains("name") ||
+                !params->at("name").is_string() || !snapshotTool(params->at("name").get<std::string>()))
+                return McpProtocol::MakeErrorResponse(id,ErrPermissionDenied,"Qt read-only listener").dump();
+            if (params->contains("arguments") && (!params->at("arguments").is_object() || !params->at("arguments").empty()))
+                return McpProtocol::MakeErrorResponse(id,ErrInvalidParams,"No arguments accepted").dump();
+        }
+        return dispatcher.Dispatch(ip,body);
+    };
+    if (!server.Start("127.0.0.1",port,request,[&] {
+            return dispatcher.CallTool("127.0.0.1","app.health",Json::object()).dump();
+        },error,true)) return 3;
+    std::cout << Json{{"port",server.Port()}}.dump() << std::endl;
+    std::string line;
+    while (std::getline(std::cin,line)) {
+        auto data = Json::parse(line,nullptr,false);
+        if (data.is_object() && data.contains("clearAudit")) {
+            std::cout << Json{{"auditCleared",audit.clear()}}.dump() << std::endl;
+        } else if (data.is_array()) {
+            std::lock_guard<std::mutex> lock(mutex);
+            sessions = std::move(data);
+        } else break;
+    }
+    server.Stop();
+    return 0;
+}
+}

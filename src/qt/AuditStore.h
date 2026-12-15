@@ -14,7 +14,7 @@ class AuditStore : public QObject {
 public:
     explicit AuditStore(const QString& data);
     ~AuditStore() override;
-    static void attach(QProcess& process, QProcessEnvironment& env, bool power = false);
+    static void attach(QProcess& process, QProcessEnvironment& env, bool jsonWire = false);
     static void ready(QProcess& process);
     static void ack(QProcess& process, bool success);
     bool autoDelete() const { return auto_; }
@@ -28,7 +28,7 @@ signals:
 private:
     struct Writer {
         QSharedPointer<QLockFile> lock;
-        bool power, ready, pending = false;
+        bool jsonWire, ready, pending = false;
     };
     static AuditStore* current_;
     QString root_, settings_, status_;

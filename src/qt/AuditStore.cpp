@@ -58,7 +58,7 @@ void AuditStore::setAutoDelete(bool enabled) {
     emit changed();
 }
 
-void AuditStore::attach(QProcess& process, QProcessEnvironment& env, bool power) {
+void AuditStore::attach(QProcess& process, QProcessEnvironment& env, bool jsonWire) {
     auto* store = current_;
     env.remove("SERIALCTL_QT_AUDIT_DIR");
     if (!store) return;
@@ -71,7 +71,7 @@ void AuditStore::attach(QProcess& process, QProcessEnvironment& env, bool power)
         store->report(tr("无法创建操作审计目录"));
         return;
     }
-    store->writers_.insert(key, Writer{lock,power,power});
+    store->writers_.insert(key, Writer{lock,jsonWire,jsonWire});
     auto* lifetime = new QObject(store);
     auto finish = [store,key,lifetime] {
         QObject::disconnect(key,nullptr,lifetime,nullptr);
@@ -145,7 +145,7 @@ void AuditStore::clear() {
     timeout_.start(5000);
     const quint32 code = qToLittleEndian<quint32>(protocol::ClearAudit);
     for (auto i=writers_.begin(); i!=writers_.end(); ++i) {
-        const QByteArray frame = i->power ? QByteArray("{\"clearAudit\":true}\n")
+        const QByteArray frame = i->jsonWire ? QByteArray("{\"clearAudit\":true}\n")
                                           : QByteArray(reinterpret_cast<const char*>(&code),sizeof code);
         i->pending = i.key()->write(frame) == frame.size();
         if (!i->pending) failed_ = true;
