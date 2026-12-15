@@ -88,7 +88,7 @@ class Host {
     bool closing_ = false, answered_ = false, accepted_ = false;
     serialctl::qt::LocalAttachments attachments_;
     serialctl::qt::RemoteAttachments upload_;
-    bool local_ = false, remoteCodex_ = false;
+    bool local_ = false, gateway_ = false, remoteCodex_ = false;
     CodexSession session_;
 
     bool verify(const HostKeyChallenge& challenge) {
@@ -107,6 +107,7 @@ class Host {
         const auto mode = msg.at("mode").get<int>();
         if (mode < 0 || mode > 2 || session_.Running()) throw std::runtime_error("Invalid AI connection");
         settings.connectionMode = AiConnectionMode(mode);
+        gateway_ = mode==0;
         local_ = settings.localMode = mode == 2;
         settings.provider = msg.value("provider",0) == 1 && mode != 0 ? AiProvider::Antigravity : AiProvider::Codex;
         remoteCodex_ = mode == 1 && settings.provider==AiProvider::Codex;
@@ -177,8 +178,8 @@ public:
         }
         if (op=="send" && msg.at("params").contains("localFiles")) {
             try {
-                if (!local_) throw std::runtime_error(u8"当前连接不支持本机附件");
-                attachments_.prepare(msg.at("params"));
+                if (!local_ && !gateway_) throw std::runtime_error(u8"当前连接不支持本机附件");
+                attachments_.prepare(msg.at("params"),gateway_);
             } catch (const std::exception& e) {
                 publish({{"event","response"},{"token",token},{"error",e.what()}});
                 return;

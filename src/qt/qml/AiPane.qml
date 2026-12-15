@@ -118,9 +118,9 @@ Item {
         visible: assistantChat.connected && (assistantChat.profile.mode === 0 || files || local)
         enabled: !assistantChat.busy && !assistantChat.loadingImages
         opacity: enabled ? 1 : 0.45
-        label: files ? "项目目录" : assistantChat.loadingImages ? "读取中" : local ? "加附件" : "加图片"
+        label: files ? "项目目录" : assistantChat.loadingImages ? "读取中" : "加附件"
         hint: files ? "当前目录  "+(assistantChat.directory || "服务器默认")+"。选择其他目录新建对话。" :
-              local ? "发送时将文件副本提供给本机 CLI。最多 8 个，单个 8 MiB，合计 16 MiB。" : "每条消息最多 8 张，单张 8 MiB，总共 16 MiB。发送时上传到网关。"
+              local ? "发送时将文件副本提供给本机 CLI。最多 8 个，单个 8 MiB，合计 16 MiB。" : "图片发送到网关。普通文件仅发送文件名和本机暂存路径，网关可能无法读取。最多 8 个，单个 8 MiB，合计 16 MiB。"
         onClicked: files ? explorer.open() : assistantChat.chooseImages()
     }
     Tool {
@@ -268,7 +268,7 @@ Item {
     }
     Row {
         id: quoteBar; x: editor.x; width: editor.width; spacing: 6
-        anchors.bottom: attachments.top; height: page.logText.length ? 38 : 0
+        anchors.bottom: gatewayNotice.top; height: page.logText.length ? 38 : 0
         visible: height>0
         Tool {
             width: 164; selected: true; label: "预览终端选区 · "+page.logText.length
@@ -302,6 +302,15 @@ Item {
                 Tool { width: 130; label: "返回草稿"; selected: true; onClicked: preview.close() }
             }
         }
+    }
+    Text {
+        id: gatewayNotice
+        x: editor.x; width: editor.width
+        anchors.bottom: attachments.top
+        visible: assistantChat.gatewayReferences
+        height: visible ? implicitHeight+6 : 0
+        wrapMode: Text.Wrap; font.pixelSize: 13; color: theme.muted
+        text: "普通文件只发送文件名和本机暂存路径，网关可能无法读取。图片会直接上传。"
     }
     ListView {
         id: attachments; x: editor.x; width: editor.width

@@ -151,7 +151,6 @@ int main(int argc,char** argv) {
     CHECK(!first->connected() && second->connected());
     ai.newChat();
     CHECK(waitFor([&]{ return !ai.busy(); }));
-    const int imageChat=ai.current();
     const auto path=dir.filePath("fixture-local.png");
     QImage sample(4,4,QImage::Format_ARGB32);
     sample.fill(Qt::blue);
@@ -164,7 +163,19 @@ int main(int argc,char** argv) {
     serialctl::qt::AiImages draft;
     CHECK(!draft.load({note}).isEmpty());
     CHECK(draft.load({note,image},true).isEmpty());
-    CHECK(attachment.remove());
+    CHECK(draft.urls().size()==1 && draft.localFiles(true).size()==1);
+    for (bool mixed : {false,true}) {
+        ai.addImages(mixed ? QList<QUrl>{image,note} : QList<QUrl>{note});
+        CHECK(waitFor([&]{ return !ai.loadingImages(); }));
+        CHECK(ai.gatewayReferences() && ai.images().size()==(mixed ? 2 : 1));
+        if (mixed) CHECK(attachment.remove());
+        CHECK(ai.send(mixed ? "test-mixed-attachment" : "test-plain-attachment","fixture","low"));
+        CHECK(waitFor([&]{ return !ai.busy(); }));
+        CHECK(reply()=="attachment-pass" && ai.images().isEmpty() && !ai.gatewayReferences());
+        ai.newChat();
+        CHECK(waitFor([&]{ return !ai.busy(); }));
+    }
+    const int imageChat=ai.current();
     const auto local=draft.localFiles();
     CHECK(local.size()==2 && !local[0].toObject()["image"].toBool() && local[1].toObject()["image"].toBool());
     CHECK(QByteArray::fromBase64(local[0].toObject()["base64"].toString().toLatin1())=="snapshot");
@@ -258,5 +269,5 @@ int main(int argc,char** argv) {
     settings.setValue("ai/recent",QByteArray("invalid"));
     isolated.load({{"mode",1}});
     CHECK(!isolated.update("thread") && settings.value("ai/recent").toByteArray()=="invalid");
-    qInfo()<<"PASS Qt AI gateway, Unicode stream, conversation isolation, stop, secret excluded, device access and revocation, gateway image snapshot and isolation, history reconnect, rename and removal, workspace permissions";
+    qInfo()<<"PASS Qt AI gateway, Unicode stream, conversation isolation, stop, secret excluded, device access and revocation, gateway image and file reference isolation, history reconnect, rename and removal, workspace permissions";
 }

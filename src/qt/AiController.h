@@ -35,6 +35,7 @@ class AiController : public QAbstractListModel {
     Q_PROPERTY(QVariantMap profile READ profile NOTIFY changed)
     Q_PROPERTY(QVariantMap verification READ verification NOTIFY changed)
     Q_PROPERTY(QStringList recent READ recent NOTIFY changed)
+    Q_PROPERTY(bool gatewayReferences READ gatewayReferences NOTIFY changed)
     Q_PROPERTY(QStringList images READ images NOTIFY changed)
     Q_PROPERTY(bool loadingImages READ loadingImages NOTIFY changed)
     struct Message { QString role,id,body; };
@@ -642,14 +643,19 @@ public:
         emit updated();
     }
     QStringList images() const { return current_<0 ? QStringList{} : chats_[current_].images.names(); }
+    bool gatewayReferences() const {
+        if (current_<0 || profile_.value("mode").toInt()!=0) return false;
+        for (const auto& file: chats_[current_].images.files)
+            if (!file.url.startsWith("data:image/")) return true;
+        return false;
+    }
     bool loadingImages() const { return current_>=0 && chats_[current_].loading; }
     Q_INVOKABLE void chooseImages() {
         if (!ready_ || busy_ || current_<0 || loadingImages()) return;
         const auto start=generation_;
         const int index=current_;
-        const bool local=profile_.value("mode").toInt()!=0;
-        auto paths=QFileDialog::getOpenFileUrls(nullptr,local ? tr("添加附件") : tr("添加图片"),{},
-            local ? tr("所有文件 (*)") : tr("图片 (*.png *.jpg *.jpeg *.gif *.webp *.bmp)"));
+        auto paths=QFileDialog::getOpenFileUrls(nullptr,tr("添加附件"),{},
+            tr("所有文件 (*);;图片 (*.png *.jpg *.jpeg *.gif *.webp *.bmp)"));
         if (start==generation_ && index==current_) addImages(paths);
     }
     Q_INVOKABLE void removeImage(int i) {
@@ -664,7 +670,7 @@ public:
         if (!ready_ || busy_ || current_<0 || loadingImages() || paths.isEmpty() || (mode!=0 && mode!=2 && (mode!=1 || profile_.value("provider").toInt()!=0))) return;
         auto draft=std::make_shared<AiImages>(chats_[current_].images);
         auto error=std::make_shared<QString>();
-        auto* loader=QThread::create([draft,error,paths,mode]{ *error=draft->load(paths,mode!=0); });
+        auto* loader=QThread::create([draft,error,paths]{ *error=draft->load(paths,true); });
         connect(loader,&QThread::finished,loader,&QObject::deleteLater);
         connect(loader,&QThread::finished,this,[this,draft,error,epoch=generation_,i=current_] {
             if (epoch!=generation_) return;
@@ -672,7 +678,9 @@ public:
             if (error->isEmpty()) chats_[i].images=std::move(*draft);
             if (ready_ && !busy_ && i==current_) status_=!error->isEmpty() ? *error :
                 profile_.value("mode").toInt()==2 ? tr("发送时暂存附件并提供给本地 CLI") :
-                profile_.value("mode").toInt()==1 ? tr("发送时将附件上传到 SSH 服务器") : tr("发送时将图片提交给网关");
+                profile_.value("mode").toInt()==1 ? tr("发送时将附件上传到 SSH 服务器") :
+                gatewayReferences() ?
+                    tr("普通文件只发送文件名和暂存路径，图片会上传") : tr("发送时将图片提交给网关");
             emit changed();
         });
         chats_[current_].loading=true;
@@ -722,7 +730,12 @@ public:
         if (upload) pendingTurn_=params;
         else if (!chat.images.files.isEmpty()) {
             if (profile_.value("mode").toInt()==2) params["localFiles"]=chat.images.localFiles();
-            else params["imageDataUrls"]=chat.images.urls();
+            else {
+                const auto images=chat.images.urls();
+                const auto staged=chat.images.localFiles(true);
+                if (!images.isEmpty()) params["imageDataUrls"]=images;
+                if (!staged.isEmpty()) params["localFiles"]=staged;
+            }
         }
         if (upload ? !uploadRequest("uploadStart",{{"files",chat.images.localFiles()}}) : !request("send",params)) {
             clearUpload();
@@ -732,7 +745,7 @@ public:
         }
         busy_=true;
         remembered_=false;
-        if (upload) {
+        if (!chat.images.files.isEmpty()) {
             pendingText_=text;
             pendingAccess_=access!=0;
             pendingPermission_=permission!=0;

@@ -59,6 +59,17 @@ class Gateway(BaseHTTPRequestHandler):
                     emit("response.output_text.delta", delta="files-pass" if correct else "files-fail")
                 emit("response.completed", response={"status":"completed"})
                 return
+            if b"test-mixed-attachment" in body or b"test-plain-attachment" in body:
+                mixed = b"test-mixed-attachment" in body
+                images = [part.get("image_url") for row in turns if isinstance(row.get("content"),list)
+                          for part in row["content"] if part.get("type")=="input_image"]
+                correct = (len(images)==int(mixed) and (not mixed or images[0].startswith("data:image/png;base64,iVBOR"))
+                           and b"notes.txt" in body and b"serialctl-ai." in body and b"1.txt" in body
+                           and all(value not in body for value in (b"snapshot",b"c25hcHNob3Q=",b"fixture-local",
+                                                                  b"application/octet-stream",b"localFiles")))
+                emit("response.output_text.delta", delta="attachment-pass" if correct else "attachment-fail")
+                emit("response.completed", response={"status":"completed"})
+                return
             if b"test-image" in body:
                 images = [part.get("image_url") for row in turns if isinstance(row.get("content"),list)
                           for part in row["content"] if part.get("type")=="input_image"]

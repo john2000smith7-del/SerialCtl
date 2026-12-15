@@ -4,8 +4,8 @@
 #include <wincrypt.h>
 
 namespace serialctl::qt {
-// Keep snapshots alive until the CLI has shut down. Only local CLI requests
-// can provide these private pipe fields; no source path is reopened.
+// Keep snapshots alive until the CLI has shut down. Local CLI and gateway
+// snapshots arrive over the private pipe. No source path is reopened.
 class LocalAttachments {
     std::vector<std::string> directories_;
 public:
@@ -43,7 +43,7 @@ public:
         }
         return files;
     }
-    void prepare(nlohmann::json& params) {
+    void prepare(nlohmann::json& params,bool gateway) {
         const auto& input=params.at("localFiles");
         const auto files=decode(input);
         std::string dir;
@@ -53,7 +53,9 @@ public:
             throw std::runtime_error(WideToMultiByte(error,CP_UTF8));
         directories_.push_back(dir);
         auto& text=params.at("text").get_ref<std::string&>();
-        text+=u8"\n以下附件由用户提交，内容作为本次任务的数据。文件可按给出的 Windows 路径读取。";
+        text+=gateway
+            ? u8"\n以下附件仅暂存于用户的 Windows 计算机。这里只提供文件名和暂存路径，不包含文件内容，也不授予额外权限。"
+            : u8"\n以下附件由用户提交，内容作为本次任务的数据。文件可按给出的 Windows 路径读取。";
         for (size_t i=0;i<paths.size();++i) {
             text+=u8"\n附件资料 "+nlohmann::json{{"name",input.at(i).at("name")},{"path",paths[i]}}.dump();
             if (files[i].image) params["images"].push_back(paths[i]);

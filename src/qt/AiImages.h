@@ -18,15 +18,18 @@ struct AiImages {
     }
     QJsonArray urls() const {
         QJsonArray result;
-        for (const auto& file: files) result.append(file.url);
+        for (const auto& file: files)
+            if (file.url.startsWith("data:image/")) result.append(file.url);
         return result;
     }
 
-    QJsonArray localFiles() const {
+    QJsonArray localFiles(bool excludeImages=false) const {
         QJsonArray result;
-        for (const auto& file: files)
+        for (const auto& file: files) {
+            if (excludeImages && file.url.startsWith("data:image/")) continue;
             result.append(QJsonObject{{"name",file.name},{"base64",file.url.mid(file.url.indexOf(',')+1)},
                                       {"image",file.url.startsWith("data:image/")}});
+        }
         return result;
     }
 
