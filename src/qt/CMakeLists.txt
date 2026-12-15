@@ -117,7 +117,7 @@ if(WIN32)
         endif()
     endfunction()
     add_power_host(serialctl-power)
-    add_executable(serialctl-ai AiHost.cpp LocalAttachments.h ../ai/AiAttachment.cpp ../ai/LocalWorkspace.cpp ../ai/CodexClient.cpp ../ai/GatewayAiClient.cpp
+    add_executable(serialctl-ai AiHost.cpp RemoteAttachments.h LocalAttachments.h ../ai/AiAttachment.cpp ../ai/LocalWorkspace.cpp ../ai/CodexClient.cpp ../ai/GatewayAiClient.cpp
         ../mcp/McpProtocol.cpp ../connections/PasswordPipe.cpp ../connections/PuttyHostKey.cpp ../connections/ChildProcess.cpp)
     set_target_properties(serialctl-ai PROPERTIES AUTOMOC OFF)
     target_include_directories(serialctl-ai PRIVATE ../ai ../mcp ../platform ../connections ../app ../../third_party/json)
@@ -177,6 +177,10 @@ if(SERIALCTL_QT_TESTS)
             elseif(MINGW)
                 target_link_options(qt_board_fake_plink PRIVATE -municode)
             endif()
+            add_test(NAME qt_remote_attachments COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/RemoteAttachmentLoopback.py" "$<TARGET_FILE:qt_ai_test>"
+                "$<TARGET_FILE:serialctl-ai>" "$<TARGET_FILE:qt_board_fake_plink>")
+            set_tests_properties(qt_remote_attachments PROPERTIES TIMEOUT 65)
             add_test(NAME qt_board_loopback COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/BoardLoopback.py" "$<TARGET_FILE:serialctl-ai>"
                 "$<TARGET_FILE:serialctl-power>" "$<TARGET_FILE:qt_board_fake_plink>")

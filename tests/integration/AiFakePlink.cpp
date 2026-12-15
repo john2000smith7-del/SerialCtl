@@ -90,6 +90,9 @@ int wmain(int argc, wchar_t **argv) {
         if (fwdFailed && fwdFailed[0] == '1')
             std::cerr << "Warning: remote port forwarding failed for listen port 17081\n" << std::flush;
     }
+    // Offline Qt attachment fixture. Check the wire values without executing commands.
+    const bool uploadFixture=std::getenv("SERIALCTL_FIXTURE_UPLOAD")!=nullptr;
+    unsigned attempt=0, chunks=0;
     std::string line;
     while (std::getline(std::cin, line)) {
         const auto message = Json::parse(line);
@@ -124,7 +127,28 @@ int wmain(int argc, wchar_t **argv) {
                     {"nextCursor", nullptr}}}});
         } else if (method == "config/read")
             Send({{"id", id}, {"result", {{"config", {{"model", "fixture"}}}}}});
-        else if (method == "command/exec") {
+        else if (uploadFixture && method=="command/exec") {
+            const auto& args=message.at("params").at("command");
+            std::string output;
+            if (args.size()==3 && args[2].get<std::string>().find("mktemp -d /tmp/serialctl-ai.")!=std::string::npos) {
+                ++attempt;
+                chunks=0;
+                if (attempt==3) Sleep(15500);
+                if (attempt==4) Sleep(500);
+                output=attempt==1 ? "/unexpected/path" : "/tmp/serialctl-ai.0123456789\n";
+            } else if (args.size()==6 && args[3]=="serialctl-attachment") {
+                const auto data=args[5].get<std::string>();
+                const std::string prefix="/tmp/serialctl-ai.0123456789/file-";
+                ++chunks;
+                if (chunks==1 && args[4]==prefix+"1.txt" && data.size()==65536 && data.substr(0,4)=="eHh4")
+                    output=attempt==2 ? "17" : "49152";
+                else if (chunks==2 && args[4]==prefix+"1.txt" && data=="eA==") output="49153";
+                else if (chunks==3 && args[4]==prefix+"2.png" && data=="iVBORw0KGgo=") output="8";
+                else if (chunks==4 && args[4]==prefix+"3" && data.empty()) output="0";
+                else return 71;
+            } else return 72;
+            Send({{"id",id},{"result",{{"exitCode",0},{"stdout",output},{"stderr",""}}}});
+        } else if (method == "command/exec") {
             Send({{"id",id},{"result",{{"exitCode",0},{"stdout","/home/linux\n"},{"stderr",""}}}});
         } else if (method == "fs/readDirectory") {
             Send({{"id",id},{"result",{{"entries",Json::array({{{"fileName","fixture-project"},{"isDirectory",true},{"isFile",false}}})}}}});
@@ -141,6 +165,15 @@ int wmain(int argc, wchar_t **argv) {
                 continue;
             }
             Send({{"id", id}, {"result", {{"thread", {{"id", "fixture-thread"}}}}}});
+        } else if (uploadFixture && method=="turn/start") {
+            const auto& input=message.at("params").at("input");
+            const auto text=input[0].at("text").get<std::string>();
+            if (attempt!=5 || chunks!=4 || input.size()!=2 || input[1]["type"]!="localImage" ||
+                input[1]["path"]!="/tmp/serialctl-ai.0123456789/file-2.png" ||
+                text.find("notes.txt")==std::string::npos || text.find("file-3")==std::string::npos) return 73;
+            Send({{"id",id},{"result",{{"turn",{{"id","fixture-turn"}}}}}});
+            Send({{"method","turn/completed"},{"params",{{"threadId","fixture-thread"},
+                  {"turn",{{"id","fixture-turn"},{"status","completed"}}}}}});
         } else if (method == "turn/start") {
             Send({{"id", id}, {"result", {{"turn", {{"id", "fixture-turn"}}}}}});
             const auto event = Json{{"method", "item/agentMessage/delta"},

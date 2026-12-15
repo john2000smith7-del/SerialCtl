@@ -37,6 +37,54 @@ int main(int argc,char** argv) {
     CHECK(children("/work/",ls,false)==QStringList{"/work/z"});
     QJsonObject fallback{{"stdout",QStringLiteral("/work/ok\0/elsewhere/n\0/work/b/d\0/work/truncated")}};
     CHECK(children("/work",fallback,true)==QStringList{"/work/ok"});
+    if (qEnvironmentVariableIsSet("SERIALCTL_FIXTURE_UPLOAD")) {
+        QFile pipe;
+        CHECK(dir.isValid() && pipe.open(stdin,QIODevice::ReadOnly));
+        ai.open({{"mode",1},{"provider",0},{"host","qt-upload-fixture.invalid"},{"port",22},
+                 {"user","fixture"},{"cwd","/tmp"}},QString::fromUtf8(pipe.readLine().trimmed()));
+        CHECK(waitFor([&]{
+            if (!ai.verification().isEmpty())
+                ai.verify(ai.verification()["fingerprint"].toString().contains("44uodpMmNt68MktdLXKNyvUzZhOewpe0uE2NpYtDoHM"));
+            return ai.connected() && ai.current()==0 && !ai.busy();
+        }));
+        QList<QUrl> paths;
+        for (const auto& name: {"notes.txt","photo.png","empty"}) {
+            QFile file(dir.filePath(name));
+            CHECK(file.open(QIODevice::WriteOnly));
+            if (paths.isEmpty()) CHECK(file.write(QByteArray(49153,'x'))==49153);
+            if (paths.size()==1) CHECK(file.write("\x89PNG\r\n\x1a\n",8)==8);
+            paths<<QUrl::fromLocalFile(file.fileName());
+        }
+        ai.addImages(paths);
+        CHECK(waitFor([&]{ return !ai.loadingImages(); }) && ai.images().size()==3);
+        for (const auto& path: paths) CHECK(QFile::remove(path.toLocalFile()));
+        auto submitted=[&] {
+            int count=0;
+            for (int row=0;row<ai.rowCount();++row)
+                if (ai.index(row).data(Qt::UserRole)=="user") ++count;
+            return count;
+        };
+        int accepted=0;
+        bool firstChunk=false,lastFile=false;
+        QObject::connect(&ai,&serialctl::qt::AiController::changed,[&]{
+            firstChunk |= ai.status().contains("1/3") && ai.status().contains("99%") && ai.status().contains("notes.txt");
+            lastFile |= ai.status().contains("3/3") && ai.status().contains("empty");
+        });
+        QObject::connect(&ai,&serialctl::qt::AiController::attachmentsAccepted,[&]{ ++accepted; });
+        for (const auto& expected : {"目录无效","长度核对失败","上传超时","已停止上传"}) {
+            CHECK(ai.send("inspect","fixture","low"));
+            if (QString::fromUtf8(expected)==QStringLiteral("已停止上传")) ai.stop();
+            CHECK(waitFor([&]{return !ai.busy();},19000));
+            CHECK(ai.status().contains(QString::fromUtf8(expected)) && ai.images().size()==3 && accepted==0 && submitted()==0);
+        }
+        CHECK(ai.send("inspect","fixture","low"));
+        CHECK(waitFor([&]{return !ai.busy();}));
+        CHECK(ai.connected() && ai.images().isEmpty() && accepted==1 && submitted()==1 && firstChunk && lastFile);
+        ai.close();
+        CHECK(waitFor([&]{return !ai.active();}));
+        qInfo()<<"PASS SSH attachment directory, length, timeout, cancel, stale reply, retry, chunks, PNG and empty file";
+        return 0;
+    }
     const int port=qEnvironmentVariableIntValue("SERIALCTL_QT_MOCK_PORT");
     CHECK(dir.isValid() && port>0 && port<=65535);
     ai.open({{"url",QString("http://127.0.0.1:%1/v1").arg(port)},{"mode",0}},"loopback-only");

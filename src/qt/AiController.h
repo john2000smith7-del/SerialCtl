@@ -14,6 +14,7 @@
 #include "AiWorkspace.h"
 #include <QFileDialog>
 #include <QThread>
+#include <QTimer>
 #include <memory>
 #include <functional>
 
@@ -88,6 +89,57 @@ class AiController : public QAbstractListModel {
     AiTerminal terminal_;
     AiWorkspace workspace_;
     QProcess worker_;
+    QTimer uploadTimer_;
+    int uploadToken_=0;
+    QJsonObject pendingTurn_;
+    QString pendingText_;
+    bool pendingAccess_=false, pendingPermission_=false;
+    void showTurn(const QString& text,bool access,bool permission) {
+        auto& chat=chats_[current_];
+        if (chat.title==tr("新对话 %1").arg(current_+1)) chat.title=text.simplified().left(28);
+        ++chat.turnSeq;
+        emit changesUpdated();
+        const auto names=images();
+        append("user",names.isEmpty() ? text : text+"\n"+tr("附件  ")+names.join(" · "));
+        if (access) append("notice",tr("本轮工作区授权  ")+workspace_.label());
+        if (permission) append("notice",tr("本轮终端授权  ")+terminal_.label());
+    }
+    void clearUpload() {
+        uploadTimer_.stop();
+        if (uploadToken_) requests_.remove(uploadToken_);
+        uploadToken_=0;
+        pendingTurn_={};
+    }
+    void failUpload(const QString& reason,bool stopped=false) {
+        clearUpload();
+        write({{"op","uploadCancel"}});
+        const auto message=reason+tr("，附件未发送，草稿已保留");
+        append("notice",message);
+        finish(message,stopped ? pet::Activity::Stopped : pet::Activity::Failed);
+    }
+    bool uploadRequest(const QString& op,const QJsonObject& data) {
+        if (!request(op,data)) return false;
+        uploadToken_=token_;
+        uploadTimer_.start(15000);
+        return true;
+    }
+    void uploadReply(const QJsonObject& event,const QJsonObject& result) {
+        if (!uploadToken_ || event["token"].toInt()!=uploadToken_) return;
+        if (event.contains("error")) return failUpload(event["error"].toString(tr("附件上传失败")));
+        if (event["uploadReady"].toBool()) {
+            auto params=pendingTurn_;
+            params["text"]=params["text"].toString()+result["summary"].toString();
+            params["images"]=result["images"].toArray();
+            clearUpload();
+            if (!request("send",params)) return failUpload(tr("无法提交消息"));
+            return status(tr("正在提交附件消息…"),pet::Activity::Thinking);
+        }
+        if (result["exitCode"].toInt(-1)!=0 || !result["stdout"].isString())
+            return failUpload(tr("服务器未完成附件上传"));
+        if (!uploadRequest("uploadNext",{{"output",result["stdout"]}}))
+            return failUpload(tr("无法继续上传附件"));
+
+    }
     QByteArray joiningSecret_;
     bool boardLinked_=false;
     void clearBuildServer() {
@@ -103,6 +155,8 @@ class AiController : public QAbstractListModel {
         emit changed();
     }
     void reset() {
+        pendingText_.clear();
+        clearUpload();
         clearBuildServer();
         active_ = ready_ = busy_ = closing_ = stopping_ = false;
         terminal_.release();
@@ -180,6 +234,11 @@ class AiController : public QAbstractListModel {
         emit changesUpdated();
     }
     void accepted() {
+        if (current_>=0 && !pendingText_.isEmpty()) {
+            const auto text=pendingText_;
+            pendingText_.clear();
+            showTurn(text,pendingAccess_,pendingPermission_);
+        }
         if (!remembered_ && current_>=0) {
             remembered_=true;
             if (!recent_.update(chats_[current_].id,{},false,directory()))
@@ -188,10 +247,12 @@ class AiController : public QAbstractListModel {
         }
         if (current_>=0 && !chats_[current_].images.files.isEmpty()) {
             chats_[current_].images.files.clear();
+            emit attachmentsAccepted();
             emit changed();
         }
     }
     void finish(QString text,pet::Activity activity) {
+        pendingText_.clear();
         terminal_.release();
         workspace_.release();
         busy_=stopping_=false;
@@ -202,6 +263,15 @@ class AiController : public QAbstractListModel {
         const auto kind = event["event"].toString();
         const auto message = event["message"].toString();
         if (closing_) return;
+        if (kind=="uploadProgress") {
+            if (!uploadToken_ || event["token"].toInt()!=uploadToken_) return;
+            const auto names=images();
+            const int file=event["file"].toInt(), size=event["size"].toInt(), offset=event["offset"].toInt();
+            if (file>0 && file<=names.size() && size>=0 && offset>=0 && offset<=size)
+                status(tr("上传 %1/%2 · %3% · %4").arg(file).arg(names.size())
+                       .arg(size ? offset*100/size : 0).arg(names[file-1]),pet::Activity::Working);
+            return;
+        }
         if (kind=="verify") {
             verification_=event.toVariantMap();
             emit changed();
@@ -241,6 +311,7 @@ class AiController : public QAbstractListModel {
             const auto op = requests_.take(event["token"].toInt());
             if (op.isEmpty()) return;
             const auto result = event["result"].toObject();
+            if (op=="uploadStart" || op=="uploadNext") return uploadReply(event,result);
             if (op=="home" || op=="list" || op=="fallback") return listResult(op,event,result);
             if (event.contains("error")) {
                 const auto reason = event["error"].toString(tr("AI 请求失败"));
@@ -326,7 +397,7 @@ class AiController : public QAbstractListModel {
             terminal_.dispatch(event);
             return;
         }
-        if (!restoring_.isEmpty() || requests_.values().contains("compact")) return;
+        if (uploadToken_ || !restoring_.isEmpty() || requests_.values().contains("compact")) return;
         if (current_<0 || !busy_ || event["conversationId"].toString(chats_[current_].id)!=chats_[current_].id) return;
         const auto turn = event["taskId"].toString();
         if (!task_.isEmpty() && !turn.isEmpty() && turn!=task_) return;
@@ -365,6 +436,11 @@ public:
             auto value=settings.value(QString("ai/")+key);
             if (value.isValid()) profile_[key]=value;
         }
+        uploadTimer_.setTimerType(Qt::PreciseTimer);
+        uploadTimer_.setSingleShot(true);
+        connect(&uploadTimer_,&QTimer::timeout,this,[this]{
+            if (uploadToken_) failUpload(tr("附件上传超时"));
+        });
         connect(&terminal_,&AiTerminal::revoked,this,[this]{
             append("notice",tr("本轮绑定的终端已断开，授权已撤销"));
             emit changed();
@@ -513,6 +589,7 @@ public:
     Q_INVOKABLE void close() {
         if (!active_ || closing_) return;
         closing_=true;
+        clearUpload();
         clearBuildServer();
         terminal_.release();
         workspace_.release();
@@ -570,7 +647,7 @@ public:
         if (!ready_ || busy_ || current_<0 || loadingImages()) return;
         const auto start=generation_;
         const int index=current_;
-        const bool local=profile_.value("mode").toInt()==2;
+        const bool local=profile_.value("mode").toInt()!=0;
         auto paths=QFileDialog::getOpenFileUrls(nullptr,local ? tr("添加附件") : tr("添加图片"),{},
             local ? tr("所有文件 (*)") : tr("图片 (*.png *.jpg *.jpeg *.gif *.webp *.bmp)"));
         if (start==generation_ && index==current_) addImages(paths);
@@ -584,17 +661,18 @@ public:
     }
     Q_INVOKABLE void addImages(QList<QUrl> paths) {
         const auto mode=profile_.value("mode",-1).toInt();
-        if (!ready_ || busy_ || current_<0 || loadingImages() || paths.isEmpty() || (mode!=0 && mode!=2)) return;
+        if (!ready_ || busy_ || current_<0 || loadingImages() || paths.isEmpty() || (mode!=0 && mode!=2 && (mode!=1 || profile_.value("provider").toInt()!=0))) return;
         auto draft=std::make_shared<AiImages>(chats_[current_].images);
         auto error=std::make_shared<QString>();
-        auto* loader=QThread::create([draft,error,paths,mode]{ *error=draft->load(paths,mode==2); });
+        auto* loader=QThread::create([draft,error,paths,mode]{ *error=draft->load(paths,mode!=0); });
         connect(loader,&QThread::finished,loader,&QObject::deleteLater);
         connect(loader,&QThread::finished,this,[this,draft,error,epoch=generation_,i=current_] {
             if (epoch!=generation_) return;
             chats_[i].loading=false;
             if (error->isEmpty()) chats_[i].images=std::move(*draft);
             if (ready_ && !busy_ && i==current_) status_=!error->isEmpty() ? *error :
-                profile_.value("mode").toInt()==2 ? tr("发送时暂存附件并提供给本地 CLI") : tr("发送时将图片提交给网关");
+                profile_.value("mode").toInt()==2 ? tr("发送时暂存附件并提供给本地 CLI") :
+                profile_.value("mode").toInt()==1 ? tr("发送时将附件上传到 SSH 服务器") : tr("发送时将图片提交给网关");
             emit changed();
         });
         chats_[current_].loading=true;
@@ -640,29 +718,31 @@ public:
         }
         QJsonObject params{{"conversationId",chat.id},{"text",payload},{"defaultModel",model},
                            {"effort",effort},{"cwd",directory()}};
-        if (!chat.images.files.isEmpty()) {
+        const bool upload=!chat.images.files.isEmpty() && profile_.value("mode").toInt()==1;
+        if (upload) pendingTurn_=params;
+        else if (!chat.images.files.isEmpty()) {
             if (profile_.value("mode").toInt()==2) params["localFiles"]=chat.images.localFiles();
             else params["imageDataUrls"]=chat.images.urls();
         }
-        if (!request("send",params)) {
+        if (upload ? !uploadRequest("uploadStart",{{"files",chat.images.localFiles()}}) : !request("send",params)) {
+            clearUpload();
             terminal_.release();
             workspace_.release();
             return false;
         }
-        if (chat.rows.isEmpty() && chat.title==tr("新对话 %1").arg(current_+1)) chat.title=text.simplified().left(28);
         busy_=true;
         remembered_=false;
-        ++chat.turnSeq;
-        emit changesUpdated();
-        const auto names=images();
-        append("user",names.isEmpty() ? text : text+"\n"+tr("附件  ")+names.join(" · "));
-        if (access) append("notice",tr("本轮工作区授权  ")+workspace_.label());
-        if (permission) append("notice",tr("本轮终端授权  ")+terminal_.label());
-        status(tr("正在思考…"),pet::Activity::Thinking);
+        if (upload) {
+            pendingText_=text;
+            pendingAccess_=access!=0;
+            pendingPermission_=permission!=0;
+        } else showTurn(text,access!=0,permission!=0);
+        status(upload ? tr("正在准备 SSH 附件…") : tr("正在思考…"),pet::Activity::Thinking);
         return true;
     }
     Q_INVOKABLE void stop() {
         if (!ready_ || !busy_ || stopping_ || current_<0 || !restoring_.isEmpty() || requests_.values().contains("compact") || requests_.values().contains("new")) return;
+        if (uploadToken_) return failUpload(tr("已停止上传"),true);
         stopping_=true;
         terminal_.release();
         workspace_.release();
@@ -670,6 +750,7 @@ public:
         stopRequest();
     }
 signals:
+    void attachmentsAccepted();
     void changesUpdated();
     void directoryResult(QString path,QStringList children,QString error);
     void changed();

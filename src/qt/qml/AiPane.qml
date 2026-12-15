@@ -48,8 +48,7 @@ Item {
                           logSource+"：\n```\n"+logText+"\n```"
         if (!assistantChat.send(body,assistantChat.models[modelBox.index] || "",
                                 ["","low","medium","high"][effort.index],target || null,permission || 0,folder || "",level || 0)) return
-        removeQuote()
-        prompt.clear()
+        if (!assistantChat.images.length) { removeQuote(); prompt.clear() }
         chat.positionViewAtEnd()
     }
     Connections {
@@ -58,6 +57,7 @@ Item {
             if (chat.atYEnd || !chat.moving && chat.contentY + chat.height >= chat.contentHeight-64)
                 Qt.callLater(function(){ chat.positionViewAtEnd() })
         }
+        function onAttachmentsAccepted() { page.removeQuote(); prompt.clear() }
         function onChanged() {
             if (assistantChat.current !== page.lastChat) {
                 if (page.lastChat >= 0) page.removeQuote()
@@ -112,7 +112,7 @@ Item {
     Tool { y: 10; anchors.right: parent.right; anchors.rightMargin: 10; label: "×"; hint: "返回终端"
         onClicked: { root.aiVisible = false; root.focusTerminal() } }
     Tool {
-        id: pictures; y: 45; width: 84; anchors.right: grant.left
+        id: pictures; y: 45; width: 84; anchors.right: remoteFiles.visible ? remoteFiles.left : grant.left
         readonly property bool files: assistantChat.profile.mode === 1 && !assistantChat.profile.provider
         readonly property bool local: assistantChat.profile.mode === 2
         visible: assistantChat.connected && (assistantChat.profile.mode === 0 || files || local)
@@ -122,6 +122,14 @@ Item {
         hint: files ? "当前目录  "+(assistantChat.directory || "服务器默认")+"。选择其他目录新建对话。" :
               local ? "发送时将文件副本提供给本机 CLI。最多 8 个，单个 8 MiB，合计 16 MiB。" : "每条消息最多 8 张，单张 8 MiB，总共 16 MiB。发送时上传到网关。"
         onClicked: files ? explorer.open() : assistantChat.chooseImages()
+    }
+    Tool {
+        id: remoteFiles; y: 45; width: 78; anchors.right: grant.left
+        visible: assistantChat.connected && pictures.files
+        enabled: !assistantChat.busy && !assistantChat.loadingImages
+        label: assistantChat.loadingImages ? "读取中" : "加附件"
+        hint: "发送时上传到 SSH 服务器的临时目录。最多 8 个，单个 8 MiB，合计 16 MiB。"
+        onClicked: assistantChat.chooseImages()
     }
     Tool {
         id: grant; y: 45; width: 102; anchors.right: parent.right; anchors.rightMargin: 10
@@ -314,7 +322,7 @@ Item {
         radius: 12; color: theme.field; border.color: prompt.activeFocus ? theme.accent : theme.border
         DropArea {
             anchors.fill: parent
-            enabled: pictures.visible && pictures.enabled && !pictures.files
+            enabled: pictures.visible && pictures.enabled
             onDropped: {
                 if (drop.hasUrls) {
                     assistantChat.addImages(drop.urls)
@@ -325,6 +333,7 @@ Item {
         ScrollView {
             anchors.fill: parent; anchors.margins: 6; anchors.bottomMargin: 48; clip: true
             TextArea {
+                readOnly: assistantChat.busy && assistantChat.images.length>0
                 id: prompt; wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText; selectByMouse: true
                 color: theme.ink; placeholderTextColor: theme.muted; placeholderText: "输入消息，Ctrl+Enter 发送"
                 font.pixelSize: 15; font.family: uiFontFamily; background: null

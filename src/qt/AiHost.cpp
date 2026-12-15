@@ -2,7 +2,7 @@
 // network workers. Connection secrets are only accepted on the private pipe.
 #include "CodexSession.h"
 #include "LocalWorkspace.h"
-#include "LocalAttachments.h"
+#include "RemoteAttachments.h"
 #include "Win32Helpers.h"
 #include <condition_variable>
 #include <iostream>
@@ -87,7 +87,8 @@ class Host {
     std::condition_variable wake_;
     bool closing_ = false, answered_ = false, accepted_ = false;
     serialctl::qt::LocalAttachments attachments_;
-    bool local_ = false;
+    serialctl::qt::RemoteAttachments upload_;
+    bool local_ = false, remoteCodex_ = false;
     CodexSession session_;
 
     bool verify(const HostKeyChallenge& challenge) {
@@ -108,6 +109,7 @@ class Host {
         settings.connectionMode = AiConnectionMode(mode);
         local_ = settings.localMode = mode == 2;
         settings.provider = msg.value("provider",0) == 1 && mode != 0 ? AiProvider::Antigravity : AiProvider::Codex;
+        remoteCodex_ = mode == 1 && settings.provider==AiProvider::Codex;
         settings.workingDirectory = wide(msg.value("cwd",""));
         if (mode == 0) {
             settings.gatewayBaseUrl = NormalizeGatewayBaseUrl(wide(msg.at("url")));
@@ -132,6 +134,7 @@ public:
     }
     void handle(Json& msg) {
         const auto op = msg.at("op").get<std::string>();
+        if (op == "uploadCancel") { upload_={}; return; }
         if (op == "connect") return connect(msg);
         if (op == "verify") {
             std::lock_guard<std::mutex> lock(gate_);
@@ -152,6 +155,26 @@ public:
             {"new",Operation::NewConversation},{"restore",Operation::RestoreConversation},
             {"send",Operation::StartTask},{"stop",Operation::StopTask},{"compact",Operation::CompactConversation}};
         const auto token = msg.at("token").get<unsigned>();
+        if (op=="uploadStart" || op=="uploadNext") {
+            try {
+                if (!remoteCodex_) throw std::runtime_error(u8"此连接不支持 SSH 附件");
+                const auto& data=msg.at("params");
+                const auto step=op=="uploadStart" ? upload_.start(data.at("files"))
+                                                 : upload_.next(data.at("output").get<std::string>());
+                if (step.contains("summary")) {
+                    upload_={};
+                    publish({{"event","response"},{"token",token},{"uploadReady",true},{"result",step}});
+                } else {
+                    if (op=="uploadNext") publish(upload_.progress(token));
+                    if (!session_.Request(Operation::RunCommand,token,step))
+                        throw std::runtime_error(u8"服务器未接受附件上传请求");
+                }
+            } catch (const std::exception& e) {
+                upload_={};
+                publish({{"event","response"},{"token",token},{"error",e.what()}});
+            }
+            return;
+        }
         if (op=="send" && msg.at("params").contains("localFiles")) {
             try {
                 if (!local_) throw std::runtime_error(u8"当前连接不支持本机附件");

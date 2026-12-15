@@ -12,10 +12,9 @@ public:
     ~LocalAttachments() {
         for (const auto& dir : directories_) ai::CleanupLocalAttachmentDirectory(dir);
     }
-    void prepare(nlohmann::json& params) {
-        const auto& input=params.at("localFiles");
+    static std::vector<ai::Attachment> decode(const nlohmann::json& input) {
         if (!input.is_array() || input.empty() || input.size()>ai::AttachmentCountLimit)
-            throw std::runtime_error(u8"本机附件数量无效");
+            throw std::runtime_error(u8"附件数量无效");
         size_t total=0;
         std::vector<ai::Attachment> files;
         for (const auto& item : input) {
@@ -42,6 +41,11 @@ public:
                 file.suffix=name.substr(dot);
             files.push_back(std::move(file));
         }
+        return files;
+    }
+    void prepare(nlohmann::json& params) {
+        const auto& input=params.at("localFiles");
+        const auto files=decode(input);
         std::string dir;
         std::wstring error;
         std::vector<std::string> paths;
