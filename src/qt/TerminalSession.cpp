@@ -1,3 +1,4 @@
+#include "AuditStore.h"
 #include "TerminalSession.h"
 #include "SessionProtocol.h"
 #include <QCoreApplication>
@@ -221,6 +222,7 @@ void TerminalSession::start(const QString& password) {
     connecting_ = true;
     auto environment = QProcessEnvironment::systemEnvironment();
     environment.insert("SERIALCTL_QT_PAGE", QString::number(codePage()));
+    AuditStore::attach(host_,environment);
     host_.setProcessEnvironment(environment);
     decoder_.reset(QTextCodec::codecForName("UTF-8")->makeDecoder());
     if (hadSession_) model_.BeginConnection();
@@ -333,6 +335,7 @@ void TerminalSession::readStatus() {
     host_.setReadChannel(QProcess::StandardError);
     while (host_.canReadLine()) {
         const QByteArray line = host_.readLine().trimmed();
+        if (line == "AUDIT OK" || line == "AUDIT ERROR") { AuditStore::ack(host_,line == "AUDIT OK"); continue; }
         if (connected_ && line.startsWith("BOARD ")) {
             auto msg=QJsonDocument::fromJson(line.mid(6)).object();
             if (boardRun_.isEmpty() || msg["run"].toString()!=boardRun_) continue;
@@ -384,6 +387,7 @@ void TerminalSession::readStatus() {
             status_ = tr("SSH 已连接，凭据保存失败");
             emit stateChanged();
         } else if (line == "CONNECTED" && connecting_) {
+            AuditStore::ready(host_);
             connecting_ = false;
             connected_ = true;
             hadSession_ = true;

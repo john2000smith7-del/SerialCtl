@@ -1,4 +1,5 @@
 #pragma once
+#include "AuditStore.h"
 #include <QCoreApplication>
 #include <QFileDialog>
 #include <QJsonDocument>
@@ -102,6 +103,9 @@ class PowerController : public QObject {
 #else
             const auto exe = QCoreApplication::applicationDirPath() + "/serialctl-power.exe";
 #endif
+            auto env = QProcessEnvironment::systemEnvironment();
+            AuditStore::attach(worker_,env,true);
+            worker_.setProcessEnvironment(env);
 #ifdef Q_OS_WIN
             worker_.start(exe, QStringList{});
 #else
@@ -140,6 +144,7 @@ public:
         connect(&worker_, &QProcess::readyReadStandardOutput, this, [this] {
             while (worker_.canReadLine()) {
                 const auto next = QJsonDocument::fromJson(worker_.readLine()).object();
+                if (next.contains("auditCleared")) { AuditStore::ack(worker_,next["auditCleared"].toBool()); continue; }
                 if (next.contains("boardWire")) { emit wireRequest(next["boardWire"].toObject()); continue; }
                 if (next.contains("board")) { emit boardMessage(next["board"].toObject()); continue; }
                 if (next.contains("cycle")) { cycle(next); continue; }

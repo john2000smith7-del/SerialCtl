@@ -1,3 +1,4 @@
+#include "AuditStore.h"
 #include "SessionList.h"
 #include <QCoreApplication>
 #include <QDebug>
@@ -34,6 +35,9 @@ static bool contains(const TerminalSession* session, const std::wstring& token) 
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
+    QTemporaryDir auditDir;
+    if (!auditDir.isValid()) return 1;
+    serialctl::qt::AuditStore audit(auditDir.path());
     SessionList sessions;
     QTcpServer server;
     CHECK(server.listen(QHostAddress::LocalHost));
@@ -78,6 +82,11 @@ int main(int argc, char** argv) {
         second->sendText(QStringLiteral("中文二").toUtf8());
         CHECK(waitFor([&]{ return contains(first, L"中文一") && contains(second, L"中文二"); }));
         CHECK(!contains(first, L"中文二") && !contains(second, L"中文一"));
+        QFile snapshot(auditDir.filePath("audit.jsonl"));
+        CHECK(audit.save(snapshot.fileName()) && snapshot.open(QIODevice::ReadOnly));
+        const auto entries = snapshot.readAll();
+        CHECK(entries.count("device.send")==2 && entries.count("bytes=")==2);
+        CHECK(!entries.contains("bytes=65537") && !entries.contains(QStringLiteral("中文").toUtf8()));
         first->sendSerialShortcut();
         CHECK(waitFor([&]{ return contains(first, L"232start"); }));
         CHECK(!contains(second, L"232start"));

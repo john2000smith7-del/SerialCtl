@@ -53,7 +53,9 @@ static bool confirmIdentity(const HostKeyChallenge& challenge) {
     return std::fgetc(stdin) == 'Y';
 }
 
+#include "AuditHost.h"
 static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogin* login = nullptr) {
+    serialctl::qt::AuditHost audit;
     TerminalDecoder decoder;
     serialctl::qt::TextOptions options;
     options.ending = cmd ? 2 : login ? 1 : 0;
@@ -113,6 +115,7 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
         if (!connection.IsAuthenticated()) return 1;
         if (login->save) saveFailed = !login->vault.save(login->endpoint.password);
     }
+    audit.start(serial ? "serial" : shared ? "shared" : cmd ? "cmd" : login ? "ssh" : "telnet");
     std::fputs("CONNECTED\n", stderr);
     if (!startWarning.empty()) std::fprintf(stderr, "WARN %s\n", WideToMultiByte(startWarning, CP_UTF8).c_str());
     if (saveFailed) std::fputs("SAVE_FAILED\n", stderr);
@@ -123,6 +126,11 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
     serialctl::qt::TransferBridge transfer;
     std::uint32_t length;
     while (std::fread(&length, sizeof length, 1, stdin) == 1) {
+        if (length == wire::ClearAudit) {
+            std::fputs(audit.clear() ? "AUDIT OK\n" : "AUDIT ERROR\n", stderr);
+            std::fflush(stderr);
+            continue;
+        }
         if ((serial && length == wire::Share) || length == wire::Keyword || ((serial || shared) && length == wire::Board) || length == wire::Device) {
             std::uint32_t size;
             if (std::fread(&size, sizeof size, 1, stdin) != 1 || !size || size > 1024 * 1024) return 2;
@@ -187,6 +195,7 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
                 if (serial && connection.IsConnected()) continue;
                 break;
             }
+            if (serial || shared) audit.sent(bytes.size());
             trace.record("TX", bytes);
             if (options.echo) serialctl::qt::TextOptions::show(text);
             continue;
@@ -255,6 +264,7 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
             if (serial && connection.IsConnected()) continue;
             break;
         }
+        if (serial || shared) audit.sent(data.size());
         trace.record("TX", data);
     }
     return 0;

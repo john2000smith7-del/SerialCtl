@@ -28,16 +28,17 @@ Popup {
         width: parent.width
         spacing: 5
         Row {
-            Tool { width: 135; height: 26; label: "宠物设置"; ink: theme.accent; onClicked: { menu.close(); petOptions.present() } }
+            Tool { width: 94; height: 26; label: "宠物设置"; ink: theme.accent; onClicked: { menu.close(); petOptions.present() } }
             Tool {
-                width: 120; height: 26; label: serialSharing.active ? "共享中" : "串口共享"
+                width: 94; height: 26; label: serialSharing.active ? "共享中" : "串口共享"
                 selected: serialSharing.active; ink: theme.accent
                 onClicked: { menu.close(); serialShareDialog.open() }
             }
             Tool {
-                width: 120; height: 26; label: "快捷键设置"; ink: theme.accent
+                width: 94; height: 26; label: "快捷键设置"; ink: theme.accent
                 onClicked: { menu.close(); shortcutDialog.open() }
             }
+            Tool { width: 93; height: 26; label: "操作审计"; ink: theme.accent; onClicked: { menu.close(); auditDialog.open() } }
         }
         Row {
             width: parent.width

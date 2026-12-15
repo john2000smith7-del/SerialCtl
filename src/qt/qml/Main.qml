@@ -85,6 +85,7 @@ ApplicationWindow {
     Palette { id: theme; mode: root.themeMode }
     TerminalMenu { id: terminalMenu }
     ShortcutDialog { id: shortcutDialog }
+    AuditDialog { id: auditDialog }
     SerialShareDialog { id: serialShareDialog }
     onTerminalSessionChanged: {
         if (searchBar) searchBar.dismiss()

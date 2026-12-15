@@ -1,3 +1,4 @@
+#include "AuditStore.h"
 #include "AiController.h"
 #include "PetController.h"
 #include "PowerController.h"
@@ -52,6 +53,8 @@ int main(int argc, char** argv) {
         }
     }
 
+    QCoreApplication::setApplicationName("SerialCtl");
+    serialctl::qt::AuditStore audit(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
     serialctl::qt::SessionList sessions;
     QObject::connect(&sessions, &serialctl::qt::SessionList::challenge, &app,
         [](serialctl::qt::TerminalSession* session, const QString& previous, const QString& next) {
@@ -68,7 +71,6 @@ int main(int argc, char** argv) {
             QObject::connect(session, &QObject::destroyed, prompt, &QMessageBox::close);
             prompt->open();
         });
-    QCoreApplication::setApplicationName("SerialCtl");
     serialctl::qt::Notebook notebook(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
     SftpDialogs dialogs;
     QSettings settings(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/qt-ui.ini",
@@ -87,6 +89,7 @@ int main(int argc, char** argv) {
     serialctl::qt::AiController ai(settings,petController);
     ai.buildServer=[&board](QJsonObject msg){ board.server(msg); };
     QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty("operationAudit", &audit);
     engine.rootContext()->setContextProperty("assistantChat", &ai);
     engine.rootContext()->setContextProperty("boardTest", &board);
     engine.rootContext()->setContextProperty("companion", &petController);

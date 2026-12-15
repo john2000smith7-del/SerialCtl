@@ -201,6 +201,7 @@ public:
 }
 }
 
+#include "AuditHost.h"
 int main() {
     int argc = 0;
     auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -210,12 +211,17 @@ int main() {
     WSADATA wsa{};
     if (WSAStartup(MAKEWORD(2,2), &wsa)) return 1;
     {
+        serialctl::qt::AuditHost audit;
         serialctl::qt::PowerHost host;
         std::string line;
         while (std::getline(std::cin, line)) {
             auto request = serialctl::Json::parse(line, nullptr, false);
             SecureZeroMemory(line.data(), line.size());
             if (!request.is_object()) break;
+            if (request.contains("clearAudit")) {
+                serialctl::qt::writePowerReply({{"auditCleared",audit.clear()}});
+                continue;
+            }
             serialctl::qt::writePowerReply(host.handle(std::move(request)));
         }
     }

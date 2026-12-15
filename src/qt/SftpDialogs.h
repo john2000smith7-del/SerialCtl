@@ -29,6 +29,9 @@ class SftpDialogs : public QObject {
     }
 
 public:
+    Q_INVOKABLE QString auditPath() {
+        return QFileDialog::getSaveFileName(nullptr,tr("导出操作日志"),"serialctl-operations-audit.jsonl","JSON Lines (*.jsonl)");
+    }
     Q_INVOKABLE QString diagnosticsPath() {
         return QFileDialog::getSaveFileName(nullptr, tr("保存网络连接诊断"),
             "SerialCtl-network-diagnostics.json", tr("JSON 文件 (*.json)"));
