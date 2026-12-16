@@ -37,6 +37,35 @@ target_link_libraries(serialctl-qt PRIVATE qt_sessions qt_notebook Qt5::Core Qt5
 target_compile_definitions(serialctl-qt PRIVATE SERIALCTL_APP_VERSION="${qt_version}")
 
 if(WIN32)
+    if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+        message(FATAL_ERROR "SerialCtl Qt supports Windows x64 only")
+    endif()
+    if(MSVC)
+        set(qt_thunks_package "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/yy-thunks/yy-thunks.1.2.1.nupkg")
+        set(qt_thunks_dir "${CMAKE_CURRENT_BINARY_DIR}/_deps/yy-thunks")
+        set(qt_thunks_object "${qt_thunks_dir}/build/native/objs/x64/YY_Thunks_for_Win7.obj")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${qt_thunks_package}")
+        file(SHA256 "${qt_thunks_package}" qt_thunks_hash)
+        if(NOT qt_thunks_hash STREQUAL "d2c91d654effe564a4d6f976da6e501f672692e74468ecbca774e47e27d2b468")
+            message(FATAL_ERROR "Bundled YY-Thunks package failed SHA-256 verification")
+        endif()
+        file(MAKE_DIRECTORY "${qt_thunks_dir}")
+        file(ARCHIVE_EXTRACT INPUT "${qt_thunks_package}" DESTINATION "${qt_thunks_dir}")
+        if(NOT EXISTS "${qt_thunks_object}")
+            message(FATAL_ERROR "Bundled YY-Thunks x64 Win7 object is missing")
+        endif()
+        set_source_files_properties("${qt_thunks_object}" PROPERTIES EXTERNAL_OBJECT TRUE)
+    endif()
+    function(qt_configure_native_host target)
+        target_compile_definitions(${target} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
+            WINVER=0x0601 _WIN32_WINNT=0x0601 NTDDI_VERSION=0x06010000)
+        if(MSVC)
+            set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+            target_sources(${target} PRIVATE "${qt_thunks_object}")
+            target_compile_options(${target} PRIVATE /utf-8)
+            target_link_options(${target} PRIVATE "/SUBSYSTEM:CONSOLE,6.01")
+        endif()
+    endfunction()
     set_target_properties(serialctl-qt PROPERTIES WIN32_EXECUTABLE ON)
     target_compile_definitions(serialctl-qt PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0601)
     enable_language(RC)
@@ -79,19 +108,14 @@ if(WIN32)
         "${SERIALCTL_SOURCE_DIR}/xfer"
     )
     target_compile_definitions(serialctl-telnet PRIVATE SERIALCTL_APP_VERSION="${qt_version}")
-    target_compile_definitions(serialctl-telnet PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0601)
+    qt_configure_native_host(serialctl-telnet)
     target_link_libraries(serialctl-telnet PRIVATE ws2_32 shell32 advapi32 ole32 setupapi crypt32)
-    if(CMAKE_SIZEOF_VOID_P EQUAL 8)
-        set(putty_arch x64)
-    else()
-        set(putty_arch x86)
-    endif()
     add_custom_command(TARGET serialctl-telnet POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/putty/prebuilt/${putty_arch}/plink.exe"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/putty/prebuilt/x64/plink.exe"
             "$<TARGET_FILE_DIR:serialctl-telnet>/plink.exe"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/putty/prebuilt/${putty_arch}/psftp.exe"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/putty/prebuilt/x64/psftp.exe"
             "$<TARGET_FILE_DIR:serialctl-telnet>/psftp.exe" VERBATIM)
     set(power_sources PowerHost.cpp BoardBridge.h BoardWire.h ../app/BoardSmokeTest.cpp ../update/UpdateManifest.cpp
         ../connections/QueuedConnection.cpp ../connections/PasswordPipe.cpp ../connections/PuttyHostKey.cpp
@@ -111,23 +135,27 @@ if(WIN32)
         set_target_properties(${target} PROPERTIES AUTOMOC OFF)
         target_include_directories(${target} PRIVATE ../sftp ../tftp ../update ../power ../logging ../network ../platform
             ../connections ../terminal ../app ../../third_party/json)
-        target_compile_definitions(${target} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0601)
+        qt_configure_native_host(${target})
         target_link_libraries(${target} PRIVATE ws2_32 shell32 advapi32 ole32 crypt32)
-        if(MSVC)
-            target_compile_options(${target} PRIVATE /utf-8)
-        endif()
     endfunction()
     add_power_host(serialctl-power)
     add_executable(serialctl-ai AiHost.cpp RemoteAttachments.h LocalAttachments.h ../ai/AiAttachment.cpp ../ai/LocalWorkspace.cpp ../ai/CodexClient.cpp ../ai/GatewayAiClient.cpp
         ../mcp/McpProtocol.cpp ../connections/PasswordPipe.cpp ../connections/PuttyHostKey.cpp ../connections/ChildProcess.cpp)
     set_target_properties(serialctl-ai PROPERTIES AUTOMOC OFF)
     target_include_directories(serialctl-ai PRIVATE ../ai ../mcp ../platform ../connections ../app ../../third_party/json)
-    target_compile_definitions(serialctl-ai PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0601)
+    qt_configure_native_host(serialctl-ai)
     target_link_libraries(serialctl-ai PRIVATE gdiplus winhttp ws2_32 advapi32 ole32 crypt32 shell32)
-    if(MSVC)
-        target_compile_options(serialctl-ai PRIVATE /utf-8)
-    endif()
     add_dependencies(serialctl-qt serialctl-telnet serialctl-power serialctl-ai)
+    if(MSVC)
+        find_program(qt_powershell NAMES powershell.exe pwsh.exe REQUIRED)
+        set(qt_native_verifier "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/verify_win7_binary.ps1")
+        add_custom_target(qt_check_native_hosts
+            COMMAND "${qt_powershell}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File
+                "${CMAKE_CURRENT_SOURCE_DIR}/VerifyNativeHosts.ps1"
+                -Directory "$<TARGET_FILE_DIR:serialctl-telnet>" -Verifier "${qt_native_verifier}"
+            DEPENDS serialctl-telnet serialctl-power serialctl-ai
+            VERBATIM)
+    endif()
     find_package(Python3 3.8 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         get_target_property(qt_qmake Qt5::qmake IMPORTED_LOCATION)
@@ -139,9 +167,9 @@ if(WIN32)
                 --output "${CMAKE_CURRENT_BINARY_DIR}/candidates"
             DEPENDS serialctl-qt
             VERBATIM)
-    endif()
-    if(MSVC)
-        target_compile_options(serialctl-telnet PRIVATE /utf-8)
+        if(TARGET qt_check_native_hosts)
+            add_dependencies(qt_candidate qt_check_native_hosts)
+        endif()
     endif()
 endif()
 if(MSVC)

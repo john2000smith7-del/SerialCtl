@@ -184,6 +184,8 @@ cmake --build build/qt --config Release --target qt_candidate
 
 qt_candidate 在空目录收集 serialctl-qt.exe、serialctl-telnet.exe、serialctl-power.exe、serialctl-ai.exe 和同架构 plink.exe、psftp.exe，校验 PuTTY 及随包许可文件。调用所选 Qt 套件的 windeployqt 部署运行库和 QML 模块。测试助手与本地用户数据不从构建目录复制。内置图集随主程序编译，用户另行安装的外置动画包不在候选包内。
 
+Windows MSVC 构建的三个原生助手使用 /MT、PE 子系统 6.01 和与 Win32 主程序相同的固定 YY-Thunks 包。打包前 `qt_check_native_hosts` 使用仓库原有检查器核对 x64、PE 头、精确 DLL 导入和禁止项。该检查不覆盖 Qt GUI 和 Qt DLL，更不等同于 Win7 实机或升级验收。
+
 打包时使用隔离的 Qt 搜索路径启动候选程序，按 embedded.json 检查内嵌源文件的 SHA-256、解码图片、编译主 QML 组件。该检查不会创建业务窗口。生成 build/qt/candidates 下的 unsigned.zip 后逐项回读核对 sha256.json。解压后可执行 `./serialctl-qt.exe --verify-qt-resources ./embedded.json`，返回 0 表示资源核验通过。哈希清单用于检查内容一致性，不能验证发布者身份。
 
 这是内部测试候选包。Windows 实际部署、Qt 许可随附材料、干净机器运行库、Win7 SP1、不同 DPI、正式签名与升级仍需单独验证。
