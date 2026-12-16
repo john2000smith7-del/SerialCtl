@@ -132,6 +132,9 @@ def serve(sock, root, secret):
                         channel.close()
                         time.sleep(0.2)
                         break
+                # Let the client finish its SSH disconnect after the channel close.
+                if channel and transport.is_active():
+                    transport.join(timeout=2)
             except (EOFError, OSError):
                 pass
 
@@ -162,6 +165,16 @@ def exercise(proc, secret, local, remote):
         assert line.startswith(b"SFTP "), line[:200]
         state.update(json.loads(line[5:]))
 
+    def project(op, token, target=""):
+        payload = json.dumps(dict(op=op, token=token, target=target)).encode()
+        proc.stdin.write(struct.pack("<II", 0xfffffff7, len(payload)) + payload)
+        proc.stdin.flush()
+        line = proc.stderr.readline()
+        assert line.startswith(b"PROJECT "), line[:200]
+        result = json.loads(line[8:])
+        assert result["token"] == token
+        return result
+
     def run(op, **args):
         send(op, **args)
         while state["active"] or state["busy"]:
@@ -179,6 +192,24 @@ def exercise(proc, secret, local, remote):
     assert state["sortColumn"] == 1 and state["ascending"] != order
     run("mkdir", target="new")
     run("rename", name="new", target="renamed")
+    panel_before = dict(state)
+    assert project("projectList", 1, "relative").get("error")
+    assert project("projectList", 2, "/")["pending"]
+    time.sleep(0.4)
+    assert project("projectPoll", 1).get("error")
+    assert project("projectCancel", 1).get("error")
+    while (listing := project("projectPoll", 2)).get("pending"):
+        time.sleep(0.1)
+    assert listing["children"] == ["/renamed"] and listing["path"] == "/"
+    assert project("projectList", 3, "/renamed")["pending"]
+    while (listing := project("projectPoll", 3)).get("pending"):
+        time.sleep(0.1)
+    assert listing["children"] == [] and listing["path"] == "/renamed"
+    send("poll")
+    assert state == panel_before, (state, panel_before)
+    assert project("projectList", 4)["pending"]
+    project("projectCancel", 4)
+    print("PASS independent project browse, stale poll, cancellation and panel isolation")
     for invalid in ["relative", "folder/file", "/path\ninvalid", "/path\x1a", "/path\0invalid"]:
         send("navigate", target=invalid)
         assert state["error"] and state["path"] == "/"
@@ -217,7 +248,14 @@ def exercise(proc, secret, local, remote):
     time.sleep(0.65)
     run("cancel", number=number)
     assert state["tasks"][-1]["state"] == 4 and not (local / "partial.bin").exists()
-    run("retry", number=number)
+    send("retry", number=number)
+    assert state["active"] and project("projectList", 5, "/")["pending"]
+    while (listing := project("projectPoll", 5)).get("pending"):
+        time.sleep(0.1)
+    assert listing["path"] == "/"
+    run("poll")
+    assert state["tasks"][-1]["state"] == 2
+    print("PASS independent project listing during download retry")
     assert (local / "partial.bin").read_bytes() == (remote / "slow.bin").read_bytes()
     (local / "existing.bin").write_bytes(b"keep")
     send("downloads", items=[dict(name="slow.bin", local=path("existing.bin"), replace=True)])
@@ -283,7 +321,7 @@ def exercise(proc, secret, local, remote):
     assert not state["tasks"]
 
 
-def main(helper):
+def main(helper, session_test=None):
     with tempfile.TemporaryDirectory() as temp, socket.create_server(("127.0.0.1", 0)) as sock:
         local = Path(temp).resolve()
         remote = local / "remote"
@@ -292,6 +330,11 @@ def main(helper):
         (remote / "slow.bin").write_bytes(bytes(4 * 1024 * 1024))
         secret = secrets.token_hex(16)
         threading.Thread(target=serve, args=(sock, remote, secret), daemon=True).start()
+        if session_test:
+            (remote / "project" / "release").mkdir(parents=True)
+            subprocess.run([str(Path(session_test).resolve()), "--sftp-project", str(sock.getsockname()[1])],
+                           input=secret.encode()+b"\n", check=True, timeout=55)
+            return
         cmd = [] if os.name == "nt" else [os.environ["SERIALCTL_WINE"]]
         cmd += [str(Path(helper).resolve()), "--ssh", "127.0.0.1", str(sock.getsockname()[1]),
                 "fixture", "80", "24", "0"]
@@ -310,4 +353,4 @@ def main(helper):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:])

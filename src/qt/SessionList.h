@@ -23,6 +23,8 @@ public:
     SerialSharing sharing;
     QVariantList history() const { return history_; }
     QString historyError() const { return historyError_; }
+    Q_INVOKABLE QVariantList projectSources(const QVariantMap& profile) const;
+    Q_INVOKABLE QObject* projectSource(const QVariantMap& profile,const QString& key) const;
     Q_INVOKABLE void refreshHistory();
     Q_INVOKABLE void forget(int index);
     Q_INVOKABLE void openSsh(const QString& host, int port, const QString& user, const QString& password,

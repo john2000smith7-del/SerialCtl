@@ -39,6 +39,54 @@ int main(int argc, char** argv) {
     if (!auditDir.isValid()) return 1;
     serialctl::qt::AuditStore audit(auditDir.path());
     SessionList sessions;
+    if (app.arguments().value(1)=="--sftp-project") {
+        const QString host="127.0.0.1";
+        const int port=app.arguments().value(2).toInt();
+        QFile input;
+        CHECK(input.open(stdin,QIODevice::ReadOnly));
+        const auto password=QString::fromUtf8(input.readLine().trimmed());
+        CHECK(!password.isEmpty() && port>0);
+        const QVariantMap profile{{"mode",1},{"user","fixture"},{"host",host},{"port",port}};
+        sessions.openSsh(host,port,"fixture",password,false,nullptr);
+        auto* first=sessions.current();
+        CHECK(waitFor([&]{return first->connected();}));
+        const auto key=first->projectKey(profile);
+        CHECK(!key.isEmpty() && sessions.projectSource(profile,key)==first);
+        for (auto field: {"mode","host","port","user","provider"}) {
+            auto wrong=profile;
+            wrong[field]=field==QString("provider") ? "1" : "other";
+            CHECK(sessions.projectSource(wrong,key)==nullptr);
+        }
+        sessions.openSsh(host,port,"fixture",password,false,nullptr);
+        auto* second=sessions.current();
+        CHECK(waitFor([&]{return second->connected();}));
+        CHECK(sessions.projectSources(profile).size()==2 && second->projectKey(profile)!=key);
+        CHECK(sessions.projectSource(profile,key)==first);
+        first->fileAction({{"op","list"}});
+        CHECK(waitFor([&]{return first->sftp()["loaded"].toBool();}));
+        const auto panel=first->sftp();
+        QString path, error;
+        QStringList folders;
+        int replies=0;
+        QObject::connect(first,&TerminalSession::projectResult,&app,[&](QString p,QStringList children,QString e){
+            path=p; folders=children; error=e; ++replies;
+        });
+        first->browseProject("/project");
+        CHECK(waitFor([&]{return replies==1;}));
+        CHECK(error.isEmpty() && path=="/project" && folders==QStringList{"/project/release"});
+        CHECK(panel==first->sftp() && second->sftp().isEmpty());
+        first->browseProject("/");
+        first->cancelProject();
+        CHECK(!waitFor([&]{return replies!=1;},500));
+        sessions.select(0);
+        first->disconnectSession();
+        CHECK(waitFor([&]{return !first->connected();}));
+        CHECK(!sessions.projectSource(profile,key) && sessions.projectSources(profile).size()==1);
+        sessions.disconnectAll();
+        CHECK(waitFor([&]{return !sessions.busy();}));
+        qInfo()<<"PASS Qt two SSH sources, identity, independent project list, cancellation and disconnect";
+        return 0;
+    }
     QTcpServer server;
     CHECK(server.listen(QHostAddress::LocalHost));
     CHECK(!sessions.busy() && sessions.selected() == -1);

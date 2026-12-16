@@ -176,6 +176,23 @@ QVariant SessionList::data(const QModelIndex& index, int role) const {
     return QVariant::fromValue(items_.at(index.row()));
 }
 
+QVariantList SessionList::projectSources(const QVariantMap& profile) const {
+    QVariantList sources;
+    for (int row=0;row<items_.size();++row) {
+        const auto* item=items_[row];
+        const auto key=item->projectKey(profile);
+        if (!key.isEmpty()) sources.append(QVariantMap{{"key",key},
+            {"label",tr("SFTP · 会话 %1 · %2").arg(row+1).arg(item->address())}});
+    }
+    return sources;
+}
+
+QObject* SessionList::projectSource(const QVariantMap& profile,const QString& key) const {
+    if (!key.isEmpty())
+        for (auto* item:items_) if (item->projectKey(profile)==key) return item;
+    return nullptr;
+}
+
 bool SessionList::busy() const {
     for (auto* item : items_)
         if (item->connected() || item->connecting()) return true;

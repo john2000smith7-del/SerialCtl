@@ -49,6 +49,9 @@ public:
     Q_INVOKABLE void transferAction(QString op, QString path = {}, int mode = 0, bool receive = false, qint64 length = 0);
     QVariantMap sftp() const { return sftp_; }
     Q_INVOKABLE bool sftpShellAction(const QString& action, const QString& directory, const QString& name);
+    QString projectKey(const QVariantMap& profile) const;
+    Q_INVOKABLE void browseProject(const QString& path);
+    Q_INVOKABLE void cancelProject();
     Q_INVOKABLE void fileAction(QVariantMap request);
     bool available() const;
     void clearScreen();
@@ -110,6 +113,7 @@ signals:
     void loggingChanged();
     void logOpened(const QString& directory);
     void logMessage(const QString& text);
+    void projectResult(QString path,QStringList children,QString error);
     void filesChanged();
     void transferChanged();
     void sftpChanged();
@@ -124,6 +128,8 @@ private:
     QString boardRun_;
     QVariantMap transfer_, sftp_;
     QTimer poll_, observe_;
+    QString projectKey_;
+    unsigned projectSerial_=0, projectToken_=0;
     QString pendingOsc_, lastPrompt_;
     void observeDirectory();
     void start(const QString& password = {});

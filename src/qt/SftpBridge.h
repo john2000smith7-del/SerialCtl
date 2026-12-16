@@ -3,6 +3,8 @@
 #include "Win32Helpers.h"
 #include "json.hpp"
 #include <map>
+#include <set>
+#include <algorithm>
 
 namespace serialctl::qt {
 // One instance per authenticated SSH helper. Only the stdin thread drives
@@ -10,7 +12,7 @@ namespace serialctl::qt {
 class SftpBridge {
     using Controller = SftpController;
     using Json = nlohmann::json;
-    Controller controller_;
+    Controller controller_, project_;
     Controller::Session session_;
     std::wstring error_;
     bool refresh_ = false;
@@ -19,6 +21,49 @@ class SftpBridge {
     static std::wstring field(const Json& request, const char* key) {
         const auto value = request.value(key, std::string{});
         return MultiByteToWide(reinterpret_cast<const BYTE*>(value.data()), value.size(), CP_UTF8);
+    }
+
+    // The project chooser owns a separate listing worker. Never select its
+    // directory in the transfer panel or consume the panel's result mailbox.
+    Json projectRequest(const Json& request,const Controller::Endpoint& endpoint) {
+        const auto token=request.value("token",0u);
+        Json response={{"token",token}};
+        const auto op=request.value("op","");
+        if (op!="projectList" && token!=project_.OperationSession()) {
+            response["error"]="目录请求已结束";
+            return response;
+        }
+        auto result=project_.TakeResult();
+        if (result) project_.Finish(*result,nullptr,false);
+        auto valid=[](const std::wstring& path) {
+            return !path.empty() && path.front()==L'/' && utf(path).size()<=4096 &&
+                std::none_of(path.begin(),path.end(),[](wchar_t c){return c<32 || c==127;});
+        };
+        if (!token) response["error"]="无效的目录请求";
+        else if (op=="projectCancel") {
+            if (project_.OperationSession()==token) project_.CancelIo();
+        } else if (op=="projectList") {
+            const auto path=field(request,"target");
+            if (!path.empty() && !valid(path)) response["error"]="请填写 Linux 绝对路径";
+            else if (project_.Busy() || !project_.List(token,endpoint,path.empty()?L".":path))
+                response["error"]="上次查询尚未结束，请稍后重试";
+            else response["pending"]=true;
+        } else if (project_.OperationSession()==token) response["pending"]=true;
+        else if (!result || result->sessionId!=token || !result->success || !valid(result->listing.directory))
+            response["error"]="无法读取所选会话的项目目录";
+        else {
+            const auto& dir=result->listing.directory;
+            response["path"]=utf(dir);
+            std::set<std::string> folders;
+            for (const auto& item: result->listing.entries) {
+                if (!item.directory || !item.pathSafe || item.symlink) continue;
+                const auto path=JoinSftpRemotePath(dir,item.name);
+                if (valid(path)) folders.insert(utf(path));
+                if (folders.size()==500) break;
+            }
+            response["children"]=folders;
+        }
+        return response;
     }
 
     void observe(const Json& request) {
@@ -259,8 +304,18 @@ class SftpBridge {
     }
 public:
     void handle(const std::string& data, const Controller::Endpoint& endpoint) {
-        update();
-        try { act(Json::parse(data), endpoint); }
+        try {
+            const auto request=Json::parse(data);
+            const auto op=request.value("op","");
+            if (op=="projectList" || op=="projectPoll" || op=="projectCancel") {
+                const auto line="PROJECT "+projectRequest(request,endpoint).dump()+"\n";
+                std::fwrite(line.data(),1,line.size(),stderr);
+                std::fflush(stderr);
+                return;
+            }
+            update();
+            act(request,endpoint);
+        }
         catch (const Json::exception&) { error_ = L"SFTP 请求格式错误"; }
         respond(endpoint);
     }

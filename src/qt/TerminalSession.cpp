@@ -1,6 +1,8 @@
 #include "AuditStore.h"
 #include "TerminalSession.h"
 #include "SftpShell.h"
+#include "AiDirectories.h"
+#include <QUuid>
 #include "SessionProtocol.h"
 #include <QCoreApplication>
 #include <QDataStream>
@@ -272,6 +274,8 @@ void TerminalSession::finish(const QString& reason) {
     lastPrompt_.clear();
     transfer_.clear();
     emit transferChanged();
+    projectKey_.clear();
+    projectToken_=0;
     sftp_.clear();
     files_.clear();
     next_.stop();
@@ -345,6 +349,34 @@ bool TerminalSession::sftpShellAction(const QString& action, const QString& dire
     return true;
 }
 
+QString TerminalSession::projectKey(const QVariantMap& profile) const {
+    if (!connected_ || !ssh() || profile.value("mode").toInt()!=1 ||
+        profile.value("provider").toInt()!=0 || profile.value("user").toString()!=user_ ||
+        profile.value("port",22).toInt()!=port_ ||
+        hostName_.compare(profile.value("host").toString(),Qt::CaseInsensitive)!=0) return {};
+    return projectKey_;
+}
+
+void TerminalSession::cancelProject() {
+    const auto token=projectToken_;
+    projectToken_=0;
+    if (token) fileAction({{"op","projectCancel"},{"token",token}});
+}
+
+void TerminalSession::browseProject(const QString& path) {
+    cancelProject();
+    if (!ssh() || !connected_ || (!path.isEmpty() && !directories::valid(path)))
+        return emit projectResult({}, {}, tr("请检查 SSH 连接和项目路径"));
+    if (!++projectSerial_) ++projectSerial_;
+    projectToken_=projectSerial_;
+    fileAction({{"op","projectList"},{"token",projectToken_},{"target",path}});
+    QTimer::singleShot(12000,this,[this,token=projectToken_] {
+        if (token!=projectToken_) return;
+        cancelProject();
+        emit projectResult({}, {}, tr("读取 SFTP 项目目录超时"));
+    });
+}
+
 void TerminalSession::fileAction(QVariantMap request) {
     if (!ssh() || !connected_) return;
     if (!request.contains("path")) request.insert("path", sftp_.value("path", "."));
@@ -394,6 +426,20 @@ void TerminalSession::readStatus() {
             if (transferring()) poll_.start(125);
             else poll_.stop();
             emit transferChanged();
+        } else if (ssh() && connected_ && line.startsWith("PROJECT ")) {
+            const auto reply=QJsonDocument::fromJson(line.mid(8)).object();
+            if (!projectToken_ || reply["token"].toDouble()!=projectToken_) continue;
+            if (reply["pending"].toBool()) {
+                QTimer::singleShot(100,this,[this,token=projectToken_] {
+                    if (token==projectToken_) fileAction({{"op","projectPoll"},{"token",token}});
+                });
+                continue;
+            }
+            projectToken_=0;
+            const auto path=reply["path"].toString();
+            if (!directories::valid(path) || !reply["children"].isArray())
+                emit projectResult({}, {}, reply["error"].toString(tr("目录响应无效")));
+            else emit projectResult(path,reply["children"].toVariant().toStringList(),{});
         } else if (ssh() && connected_ && line.startsWith("SFTP ")) {
             auto update = QJsonDocument::fromJson(line.mid(5)).object().toVariantMap();
             if (update.isEmpty()) continue;
@@ -423,6 +469,7 @@ void TerminalSession::readStatus() {
             AuditStore::ready(host_);
             connecting_ = false;
             connected_ = true;
+            if (ssh()) projectKey_=QUuid::createUuid().toString();
             hadSession_ = true;
             status_ = tr("已连接：") + address_;
             if (serial()) transferAction("poll");
