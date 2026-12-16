@@ -755,6 +755,16 @@ ApplicationWindow {
     Rectangle {
         id: sidePanel
         property int terminalTab: 0
+        property bool sftpQueue: false
+        onTerminalTabChanged: sftpQueue=false
+        Connections {
+            target: root
+            function onTerminalSessionChanged() { sidePanel.sftpQueue=false }
+        }
+        Connections {
+            target: sftpPane
+            function onOnlineChanged() { if (!sftpPane.online && sidePanel.terminalTab===1) sidePanel.terminalTab=0 }
+        }
         readonly property int tab: root.boardVisible ? 5 : root.liveMonitor ? -1 : terminalTab
         x: root.width - width - 12
         y: left.y
@@ -778,11 +788,12 @@ ApplicationWindow {
                 visible: !root.boardVisible && !root.liveMonitor
                 spacing: 6
                 Repeater {
-                    model: ["命令", "SFTP", "传输", "TFTP"]
+                    model: ["命令", "SFTP", "传输"]
                     Tool {
-                        width: Math.min(72, (root.expanded-78)/4)
+                        width: Math.min(72, (root.expanded-78)/3)
                         label: modelData
                         selected: sidePanel.tab === index
+                        enabled: index!==1 || sftpPane.online
                         onClicked: {
                             sidePanel.terminalTab = index
                             if (index === 0) notes.focusEditor()
@@ -801,23 +812,36 @@ ApplicationWindow {
                 width: parent.width
                 height: parent.height - y
             }
-            TftpPane {
+            Item {
                 y: 38
-                visible: sidePanel.tab === 3
+                visible: sidePanel.tab === 2
                 width: parent.width
                 height: parent.height - y
+                Rectangle {
+                    id: tftpFrame
+                    width: parent.width; height: Math.min(328, Math.floor((parent.height-8)*0.54))
+                    color: theme.window; radius: 12; border.color: theme.border
+                    Text { x: 12; y: 8; text: "TFTP"; color: theme.ink; font.family: uiFontFamily; font.pixelSize: 13 }
+                    TftpPane { anchors.fill: parent; anchors.margins: 12; anchors.topMargin: 29 }
+                }
+                Rectangle {
+                    y: tftpFrame.height+8; width: parent.width; height: parent.height-y
+                    color: theme.window; radius: 12; border.color: theme.border
+                    Text { x: 12; y: 8; text: "串口传输"; color: theme.ink; font.family: uiFontFamily; font.pixelSize: 13 }
+                    SerialTransferPane { anchors.fill: parent; anchors.margins: 12; anchors.topMargin: 29 }
+                }
             }
-            SerialTransferPane {
-                y: 38
-                visible: sidePanel.tab === 2 && root.terminalSession.serial
-                width: parent.width
-                height: parent.height - y
+            Tool {
+                anchors.right: parent.right; anchors.rightMargin: 30; width: 72; height: 30
+                visible: sidePanel.tab===1 && sftpPane.online
+                label: sidePanel.sftpQueue ? "文件" : "传输队列"
+                onClicked: sidePanel.sftpQueue=!sidePanel.sftpQueue
             }
             SftpPane {
                 id: sftpPane
                 y: 38
-                visible: sidePanel.tab === 1 || (sidePanel.tab === 2 && !root.terminalSession.serial)
-                transfers: sidePanel.tab === 2
+                visible: sidePanel.tab === 1 && online
+                transfers: sidePanel.sftpQueue
                 width: parent.width
                 height: parent.height - y
             }

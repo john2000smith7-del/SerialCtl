@@ -12,6 +12,7 @@
 - 命令笔记支持编辑、Ctrl+S 保存、Ctrl+O 导入、拖放单个文件及导出。Windows 使用原 %APPDATA%/SerialCtl/command-notebook.txt，首次读取兼容 commands.txt。文件读写调用原 CommandDocument。测试时在隔离账号下运行，Linux 可指定独立 XDG_DATA_HOME。
 - Ctrl+Enter 或运行按钮提交当前行或选区覆盖的完整行。右键运行按钮持续发送，再次点击可停止后续提交。持续发送仅对本次计划有效，切换会话或断线即停止。双击命令正文只运行所在行，双击行尾空白不发送。右上角的更多菜单可关闭双击运行，也可选择四档间隔，默认 500 ms。这两项保存在命令笔记同目录的 qt-notebook.ini。提交只表示写入队列，设备执行情况以终端回显为准。每个辅助进程绑定一个会话，调用原 CommandSelection、CommandMacroController 和 QueuedConnection。Qt 计时器接到下一步请求后才开始计时，断开后清除定时器。沿用 Telnet 默认 UTF-8 和 CR。
 - [功能差距及验收清单](MIGRATION.md) 区分已接入功能、待迁移页面和实机验证。
+- 本机账号做界面冒烟可用 `serialctl-qt.exe --data-dir <工作区内绝对路径>`。这只重定向 Qt 的应用数据、设置、审计和命令笔记，不隔离注册表、SSH 凭据、主机信任或真实设备。测试时再将 `TEMP` / `TMP` 指向工作区并设置 `QML_DISABLE_DISK_CACHE=1`。涉及真实账号设置或设备状态的测试仍按原有隔离要求执行。
 
 ## 终端快捷键
 

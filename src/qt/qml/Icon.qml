@@ -7,11 +7,11 @@ Item {
     property color tint: theme.ink
     clip: true
     Image {
-        width: parent.width * (toolbar ? 10 : 1)
-        height: parent.height
-        x: toolbar ? -glyph * parent.width : 0
-        source: toolbar ? (white ? "qrc:/art/toolbar-dark.png" : "qrc:/art/toolbar.png")
+        anchors.fill: parent
+        fillMode: Image.PreserveAspectFit
+        source: toolbar ? "image://toolbar/" + glyph + (white ? "/white" : "/black")
                         : "image://utility/" + glyph + "/" + tint.toString().slice(1)
+        smooth: true
         mipmap: true
     }
 }

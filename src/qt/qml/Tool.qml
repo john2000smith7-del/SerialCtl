@@ -44,7 +44,7 @@ Rectangle {
             visible: !tool.compact && text.length > 0
             anchors.verticalCenter: parent.verticalCenter
             text: tool.label
-            color: area.pressed || tool.primary ? "white" : tool.ink
+            color: !tool.enabled ? theme.muted : area.pressed || tool.primary ? "white" : tool.ink
             font.family: uiFontFamily
             font.pixelSize: 15
         }

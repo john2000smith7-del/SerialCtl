@@ -1,6 +1,6 @@
 # V3.0.0 Qt 前端与 Win32 的功能差距
 
-本表按用户可以完成的操作核对第五十五阶段源码。对照 [Win32 运行基线](../../docs/reviews/V2.0.32-christmas-theme/win32-baseline-review.md)、[原版使用说明](../../README.md) 和 [界面规则](../../docs/architecture/UI-DESIGN-GUIDE.md)。Qt 功能由独立的 [CMake 目标](CMakeLists.txt) 构建。表中“已接入”表示 Qt 有实际调用路径，平台验收另列。
+本表按用户可以完成的操作核对第五十六阶段源码。对照 [Win32 运行基线](../../docs/reviews/V2.0.32-christmas-theme/win32-baseline-review.md)、[原版使用说明](../../README.md) 和 [界面规则](../../docs/architecture/UI-DESIGN-GUIDE.md)。Qt 功能由独立的 [CMake 目标](CMakeLists.txt) 构建。表中“已接入”表示 Qt 有实际调用路径，平台验收另列。
 
 ## 当前可操作范围
 
@@ -42,6 +42,8 @@
 开发验证：Windows 原生 x64 Qt 5.15.2/v143 Qt CTest 22/22（含双网关回环卡片测试）。对照 Windows 本机 V2.0.32 实跑（EXE SHA-256 `92962d51db5eb9061d4855a6c80a415d2f006eee62fe1eb058260661558eb04d`，1607 × 903、120 DPI），从未签名 Qt 候选包解压验证了上述页面的打开状态、AI 草稿隔离、右栏选中本机 CMD 和长行查看（1292 × 726、120 DPI）。不同客户区尺寸，不能按像素直接等同。候选 ZIP SHA-256 `371e04208e0f4b087799a6c5994074096d655f3b9e220876b0ac53e25003a4fc`，EXE SHA-256 `f472a7aff16ef4d778b773194a9be9512d439bb17457ef84646357c4bc1b8a9f`。未进行真实 SSH AI、电源授权、连接实体串口、板卡测试、Win7 或升级验证。
 
 ## 验证边界及建议顺序
+
+第五十六阶段：普通右栏统一为命令、SFTP、传输；传输同页显示 TFTP 和串口区，SFTP 队列由已认证 SSH 的 SFTP 页打开。下拉共用主题弹层、选中项和滚动条；Windows UI 字体优先顺序沿用原版，工具栏原始图集逐图取样。此轮不是高 DPI 或多主题全面验收。
 
 1. 先完成终端交互和设置差异，覆盖断开、切换和弹窗录入时的输入隔离。按 [Qt 联调说明](README.md) 重跑测试。
 2. 再核对跨机串口共享和板卡 TFTP 下载。电源、AI、测试按页面拆开验收。涉及共享后端逻辑改变时先取得确认。

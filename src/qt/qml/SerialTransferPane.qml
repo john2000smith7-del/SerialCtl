@@ -10,6 +10,7 @@ Flickable {
     readonly property bool sized: receiving && protocol.index < 2
     readonly property bool canFinish: busy && info.receive && info.protocol === 0 && !info.length && !info.stopping
     readonly property bool ready: session.connected && !!info.supported && !session.running
+    readonly property bool configurable: session.serial && session.connected && !!info.supported && !pane.busy
     readonly property bool lengthValid: !sized || (/^[0-9]+$/.test(lengthField.text) && Number(lengthField.text) <= 4294967296)
     onSessionChanged: {
         // Derived bindings may still refer to the previous session during this signal.
@@ -26,18 +27,19 @@ Flickable {
     Column {
         id: controls
         width: pane.width - 4
-        spacing: 13
+        spacing: 8
         Text {
             width: parent.width
             elide: Text.ElideRight
             text: pane.session.address
+            visible: pane.session.serial && !!text
             color: theme.muted
             font.pixelSize: 13
         }
         Row {
             width: parent.width
             spacing: 8
-            enabled: !pane.busy
+            enabled: pane.configurable
             ConnectionChoice {
                 id: direction
                 width: (parent.width - 8) / 2
@@ -56,7 +58,7 @@ Flickable {
         Row {
             width: parent.width
             spacing: 4
-            enabled: !pane.busy
+            enabled: pane.configurable
             ConnectionField {
                 id: file
                 width: parent.width - 52
@@ -81,7 +83,7 @@ Flickable {
             id: lengthField
             width: parent.width
             visible: pane.sized
-            enabled: !pane.busy
+            enabled: pane.configurable
             label: "接收长度（字节）"
             text: "0"
             input.validator: RegularExpressionValidator { regularExpression: /[0-9]{0,10}/ }
@@ -91,9 +93,8 @@ Flickable {
             wrapMode: Text.Wrap
             font.pixelSize: 13
             color: pane.lengthValid ? theme.muted : theme.danger
-            text: !pane.lengthValid ? "接收长度应为 0 至 4294967296 字节" :
-                  pane.sized ? (protocol.index === 0 ? "长度为 0 时，点击“结束接收”保存。" : "长度为 0 时，文件可能包含尾部填充。") :
-                  pane.receiving ? "接收时不会覆盖已有文件。" : "请先让对端进入对应的接收模式。"
+            visible: pane.sized && !pane.lengthValid
+            text: "接收长度应为 0 至 4294967296 字节"
         }
         Row {
             width: parent.width
@@ -121,6 +122,7 @@ Flickable {
         }
         Rectangle {
             width: parent.width; height: 5; radius: 2
+            visible: pane.busy || pane.info.bytes>0
             color: theme.raised
             Rectangle {
                 radius: 2; height: parent.height; color: theme.accent
@@ -132,13 +134,14 @@ Flickable {
             color: theme.ink
             wrapMode: Text.Wrap
             text: (pane.info.bytes || 0) + (pane.info.total ? " / " + pane.info.total : "") + " 字节"
+            visible: pane.busy || pane.info.bytes>0
         }
         Text {
             width: parent.width
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
             color: theme.muted
-            text: !pane.session.connected ? "请先连接串口" : pane.session.running ? "请先停止命令发送" :
+            text: !pane.session.serial || !pane.session.connected ? "串口未连接" : pane.session.running ? "命令发送中" :
                   pane.info.supported === false ? "远端不支持文件传输" :
                   (pane.info.note || (pane.busy ? "正在传输…" : "等待传输")) +
                   (pane.info.partial && !pane.busy && !pane.info.success ? "\n" + pane.info.partial : "")

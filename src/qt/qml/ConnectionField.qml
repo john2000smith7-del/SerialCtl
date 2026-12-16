@@ -6,7 +6,7 @@ Column {
     property alias text: input.text
     property alias input: input
     width: 177
-    Text { text: parent.label; height: 24; color: theme.ink; font.pixelSize: 15 }
+    Text { text: parent.label; height: 24; color: theme.ink; font.family: uiFontFamily; font.pixelSize: 15 }
     TextField {
         id: input
         width: parent.width
@@ -15,6 +15,7 @@ Column {
         topPadding: 0
         bottomPadding: 0
         color: theme.ink
+        font.family: uiFontFamily
         font.pixelSize: 15
         selectedTextColor: "white"
         selectionColor: theme.accent

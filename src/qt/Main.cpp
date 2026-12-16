@@ -1,4 +1,5 @@
 #include "PackageCheck.h"
+#include "AppData.h"
 #include "GitChanges.h"
 #include "McpController.h"
 #include "AuditStore.h"
@@ -22,6 +23,8 @@
 #include <QQuickWindow>
 #include <QQuickImageProvider>
 #include <QPainter>
+#include <QFileInfo>
+#include <QDir>
 
 class PetFrames : public QQuickImageProvider {
     const serialctl::qt::PetController& pets_;
@@ -82,6 +85,22 @@ private:
     QImage atlas_;
 };
 
+class ToolbarImages : public QQuickImageProvider {
+public:
+    ToolbarImages() : QQuickImageProvider(Image) {}
+    QImage requestImage(const QString& id, QSize* size, const QSize&) override {
+        const auto& atlas=id.endsWith("/white") ? white_ : black_;
+        const auto index=id.section('/',0,0).toInt();
+        const auto tile=atlas.width()/10;
+        if (index<0 || index>=10 || !tile) return {};
+        const auto image=atlas.copy(index*tile,0,tile,atlas.height());
+        if (size) *size=image.size();
+        return image;
+    }
+private:
+    const QImage black_{":/art/toolbar.png"}, white_{":/art/toolbar-dark.png"};
+};
+
 int main(int argc, char** argv) {
     QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
     QQuickWindow::setSceneGraphBackend(QStringLiteral("software"));
@@ -95,16 +114,33 @@ int main(int argc, char** argv) {
 
     const auto families = QFontDatabase().families();
     QString family = app.font().family();
-    for (const auto& candidate : {"Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "SimSun"}) {
+#ifdef Q_OS_WIN
+    const auto candidates = {"Microsoft YaHei UI", "Microsoft YaHei", "SimSun", "Segoe UI"};
+#else
+    const auto candidates = {"Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "SimSun"};
+#endif
+    for (const auto& candidate : candidates) {
         if (families.contains(QString::fromLatin1(candidate), Qt::CaseInsensitive)) {
             family = QString::fromLatin1(candidate);
             break;
         }
     }
 
+    QFont uiFont(family);
+    uiFont.setPixelSize(15);
+    uiFont.setStyleStrategy(QFont::PreferAntialias);
+    QApplication::setFont(uiFont);
     QCoreApplication::setApplicationName("SerialCtl");
-    serialctl::qt::AuditStore audit(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
-    QSettings settings(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/qt-ui.ini",
+    const auto args=app.arguments();
+    const int dataOption=args.indexOf("--data-dir");
+    if (dataOption>=0) {
+        const QFileInfo root(args.value(dataOption+1));
+        if (!root.isAbsolute() || QDir(root.filePath()).isRoot() || !QDir().mkpath(root.filePath())) return 2;
+        app.setProperty("serialctlAppData",root.absoluteFilePath());
+    }
+    const auto data=serialctl::qt::appDataDirectory();
+    serialctl::qt::AuditStore audit(data);
+    QSettings settings(data + "/qt-ui.ini",
                        QSettings::IniFormat);
     serialctl::qt::SessionList sessions(&settings);
     serialctl::qt::McpController mcp(sessions);
@@ -123,7 +159,7 @@ int main(int argc, char** argv) {
             QObject::connect(session, &QObject::destroyed, prompt, &QMessageBox::close);
             prompt->open();
         });
-    serialctl::qt::Notebook notebook(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
+    serialctl::qt::Notebook notebook(data);
     SftpDialogs dialogs;
     serialctl::qt::TerminalShortcuts keys(settings);
     serialctl::qt::TftpController tftp;
@@ -153,9 +189,11 @@ int main(int argc, char** argv) {
     engine.rootContext()->setContextProperty(QStringLiteral("sftpDialogs"), &dialogs);
     engine.rootContext()->setContextProperty(QStringLiteral("notebook"), &notebook);
     engine.addImageProvider("utility", new UtilityIcons);
+    engine.addImageProvider("toolbar", new ToolbarImages);
     engine.rootContext()->setContextProperty(QStringLiteral("sessions"), &sessions);
     engine.rootContext()->setContextProperty("serialSharing", &sessions.sharing);
     engine.rootContext()->setContextProperty(QStringLiteral("uiFontFamily"), family);
+    engine.rootContext()->setContextProperty("sftpInstalled", QFileInfo(app.applicationDirPath()+"/psftp.exe").isFile());
     engine.rootContext()->setContextProperty("terminalKeys", &keys);
     QVariantMap initial;
     for (auto key : {"timestamps", "rightPaste", "collapsed", "leftCollapsed", "aiCollapsed", "powerCollapsed"})

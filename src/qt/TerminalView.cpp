@@ -1,4 +1,5 @@
 #include "TerminalView.h"
+#include "AppData.h"
 #include "RegisterCard.h"
 #include "TerminalViewportController.h"
 #include <QClipboard>
@@ -152,7 +153,7 @@ void TerminalView::clearScreen() {
 }
 
 static QString settingsPath() {
-    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/qt-ui.ini";
+    return appDataDirectory() + "/qt-ui.ini";
 }
 
 void TerminalView::saveLog() {

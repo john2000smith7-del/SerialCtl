@@ -7,7 +7,7 @@ Item {
     property bool transfers
     readonly property var session: root.terminalSession
     readonly property var info: session.sftp
-    readonly property bool online: session.ssh && session.connected
+    readonly property bool online: sftpInstalled && session.ssh && session.connected
     readonly property bool ready: online && !info.busy && info.loaded === true
     property var selected: []
     property int anchorIndex: -1
@@ -623,7 +623,7 @@ Item {
         y: parent.height - 48; width: parent.width; height: 48
         text: dropZone.containsDrag ? "上传到 " + (pane.dropIndex < 0 ? pane.info.path : pane.session.files[pane.dropIndex].name) :
               pane.info.error || (pane.info.busy ? "正在更新目录…" :
-              pane.info.active && !pane.transfers ? "文件传输中 · 在传输页查看进度" :
+              pane.info.active && !pane.transfers ? "文件传输中" :
               pane.transfers ? "" : pane.selected.length ? "已选 " + pane.selected.length + " 项" : (files.count + " 个项目"))
         wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight
         textFormat: Text.PlainText; font.pixelSize: 13

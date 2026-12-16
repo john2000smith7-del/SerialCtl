@@ -102,12 +102,4 @@ Column {
             }
         }
     }
-    Text {
-        color: theme.muted; font.pixelSize: 12
-        text: "持续保存会在重连后继续。RX/TX 单独记录，断线即停止。"
-    }
-    Text {
-        color: theme.danger; font.pixelSize: 12
-        text: "原始字节可还原输入的密码，请妥善保管诊断文件。"
-    }
 }

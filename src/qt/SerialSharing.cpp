@@ -1,4 +1,5 @@
 #include "SerialSharing.h"
+#include "AppData.h"
 #include "ContinuousLog.h"
 #include <QDir>
 #include <QSaveFile>
@@ -42,7 +43,7 @@ void SerialSharing::start(bool readOnly) {
     if (pending_ || process_.state() != QProcess::NotRunning) return;
     pending_ = true;
     status_.clear();
-    auto path = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/settings.ini";
+    auto path = appDataDirectory() + "/settings.ini";
 #ifndef Q_OS_WIN
     path = "Z:" + path.replace('/', '\\');
 #endif

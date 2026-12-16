@@ -16,15 +16,7 @@ Flickable {
     Column {
         id: form
         width: pane.width
-        spacing: 16
-        topPadding: 12
-        Text { text: "TFTP 下载服务"; color: theme.ink; font.bold: true; font.pixelSize: 16 }
-        Text {
-            width: parent.width
-            color: theme.muted
-            wrapMode: Text.Wrap
-            text: "仅允许下载，禁止上传和覆盖。切换页面或收起侧栏后，服务仍会运行。"
-        }
+        spacing: 8
         Row {
             width: parent.width
             spacing: 6
@@ -60,7 +52,7 @@ Flickable {
                 input.rightPadding: 4
             }
             Tool {
-                width: 28; y: 22; label: "▾"; hint: "选择本机 IPv4"; selected: true
+                width: 28; y: 22; glyph: 12; hint: "选择本机 IPv4"; selected: true
                 onClicked: {
                     choices.model=tftp.interfaces()
                     interfaces.open()
@@ -88,12 +80,6 @@ Flickable {
                 input.leftPadding: 8
             }
         }
-        Text {
-            width: parent.width
-            color: theme.muted
-            wrapMode: Text.Wrap
-            text: "127.0.0.1 仅供本机测试。连接板卡时填写对应网卡地址。TFTP 无认证，请仅在可信网络共享所需文件。"
-        }
         Tool {
             width: parent.width
             enabled: !tftp.busy || tftp.listening
@@ -103,7 +89,8 @@ Flickable {
             label: tftp.busy ? "停止服务" : "启动只读服务"
             onClicked: {
                 if (tftp.listening) tftp.stop()
-                else tftp.start(folder.text, ip.text, Number(port.text))
+                else if (ip.text.trim()==="127.0.0.1" || sftpDialogs.confirm("启动只读 TFTP？", "TFTP 无认证，请确认网卡和下载目录仅用于可信网络。"))
+                    tftp.start(folder.text, ip.text, Number(port.text))
             }
         }
         Text {
