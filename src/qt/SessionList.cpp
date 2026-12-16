@@ -172,7 +172,9 @@ bool SessionList::openSerial(int index, int baud, int bits, int parity, int stop
 }
 
 QVariant SessionList::data(const QModelIndex& index, int role) const {
-    if (!index.isValid() || role != Qt::UserRole || index.row() >= items_.size()) return {};
+    if (!index.isValid() || index.row() >= items_.size()) return {};
+    if (role==UnreadRole) return unread_.contains(items_.at(index.row()));
+    if (role!=Qt::UserRole) return {};
     return QVariant::fromValue(items_.at(index.row()));
 }
 
@@ -203,6 +205,15 @@ TerminalSession* SessionList::append() {
     auto* item = new TerminalSession(this);
     item->resize(current()->model().Columns(), current()->model().Rows());
     connect(item, &TerminalSession::stateChanged, this, &SessionList::availabilityChanged);
+    connect(item,&TerminalSession::stateChanged,this,[this,item,previous=item->status()]() mutable {
+        if (item->status()==previous) return;
+        previous=item->status();
+        if (current()==item || previous.isEmpty() || unread_.contains(item)) return;
+        const int row=items_.indexOf(item);
+        if (row<0) return;
+        unread_.insert(item);
+        emit dataChanged(index(row),index(row),{UnreadRole});
+    });
     connect(item, &TerminalSession::identityChanged, this, [this,item](const QString& oldKey, const QString& next) {
         emit challenge(item, oldKey, next);
     });
@@ -224,10 +235,16 @@ void SessionList::openCmd() {
     append()->connectCmd();
 }
 
+void SessionList::acknowledge() {
+    if (selected_>=0 && unread_.remove(current()))
+        emit dataChanged(index(selected_),index(selected_),{UnreadRole});
+}
+
 void SessionList::select(int row) {
     if (row < 0 || row >= items_.size() || row == selected_) return;
     current()->stopSelection();
     selected_ = row;
+    acknowledge();
     emit currentChanged();
 }
 
@@ -240,7 +257,9 @@ void SessionList::closeCurrent() {
     beginRemoveRows({}, selected_, selected_);
     auto* removed = items_.takeAt(selected_);
     selected_ = std::min(selected_, items_.size() - 1);
+    unread_.remove(removed);
     endRemoveRows();
+    acknowledge();
     emit currentChanged();
     removed->deleteLater();
 }
@@ -254,6 +273,7 @@ void SessionList::closeAll() {
     beginResetModel();
     for (auto* item : items_) item->deleteLater();
     items_.clear();
+    unread_.clear();
     selected_ = -1;
     endResetModel();
     emit currentChanged();

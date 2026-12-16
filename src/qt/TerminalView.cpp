@@ -1,4 +1,6 @@
 #include "TerminalView.h"
+#include "RegisterCard.h"
+#include "TerminalViewportController.h"
 #include <QClipboard>
 #include <QDesktopServices>
 #include <QFileDialog>
@@ -42,8 +44,8 @@ TerminalView::TerminalView() {
     setClip(true);
     searchTimer_.setSingleShot(true);
     connect(&searchTimer_, &QTimer::timeout, this, &TerminalView::refreshSearch);
-    connect(this, &QQuickItem::visibleChanged, this, [this] { if (isVisible()) update(); });
-    connect(this, &QQuickItem::activeFocusChanged, this, [this] { update(); });
+    connect(this, &QQuickItem::visibleChanged, this, [this] { if (isVisible()) update(); else dismissCard(); });
+    connect(this, &QQuickItem::activeFocusChanged, this, [this] { if (!hasActiveFocus()) dismissCard(); update(); });
     // Keep the grid stable during the sidebar transition. Reflow only on settle.
     resizeTimer_.setSingleShot(true);
     resizeTimer_.setInterval(55);
@@ -130,6 +132,7 @@ bool TerminalView::matchAtTop() const {
 }
 
 void TerminalView::selectAll() {
+    dismissCard();
     const auto& model = session_->model();
     if (!model.DisplayLineCount()) return;
     start_ = model.CaptureAnchor(0);
@@ -138,6 +141,7 @@ void TerminalView::selectAll() {
 }
 
 void TerminalView::clearScreen() {
+    dismissCard();
     start_.reset();
     end_.reset();
     reading_.reset();
@@ -211,6 +215,10 @@ void TerminalView::setSession(TerminalSession* session) {
     if (session_ == session) return;
     if (session_) disconnect(session_, nullptr, this, nullptr);
     findText({});
+    dismissCard();
+    reading_.reset();
+    start_.reset();
+    end_.reset();
     session_ = session;
     if (session_) {
         connect(session_, &TerminalSession::logOpened, this, [](const QString& directory) {
@@ -220,11 +228,13 @@ void TerminalView::setSession(TerminalSession* session) {
             if (isVisible()) emit notice(text);
         });
         connect(session_, &TerminalSession::modelChanged, this, [this] {
+            if (!inspected_.isEmpty() && inspected_!=selectionText()) dismissCard();
             if (!query_.isEmpty() && !searchTimer_.isActive()) searchTimer_.start(160);
             if (isVisible()) update();
         });
         connect(session_, &TerminalSession::stateChanged, this, [this] {
             if (session_->connecting()) {
+                dismissCard();
                 reading_.reset();
                 start_.reset();
                 end_.reset();
@@ -338,6 +348,7 @@ void TerminalView::paint(QPainter* p) {
         if (hasActiveFocus() && session_->connected() && index == model.CursorDisplayLine() && model.CursorVisible())
             p->fillRect(gutter() + model.CursorColumn() * CellWidth, y + Row - 3, CellWidth, 2, text);
     }
+    if (!inspected_.isEmpty()) registerCard().paint(*p,registerValue_,dark_);
     if (lastTop()) {
         const int track = int(height()) - 16;
         const int thumb = std::max(28, track * model.Rows() / int(model.DisplayLineCount()));
@@ -361,6 +372,7 @@ void TerminalView::copy() {
 }
 
 void TerminalView::paste() {
+    dismissCard();
     if (!session_ || !session_->connected()) return;
     auto data = QGuiApplication::clipboard()->text().toUtf8();
     if (data.isEmpty()) return;
@@ -387,8 +399,52 @@ void TerminalView::paste() {
     session_->sendText(data, bracketed);
 }
 
+void TerminalView::inspectSelection() {
+    const auto text=selectionText();
+    const auto value=TerminalViewportController::ParseRegisterValue(text.toStdWString());
+    if (!value) return dismissCard();
+    inspected_=text;
+    registerValue_=*value;
+    update();
+}
+
+void TerminalView::dismissCard() {
+    cardPressed_=false;
+    if (inspected_.isEmpty()) return;
+    inspected_.clear();
+    update();
+}
+
+RegisterCard TerminalView::registerCard() const {
+    if (inspected_.isEmpty() || !hasActiveFocus() || !session_ || !start_ || !end_) return {};
+    const auto& model=session_->model();
+    auto first=model.LocateAnchor(*start_), last=model.LocateAnchor(*end_);
+    if (first>last) std::swap(first,last);
+    const auto top=topLine();
+    if (int(first.first)>=top+model.Rows() || int(last.first)<top) return {};
+    const bool single=first.first==last.first;
+    const int x=gutter()+(single ? first.second*CellWidth : 0);
+    const int y=16+(int(first.first)-top)*Row;
+    return RegisterCard::place({int(width()),int(height())},
+        {x,y,(single ? last.second-first.second+1 : model.Columns())*CellWidth,int(last.first-first.first+1)*Row});
+}
+
+bool TerminalView::clickCard(QPoint pos) {
+    const auto card=registerCard();
+    if (!card.bounds.contains(pos)) return false;
+    cardPressed_=true;
+    const int bit=card.bitAt(pos);
+    if (bit>=0) {
+        registerValue_^=std::uint32_t{1}<<bit;
+        update();
+    }
+    return true;
+}
+
 void TerminalView::mouseDoubleClickEvent(QMouseEvent* event) {
     if (event->button() != Qt::LeftButton) return mousePressEvent(event);
+    if (clickCard(event->pos())) return;
+    dismissCard();
     if (event->x() < gutter() || event->y() < 16 || (lastTop() && event->x() >= width() - 16)) return;
     const auto& model = session_->model();
     const auto cell = model.LocateAnchor(hit(event->localPos()));
@@ -415,12 +471,15 @@ void TerminalView::mouseDoubleClickEvent(QMouseEvent* event) {
     end_ = model.CaptureAnchor(cell.first, last);
     wordSelected_ = true;
     copy();
+    inspectSelection();
     update();
 }
 
 void TerminalView::mousePressEvent(QMouseEvent* event) {
     wordSelected_ = false;
     forceActiveFocus();
+    if (event->button()==Qt::LeftButton && clickCard(event->pos())) return;
+    dismissCard();
     if (event->button() == Qt::RightButton) {
         if (!rightPaste_ || event->modifiers().testFlag(Qt::ShiftModifier))
             emit menuRequested(event->x(), event->y());
@@ -438,6 +497,7 @@ void TerminalView::mousePressEvent(QMouseEvent* event) {
 }
 
 void TerminalView::mouseMoveEvent(QMouseEvent* event) {
+    if (cardPressed_) return;
     if (scrolling_) scrollTo(qRound(lastTop() * event->y() / height()));
     else if (!wordSelected_ && start_ && event->buttons().testFlag(Qt::LeftButton)) {
         end_ = hit(event->localPos());
@@ -446,7 +506,11 @@ void TerminalView::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void TerminalView::mouseReleaseEvent(QMouseEvent* event) {
-    if (event->button() == Qt::LeftButton && !scrolling_ && !wordSelected_) copy();
+    if (cardPressed_) { cardPressed_=false; return; }
+    if (event->button() == Qt::LeftButton && !scrolling_ && !wordSelected_) {
+        copy();
+        if (end_) inspectSelection();
+    }
     wordSelected_ = false;
     scrolling_ = false;
 }
@@ -460,6 +524,7 @@ void TerminalView::wheelEvent(QWheelEvent* event) {
 }
 
 void TerminalView::inputMethodEvent(QInputMethodEvent* event) {
+    dismissCard();
     if (session_->cmd()) session_->insertCmd(event->commitString());
     else session_->sendText(event->commitString().toUtf8());
     event->accept();
@@ -471,6 +536,7 @@ void TerminalView::keyPressEvent(QKeyEvent* event) {
     const int key = event->key();
     // Modifier presses precede the shortcut and must preserve the CMD selection.
     if (key==Qt::Key_Control || key==Qt::Key_Shift || key==Qt::Key_Alt || key==Qt::Key_Meta) return;
+    dismissCard();
     if (key == Qt::Key_Menu || (key == Qt::Key_F10 && flags == Qt::ShiftModifier))
         return emit menuRequested(12,12);
     if (shortcuts_ && shortcuts_->serialF2() && session_->serial() && key == Qt::Key_F2 && !flags) {
@@ -497,8 +563,9 @@ void TerminalView::keyPressEvent(QKeyEvent* event) {
     }
     if (event->matches(QKeySequence::Copy) && end_) return copy();
     if (flags == Qt::ShiftModifier && !model.AlternateScreen()) {
-        if (key == Qt::Key_PageUp) return scrollTo(topLine() - model.Rows());
-        if (key == Qt::Key_PageDown) return scrollTo(topLine() + model.Rows());
+        const int page=std::max(1,model.Rows()-1);
+        if (key == Qt::Key_PageUp) return scrollTo(topLine() - page);
+        if (key == Qt::Key_PageDown) return scrollTo(topLine() + page);
         if (key == Qt::Key_Home) return scrollTo(0);
         if (key == Qt::Key_End) return scrollTo(lastTop());
     }
@@ -515,11 +582,11 @@ void TerminalView::keyPressEvent(QKeyEvent* event) {
         scrollTo(lastTop());
         return session_->sendEnter();
     }
-    const int modifiers = (flags & Qt::ShiftModifier ? 1 : 0) |
+    const int modifiers = ((flags & Qt::ShiftModifier) || key==Qt::Key_Backtab ? 1 : 0) |
                           (flags & Qt::AltModifier ? 2 : 0) |
                           (flags & Qt::ControlModifier ? 4 : 0);
     static const QHash<int, QByteArray> names{
-        {Qt::Key_Return,"Enter"}, {Qt::Key_Enter,"Enter"}, {Qt::Key_Tab,"Tab"},
+        {Qt::Key_Return,"Enter"}, {Qt::Key_Enter,"Enter"}, {Qt::Key_Tab,"Tab"}, {Qt::Key_Backtab,"Tab"},
         {Qt::Key_Backspace,"Backspace"}, {Qt::Key_Escape,"Escape"}, {Qt::Key_Insert,"Insert"},
         {Qt::Key_Delete,"Delete"}, {Qt::Key_PageUp,"PageUp"}, {Qt::Key_PageDown,"PageDown"}
     };

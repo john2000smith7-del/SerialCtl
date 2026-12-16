@@ -160,7 +160,17 @@ ApplicationWindow {
     }
     function focusTerminal() {
         const view = terminals.itemAt(sessions.selected)
-        if (view) view.forceActiveFocus()
+        if (view && view.visible && view.enabled && view.height>0) view.forceActiveFocus()
+    }
+    function activateSession(index,keyboard) {
+        root.boardVisible=false
+        root.aiVisible=false
+        root.powerVisible=false
+        sessions.select(index)
+        if (keyboard) {
+            sessionList.forceActiveFocus()
+            sessionList.positionViewAtIndex(index,ListView.Contain)
+        } else root.focusTerminal()
     }
     Rectangle {
         id: toolbar
@@ -195,7 +205,8 @@ ApplicationWindow {
                         if (index === 5) {
                             root.powerVisible = false
                             root.aiVisible = !root.aiVisible
-                            if (!root.aiVisible) root.focusTerminal()
+                            if (root.aiVisible) assistantPane.focusPrompt()
+                            else root.focusTerminal()
                         } else if (index === 4) {
                             root.aiVisible = false
                             root.powerVisible = !root.powerVisible
@@ -203,7 +214,7 @@ ApplicationWindow {
                         } else if (index < 3) dialog.showFor(index)
                         else {
                             sessions.openCmd()
-                            root.focusTerminal()
+                            root.activateSession(sessions.selected,false)
                         }
                     }
                 }
@@ -311,17 +322,25 @@ ApplicationWindow {
                 id: sessionList
                 keyNavigationEnabled: false
                 Keys.onPressed: {
-                    if (event.modifiers || !count) return
-                    if (event.key===Qt.Key_Up || event.key===Qt.Key_Down) {
+                    if (!count || (event.modifiers & ~Qt.KeypadModifier)) return
+                    const pageRows=Math.max(1,Math.floor((height+spacing)/(48+spacing))-1)
+                    let row=sessions.selected
+                    switch (event.key) {
+                    case Qt.Key_Up: --row; break
+                    case Qt.Key_Down: ++row; break
+                    case Qt.Key_Home: row=0; break
+                    case Qt.Key_End: row=count-1; break
+                    case Qt.Key_PageUp: row-=pageRows; break
+                    case Qt.Key_PageDown: row+=pageRows; break
+                    case Qt.Key_Return:
+                    case Qt.Key_Enter:
                         event.accepted=true
-                        root.boardVisible=false
-                        sessions.select((sessions.selected+(event.key===Qt.Key_Up ? -1 : 1)+count)%count)
-                        forceActiveFocus()
-                    } else if (event.key===Qt.Key_Return || event.key===Qt.Key_Enter) {
-                        event.accepted=true
-                        root.boardVisible=false
-                        root.focusTerminal()
+                        root.activateSession(row,false)
+                        return
+                    default: return
                     }
+                    event.accepted=true
+                    root.activateSession(Math.max(0,Math.min(count-1,row)),true)
                 }
                 x: 16
                 y: root.boardVisited ? 96 : 62
@@ -356,6 +375,7 @@ ApplicationWindow {
                         width: parent.width - 44
                         Text {
                             width: parent.width
+                            id: sessionAddress
                             text: channel.address
                             textFormat: Text.PlainText
                             color: chosen ? "white" : theme.ink
@@ -365,15 +385,20 @@ ApplicationWindow {
                         Text {
                             width: parent.width
                             elide: Text.ElideRight
-                            text: (channel.connected ? "● 已连接" : channel.connecting ? "连接中" : "已断开") +
+                            id: sessionState
+                            text: (unreadStatus ? "新状态 · " : "") + (channel.connected ? "● 已连接" : channel.connecting ? "连接中" : "已断开") +
                                   (channel.logLabel ? " · " + channel.logLabel : "")
-                            color: chosen ? "white" : theme.muted
+                            color: chosen ? "white" : unreadStatus ? (channel.connected ? theme.accent : theme.danger) : theme.muted
                             font.pixelSize: 12
                         }
                     }
                     MouseArea {
                         anchors.fill: parent
-                        onClicked: { root.boardVisible=false; sessions.select(index); root.focusTerminal() }
+                        hoverEnabled: true
+                        ToolTip.visible: containsMouse && (sessionAddress.truncated || sessionState.truncated || unreadStatus)
+                        ToolTip.delay: 450
+                        ToolTip.text: (channel.address+"\n"+channel.status).replace(/&/g,"&amp;").replace(/</g,"&lt;")
+                        onClicked: root.activateSession(index,false)
                     }
                 }
             }
@@ -456,7 +481,7 @@ ApplicationWindow {
         color: theme.field
         Item {
             anchors.fill: parent
-            visible: !root.boardVisible
+            visible: !root.boardVisible && (!root.aiVisible || assistantPane.monitor)
             anchors.topMargin: supply.height + assistantPane.height
             clip: true
             Image {
@@ -480,7 +505,7 @@ ApplicationWindow {
                     anchors.margins: 2
                     session: channel
                     visible: index === sessions.selected
-                    enabled: visible
+                    enabled: visible && height>0
                     id: terminalView
                     dark: theme.dark
                     timestamps: root.timestamps
@@ -675,6 +700,6 @@ ApplicationWindow {
     }
     ConnectionDialog {
         id: dialog
-        onConnected: root.focusTerminal()
+        onConnected: root.activateSession(sessions.selected,false)
     }
 }

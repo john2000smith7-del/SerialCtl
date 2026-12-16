@@ -2,6 +2,7 @@
 #include "SerialSharing.h"
 #include "TerminalSession.h"
 #include <QAbstractListModel>
+#include <QSet>
 
 namespace serialctl::qt {
 class SessionList : public QAbstractListModel {
@@ -42,7 +43,10 @@ public:
     Q_INVOKABLE bool openSerial(int index, int baud, int bits, int parity, int stop, int flow,
                                 int encoding = 0, int ending = 0, bool echo = false);
     int rowCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : items_.size(); }
-    QHash<int, QByteArray> roleNames() const override { return {{Qt::UserRole, "channel"}}; }
+    enum { UnreadRole=Qt::UserRole+1 };
+    QHash<int, QByteArray> roleNames() const override {
+        return {{Qt::UserRole,"channel"},{UnreadRole,"unreadStatus"}};
+    }
     QVariant data(const QModelIndex& index, int role) const override;
     TerminalSession* current() { return items_.value(selected_, &empty_); }
     int selected() const { return selected_; }
@@ -74,6 +78,8 @@ private:
     QString scanError_;
     QStringList names_, labels_;
     TerminalSession* append();
+    QSet<TerminalSession*> unread_;
+    void acknowledge();
     QList<TerminalSession*> items_;
     TerminalSession empty_;
     int selected_ = -1;

@@ -8,6 +8,8 @@
 
 namespace serialctl::qt {
 
+struct RegisterCard;
+
 class TerminalView : public QQuickPaintedItem {
     Q_OBJECT
     Q_PROPERTY(TerminalSession* session READ session WRITE setSession NOTIFY sessionChanged)
@@ -71,6 +73,13 @@ private:
     int lastTop() const;
     void scrollTo(int line);
     Anchor hit(QPointF point) const;
+    void inspectSelection();
+    void dismissCard();
+    RegisterCard registerCard() const;
+    bool clickCard(QPoint pos);
+    QString inspected_;
+    std::uint32_t registerValue_=0;
+    bool cardPressed_=false;
     void refreshSearch();
     void acceptSearch();
     void revealMatch();

@@ -108,7 +108,7 @@ Item {
         Tool { label: "历史"; width: 64; enabled: assistantChat.connected && !assistantChat.busy
             opacity: enabled ? 1 : 0.45; onClicked: archive.open() }
         Tool { width: 88; label: "实时终端"; selected: page.monitor; visible: page.width >= 488
-            onClicked: page.monitor = !page.monitor }
+            onClicked: { page.monitor = !page.monitor; if (!page.monitor) page.focusPrompt() } }
     }
     Tool { y: 10; anchors.right: parent.right; anchors.rightMargin: 10; label: "×"; hint: "返回终端"
         onClicked: { root.aiVisible = false; root.focusTerminal() } }

@@ -262,3 +262,10 @@ SERIALCTL_WINE 可设为 Wine 启动脚本的绝对路径，脚本须透传全�
 Qt 助手复用 WorkspaceReadCommand 和 WorkspaceReplaceCommand，按原版规则检查符号链接、并发修改和写入权限。服务器需提供兼容的 POSIX shell、base64、cmp、mktemp 和支持 --reference 的 chmod 等工具。包含原文和新内容的写入脚本超过 126 KiB 时会拒绝提交。该入口不向模型追加文件内容，也不会使用其他终端或 SFTP 账号。
 
 qt_remote_attachments 同时检查 SSH 项目经验的命令、目标目录、敏感词、撤销、并发改写和切换会话后迟到的结果。离线进程只核对请求与响应。文件系统行为由 tests/integration/workspace_transaction_posix.py 在临时目录中单独验证。
+
+### 终端选区与会话导航
+
+- 拖选或双击符合原版规则的数值后，在终端内显示 32 位寄存器卡片。支持带 0x 前缀的一至八位十六进制数、八位无前缀十六进制数和一至八位纯数字。纯数字也按十六进制解析。点位号或数字会翻转预览中的该位，选区、剪贴板和设备均保持原样。窄窗口改为单列，空间不足时隐藏。
+- Shift+PageUp 和 Shift+PageDown 翻页时保留一行上下文。备用屏幕仍将组合键交给终端程序。AI 页面关闭实时终端时，输入焦点回到草稿框。
+- 用 Ctrl+F6 或 Ctrl+Shift+F6 切到左栏。方向键、Home、End、PageUp 和 PageDown 可切换会话并保留列表焦点，Enter 返回终端。长地址悬停可查看完整信息。后台连接状态变化时显示“新状态”，选中后消除。普通终端输出不会触发提醒。
+- qt_terminal_view 在离屏窗口中检查位翻转、卡片定位、剪贴板、选区失效和翻页。qt_session_list 使用两条回环连接核对后台断开、状态提醒和选中清除。

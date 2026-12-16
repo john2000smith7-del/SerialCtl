@@ -333,8 +333,20 @@ int main(int argc, char** argv) {
     CHECK(!cmd->connected() && sessions.busy());
     sessions.closeCurrent();
     CHECK(sessions.selected() == 1 && sessions.rowCount() == 2 && first->connected() && second->connected());
+    const auto unread=[&](int row) {
+        return sessions.data(sessions.index(row),serialctl::qt::SessionList::UnreadRole).toBool();
+    };
+    CHECK(!unread(1));
+    sessions.select(0);
+    b->write("ordinary output\r\n");
+    CHECK(waitFor([&]{return contains(second,L"ordinary output");}));
+    CHECK(!unread(1));
     b->disconnectFromHost();
     CHECK(waitFor([&]{ return !second->connected(); }));
+    CHECK(unread(1) && !unread(0));
+    sessions.select(1);
+    CHECK(!unread(1));
+    qInfo()<<"PASS background disconnect notice, ordinary output and acknowledgment";
     CHECK(waitFor([&]{
         if (!second->connecting() && !second->connected()) second->reconnect();
         return second->connected() && server.hasPendingConnections();
