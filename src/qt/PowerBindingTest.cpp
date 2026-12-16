@@ -4,6 +4,7 @@
 #include <QElapsedTimer>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QTemporaryDir>
 #include <QThread>
 #include "PowerController.h"
 
@@ -28,7 +29,30 @@ static bool waitFor(Condition ready, int ms = 10000) {
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     SessionList sessions;
-    serialctl::qt::PowerController power;
+    QTemporaryDir temp;
+    QSettings settings(temp.filePath("qt-ui.ini"), QSettings::IniFormat);
+    serialctl::qt::PowerController power(&settings);
+    auto stamp = [&]{ return power.card()["stamp"].toString(); };
+    if (app.arguments().contains("--card-offline")) {
+        CHECK(temp.isValid() && !power.card()["open"].toBool() && stamp().isEmpty());
+        power.openCard();
+        const auto before = stamp();
+        CHECK(power.card()["close"].toBool() && !power.card()["disconnect"].toBool());
+        CHECK(!power.cardAction(before,"disconnect").isEmpty());
+        CHECK(power.cardAction(before,"rename","  Bench PSU  ").isEmpty());
+        CHECK(!power.cardAction(before,"close").isEmpty());
+        CHECK(!power.cardAction(stamp(),"rename","invalid\nname").isEmpty());
+        CHECK(power.card()["alias"] == "Bench PSU" && !power.authorized());
+        CHECK(power.cardAction(stamp(),"close").isEmpty());
+        CHECK(!power.card()["open"].toBool());
+        power.openCard();
+        CHECK(stamp() != before);
+        serialctl::qt::PowerController restored(&settings);
+        CHECK(restored.card()["alias"] == "Bench PSU");
+        CHECK(power.cardAction(stamp(),"rename","").isEmpty());
+        CHECK(!settings.contains("cards/power"));
+        return 0;
+    }
     QTcpServer server;
     CHECK(server.listen(QHostAddress::LocalHost));
     sessions.openTelnet("127.0.0.1", server.serverPort());
@@ -97,5 +121,23 @@ int main(int argc, char** argv) {
     CHECK(waitFor(stopped));
     CHECK(!first->connected() && second->connected() && stats()["written"].toInt() == 0);
     CHECK(!b->readAll().contains("bound-only"));
+    power.openCard();
+    CHECK(power.card()["disconnect"].toBool());
+    const auto connectedStamp = stamp();
+    power.submit({{"type","output"},{"target",power.state()["connectionId"]},{"expectedMode",mode},
+                  {"enabled",true},{"channels",channels}});
+    CHECK(!power.cardAction(connectedStamp,"close").isEmpty());
+    CHECK(waitFor([&]{ return !power.pending() && channel()["output"] == true; }));
+    CHECK(power.cardAction(connectedStamp,"disconnect").isEmpty());
+    CHECK(power.card()["changing"].toBool());
+    CHECK(waitFor([&]{ return !power.card()["changing"].toBool() && !power.card()["live"].toBool(); }));
+    CHECK(power.card()["open"].toBool() && power.card()["warning"].toBool() &&
+          channel()["output"] == true && power.state()["readbackStale"].toBool());
+    CHECK(!power.cardAction(connectedStamp,"close").isEmpty());
+    power.submit({{"type","connect"},{"port","INVALID"}});
+    CHECK(waitFor([&]{ return !power.pending() && power.card()["live"].toBool(); }));
+    CHECK(power.cardAction(stamp(),"close").isEmpty());
+    CHECK(power.card()["open"].toBool());
+    CHECK(waitFor([&]{ return !power.card()["open"].toBool() && !power.card()["live"].toBool(); }));
     qInfo() << "PASS simulated cycle, session binding, split hit, miss, delayed cancellation, pause/resume, disconnect";
 }

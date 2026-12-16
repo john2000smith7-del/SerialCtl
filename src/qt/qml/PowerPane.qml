@@ -130,6 +130,7 @@ Item {
         }
         Tool {
             width: 72; visible: connected || powerController.remote
+            enabled: !boardTest.fullRun && !powerController.card.changing
             selected: true; label: "断开"
             onClicked: pane.submit({type:"disconnect"})
         }

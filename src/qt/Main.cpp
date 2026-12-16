@@ -96,7 +96,7 @@ int main(int argc, char** argv) {
     SftpDialogs dialogs;
     serialctl::qt::TerminalShortcuts keys(settings);
     serialctl::qt::TftpController tftp;
-    serialctl::qt::PowerController power;
+    serialctl::qt::PowerController power(&settings);
     using serialctl::qt::SerialSharing;
     using serialctl::qt::PowerController;
     QObject::connect(&sessions.sharing, &SerialSharing::powerMessage, &power, &PowerController::gateway);

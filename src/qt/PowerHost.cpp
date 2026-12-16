@@ -25,6 +25,8 @@ class PowerHost {
     RemotePowerClient remote_;
     std::set<std::string> pending_;
     std::string notice_;
+    std::string cardAction_;
+    Json cardResult_;
     bool paired_ = false;
 
     std::string sharedId_;
@@ -55,12 +57,14 @@ class PowerHost {
     void execute(Json& request) {
         const auto op = request.at("type").get<std::string>();
         if (op == "poll") return;
+        const bool card = op == "disconnect" && request.contains("cardRequest");
         if (board_.hardware()) {
             if (op=="stop" || (op=="output" && !request.value("enabled",true))) board_.cancel();
             else throw std::runtime_error(u8"板卡测试占用电源，请先停止测试并等待下电确认");
         }
         if (op == "unshare") { unshare(); return; }
         if (check_.running()) {
+            if (card) throw std::runtime_error(u8"电源自检中，请先停止自检");
             if (op == "stop" || op == "disconnect" || op == "lock" ||
                 (op == "output" && !request.value("enabled",true))) check_.cancel();
             else throw std::runtime_error(u8"电源自检中，请先停止自检");
@@ -86,6 +90,9 @@ class PowerHost {
         if (!PowerService::ConnectionAvailable()) throw std::runtime_error(PowerService::ConnectionUnavailableMessage());
         const auto snapshot = state();
         const bool connected = snapshot.value("connected", false);
+        if (card && (request.at("target") != snapshot.value("connectionId", "") ||
+                     request.at("remoteHost") != snapshot.value("remoteHost", "") || request.at("paired") != paired_))
+            throw std::runtime_error(u8"电源连接已变化，请重新操作");
         if (op == "selfTest") {
             if (!connected || paired_ || !sharedId_.empty() || !pending_.empty() || !cycle_.expired() ||
                 snapshot.at("connectionId") != request.at("target") || snapshot.at("mode") != request.at("expectedMode") ||
@@ -123,6 +130,7 @@ class PowerHost {
         } else if (op == "disconnect" && paired_) {
             detach();
             notice_ = u8"远程连接已断开，请核对设备输出";
+            if (card) cardResult_["state"] = "completed";
             return;
         } else if (op == "export" && !paired_) {
             std::wstring error;
@@ -138,7 +146,7 @@ class PowerHost {
                 throw std::runtime_error(u8"连接或工作模式已变化，请重新操作");
             request.erase("target");
             request.erase("expectedMode");
-            if (op == "disconnect") request["preserveOutputs"] = false;
+            if (op == "disconnect" && !card) request["preserveOutputs"] = false;
             if (op == "batch") {
                 if (request.at("mode") != snapshot.at("mode")) throw std::runtime_error(u8"工作模式已变化");
                 for (const auto& channel : snapshot.at("channels"))
@@ -158,6 +166,7 @@ class PowerHost {
         if (observer && !result.contains("error")) cycle_ = observer;
         if (result.contains("error")) throw std::runtime_error(result["error"].get<std::string>());
         pending_.insert(result.at("id").get<std::string>());
+        if (card) cardAction_ = result.at("id").get<std::string>();
         notice_ = u8"已提交，等待设备反馈";
     }
 
@@ -183,6 +192,11 @@ public:
             catch (...) { result = {{"error",u8"无效电源请求"}}; }
             return {{"reply",request.at("seq")},{"generation",request.at("generation")},{"result",result}};
         }
+        const bool card = request.value("type", "") == "disconnect" && request.contains("cardRequest");
+        if (card) {
+            cardAction_.clear();
+            cardResult_ = {{"request", request.at("cardRequest")}, {"state", "pending"}};
+        }
         try {
             execute(request);
             for (auto it = pending_.begin(); it != pending_.end();) {
@@ -190,12 +204,19 @@ public:
                 const auto status = action.value("state", "");
                 if (status == "queued" || status == "running") { ++it; continue; }
                 notice_ = action.value("error", status == "completed" ? u8"操作已完成" : u8"操作已取消或未确认");
+                if (*it == cardAction_) {
+                    cardResult_["state"] = status == "completed" ? "completed" : "failed";
+                    cardAction_.clear();
+                }
                 it = pending_.erase(it);
             }
-        } catch (const std::exception& e) { notice_ = e.what(); }
+        } catch (const std::exception& e) {
+            notice_ = e.what();
+            if (card) cardResult_["state"] = "failed";
+        }
         const auto active = cycle_.lock();
         return {{"run",active && active->Healthy() ? active->run : 0u},{"state",state()}, {"selfTest",check_.status()}, {"authorized",PowerService::ConnectionAvailable()},
-                {"pending",!pending_.empty()}, {"remote",paired_}, {"notice",notice_}};
+                {"pending",!pending_.empty()}, {"remote",paired_}, {"notice",notice_}, {"cardResult",cardResult_}};
     }
 };
 }

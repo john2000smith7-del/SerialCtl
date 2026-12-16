@@ -13,10 +13,13 @@ Popup {
     background: Rectangle { radius: 12; color: theme.panel; border.color: theme.border }
     property var owner: null
     property var info: ({})
+    property bool powerTarget: false
+    property var groupPower: ({})
     property string operation: ""
     property string error: ""
-    readonly property bool blocked: (boardTest.fullRun || boardTest.state.running===true) &&
-                                    (operation==="all" || owner===boardTest.target)
+    readonly property bool blocked: boardTest.fullRun && powerTarget ||
+        (boardTest.fullRun || boardTest.state.running===true) &&
+        (operation==="all" || (!powerTarget && owner && owner===boardTest.target))
     function place(point) {
         x=Math.max(8,Math.min(point.x,root.width-width-8))
         y=Math.max(8,Math.min(point.y,root.height-height-8))
@@ -34,23 +37,35 @@ Popup {
     }
     function present(item,point) {
         owner=item
-        info=sessions.cardInfo(item)
+        powerTarget=!item
+        info=powerTarget ? powerController.card : sessions.cardInfo(item)
         if (!info.stamp) return
         error=operation=""
         place(point)
         open()
         actions.forceActiveFocus()
     }
-    function header(item,action) {
+    function header(item,action,isPower) {
         owner=item
-        info=action==="all" ? sessions.groupInfo() : sessions.cardInfo(item)
+        powerTarget=!!isPower
+        groupPower=action==="all" ? powerController.card : ({})
+        info=action==="all" ? sessions.groupInfo() : powerTarget ? powerController.card : sessions.cardInfo(item)
         error=operation=""
-        if (!info.stamp) return
+        if (!info.stamp && !(action==="all" && groupPower.stamp)) return
         choose(action)
+    }
+    function applyGroup(confirmed) {
+        const power=powerController.card
+        if (groupPower.stamp!==power.stamp || (power.open && !power.close)) return "电源连接已变化或正忙，请重试"
+        if (info.stamp!==sessions.groupInfo().stamp) return "连接或传输已变化，请重试"
+        const terminalBusy=sessions.busy
+        const failure=info.stamp ? sessions.groupAction(info.stamp,confirmed,!!power.live) : ""
+        if (failure) return failure
+        return power.open && (power.live || !terminalBusy) ? powerController.cardAction(power.stamp,"all","") : ""
     }
     function choose(action) {
         operation=action
-        if (blocked) { statusPopup.show("板卡测试正在使用串口"); close(); return }
+        if (blocked) { statusPopup.show("板卡测试正在使用连接"); close(); return }
         if (action!=="rename" && (!info.transfer || action==="reconnect")) return apply(false)
         name.text=info.alias || ""
         place(Qt.point((root.width-width)/2,(root.height-height)/2))
@@ -59,14 +74,15 @@ Popup {
         else cancel.forceActiveFocus()
     }
     function apply(confirmed) {
-        if (blocked) { close(); statusPopup.show("板卡测试正在使用串口"); return }
-        const failure=operation==="all" ? sessions.groupAction(info.stamp,confirmed) :
+        if (blocked) { close(); statusPopup.show("板卡测试正在使用连接"); return }
+        const failure=operation==="all" ? applyGroup(confirmed) : powerTarget ?
+              powerController.cardAction(info.stamp,operation,name.text) :
               sessions.cardAction(owner,info.stamp,operation,name.text,confirmed)
         if (failure && operation==="rename") { error=failure; return }
         close()
         if (failure) statusPopup.show(failure)
     }
-    onClosed: { owner=null; info=({}); name.clear(); error=operation="" }
+    onClosed: { owner=null; powerTarget=false; groupPower=info=({}); name.clear(); error=operation="" }
     Column {
         id: actions
         Keys.onDownPressed: menu.move(1)

@@ -2,9 +2,12 @@
 #include "AuditStore.h"
 #include <QCoreApplication>
 #include <QFileDialog>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QRegularExpression>
+#include <QSettings>
 #include <QTimer>
 #include <QPointer>
 #include "TerminalSession.h"
@@ -20,12 +23,32 @@ class PowerController : public QObject {
     Q_PROPERTY(QVariantMap selfTest READ selfTest NOTIFY changed)
     Q_PROPERTY(QVariantMap keyword READ keyword NOTIFY changed)
     Q_PROPERTY(QString notice READ notice NOTIFY changed)
+    Q_PROPERTY(QVariantMap card READ card NOTIFY changed)
 
     QProcess worker_;
     QTimer timer_;
     QJsonObject reply_;
     int inFlight_ = 0;
     bool submitting_ = false;
+    QSettings* settings_;
+    bool cardOpen_ = false, outputUnknown_ = false;
+    unsigned cardGeneration_ = 0, cardSequence_ = 0;
+    QString cardAlias_, cardRequest_, cardOperation_;
+
+    bool cardLive() const { return remote() || reply_["state"].toObject()["connected"].toBool(); }
+    void readCardResult(const QJsonObject& next) {
+        const auto snapshot = next["state"].toObject();
+        if (remote() && !next["remote"].toBool()) outputUnknown_ = true;
+        if (snapshot["connected"].toBool() && !snapshot["readbackStale"].toBool()) outputUnknown_ = false;
+        const auto result = next["cardResult"].toObject();
+        if (cardRequest_.isEmpty() || result["request"].toString() != cardRequest_ || result["state"] == "pending") return;
+        if (result["state"] == "completed" && !next["remote"].toBool() && !snapshot["connected"].toBool()) {
+            outputUnknown_ = remote() || cardOperation_ != "all" || snapshot["unconfirmedPowerOff"].toBool();
+            if (cardOperation_ == "close") cardOpen_ = false;
+        } else emit cardError(next["notice"].toString(tr("电源断开未确认，请检查设备输出")));
+        cardRequest_.clear();
+        cardOperation_.clear();
+    }
 
     QPointer<TerminalSession> bound_;
     QMetaObject::Connection events_, stateChange_, destroyed_;
@@ -84,6 +107,9 @@ class PowerController : public QObject {
     }
 
     void reset() {
+        outputUnknown_ = outputUnknown_ || cardLive() || !cardRequest_.isEmpty();
+        cardRequest_.clear();
+        cardOperation_.clear();
         emit boardMessage({{"running",false},{"bound",false},{"notice",tr("测试组件已退出，请重连构建服务器")}});
         release(tr("电源组件已退出"),false);
         timer_.stop();
@@ -134,7 +160,8 @@ public:
         return true;
     }
     void sendBoard(QJsonObject msg) { msg["type"]="board"; send(msg); }
-    PowerController() {
+    explicit PowerController(QSettings* settings = nullptr) : settings_(settings) {
+        if (settings_) cardAlias_ = settings_->value("cards/power").toString();
         prepareTimer_.setSingleShot(true);
         connect(&prepareTimer_, &QTimer::timeout, this, [this] { release(tr("等待终端超时")); });
         connect(&worker_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
@@ -159,10 +186,11 @@ public:
                 if (started_ && !inFlight_ && next["run"].toInt() != int(token_))
                     release(tr("关键词任务已停止或启动失败"),false);
                 if (finished || next != reply_) {
+                    readCardResult(next);
                     reply_ = next;
                     emit changed();
                 }
-                if (authorized()) timer_.start(350);
+                if (authorized() || pending() || cardLive()) timer_.start(350);
                 else timer_.stop();
             }
         });
@@ -182,6 +210,59 @@ public:
     QVariantMap selfTest() const { return reply_["selfTest"].toObject().toVariantMap(); }
     bool pending() const { return reply_["selfTest"].toObject()["running"].toBool() || (bound_ && !started_) || submitting_ || reply_["pending"].toBool(); }
     QString notice() const { return reply_["notice"].toString(); }
+
+    QVariantMap card() const {
+        const auto snapshot = reply_["state"].toObject();
+        const bool live = cardLive(), connected = snapshot["connected"].toBool();
+        const bool warning = snapshot["unconfirmedPowerOff"].toBool() || snapshot["remoteLost"].toBool() || outputUnknown_;
+        const bool changing = !cardRequest_.isEmpty();
+        const bool ready = cardOpen_ && !changing && !pending() && !snapshot["task"].toObject()["running"].toBool();
+        const auto host = snapshot["remoteHost"].toString();
+        const auto stamp = QJsonDocument(QJsonArray{int(cardGeneration_), snapshot["connectionId"], host,
+                                                   remote(), connected, cardAlias_}).toJson(QJsonDocument::Compact);
+        const auto label = changing ? tr("正在断开…") : warning && !connected ? tr("断开 · 输出未确认") :
+            remote() ? (connected ? tr("远程 · %1").arg(host) : tr("远程未连接 · %1").arg(host)) :
+            connected ? tr("已连接") : tr("已断开");
+        return {{"open",cardOpen_},{"stamp",cardOpen_ ? QString::fromUtf8(stamp) : QString{}},
+                {"address",QStringLiteral("IT6332A")},{"alias",cardAlias_},{"label",label},
+                {"live",live},{"connected",connected},{"warning",warning},{"changing",changing},
+                {"close",ready},{"rename",ready && settings_},{"disconnect",ready && live}};
+    }
+    Q_INVOKABLE void openCard() {
+        if (cardOpen_) return;
+        ++cardGeneration_;
+        cardOpen_ = true;
+        emit changed();
+    }
+    Q_INVOKABLE QString cardAction(QString stamp, QString action, QString name = {}) {
+        const auto info = card();
+        const bool live = info.value("live").toBool();
+        const auto permission = action == "all" ? (live ? "disconnect" : "close") : action;
+        if ((action != "rename" && action != "close" && action != "disconnect" && action != "all") ||
+            stamp.isEmpty() || stamp != info.value("stamp").toString() || !info.value(permission).toBool())
+            return tr("电源连接状态已变化，或正被占用，请重试");
+        if (action == "rename") {
+            if (name.size() > 64 || name.contains(QRegularExpression("[\\x00-\\x1f\\x7f]")))
+                return tr("名称最多 64 个字符，不能包含控制字符");
+            name = name.trimmed();
+            if (name.isEmpty()) settings_->remove("cards/power");
+            else settings_->setValue("cards/power",name);
+            settings_->sync();
+            if (settings_->status() != QSettings::NoError) return tr("无法保存卡片名称");
+            cardAlias_ = name;
+            emit changed();
+        } else if (!live) {
+            cardOpen_ = false;
+            emit changed();
+        } else {
+            const auto snapshot = reply_["state"].toObject();
+            cardRequest_ = QString::number(++cardSequence_);
+            cardOperation_ = action;
+            send({{"type","disconnect"},{"cardRequest",cardRequest_},{"target",snapshot["connectionId"].toString()},
+                  {"remoteHost",snapshot["remoteHost"].toString()},{"paired",remote()},{"preserveOutputs",action != "all"}});
+        }
+        return {};
+    }
 
     QVariantMap keyword() const { return keyword_; }
     Q_INVOKABLE QVariantMap importRules() {
@@ -269,6 +350,7 @@ public:
     }
 signals:
     void changed();
+    void cardError(QString message);
     void gatewayReply(QJsonObject reply);
     void wireRequest(QJsonObject request);
     void boardMessage(QJsonObject reply);

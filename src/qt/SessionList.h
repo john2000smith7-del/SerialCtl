@@ -58,7 +58,7 @@ public:
     Q_INVOKABLE QVariantMap cardInfo(QObject* target) const;
     Q_INVOKABLE QString cardAction(QObject* target,QString stamp,QString action,QString name,bool confirmed);
     Q_INVOKABLE QVariantMap groupInfo() const;
-    Q_INVOKABLE QString groupAction(QString stamp,bool confirmed);
+    Q_INVOKABLE QString groupAction(QString stamp,bool confirmed,bool disconnectOnly = false);
     Q_INVOKABLE void closeCurrent();
     Q_INVOKABLE void disconnectAll();
     Q_INVOKABLE void closeAll();

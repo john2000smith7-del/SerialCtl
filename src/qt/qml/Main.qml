@@ -85,6 +85,10 @@ ApplicationWindow {
     Palette { id: theme; mode: root.themeMode }
     TerminalMenu { id: terminalMenu }
     SessionMenu { id: sessionMenu }
+    Connections {
+        target: powerController
+        function onCardError(message) { statusPopup.show(message) }
+    }
     SettingsDialog { id: settingsDialog }
     AuditDialog { id: auditDialog }
     SerialShareDialog { id: serialShareDialog }
@@ -109,6 +113,14 @@ ApplicationWindow {
     }
     property bool aiVisible: false
     property bool powerVisible: false
+    readonly property var powerCard: powerController.card
+    onPowerVisibleChanged: if (powerVisible) powerController.openCard()
+    onPowerCardChanged: {
+        if (!powerCard.open && powerVisible) {
+            powerVisible=false
+            Qt.callLater(focusTerminal)
+        }
+    }
     property bool busy: terminalSession.connected || terminalSession.connecting
     readonly property bool narrow: width < 840
     readonly property int expanded: Math.max(260, Math.min(preferredWidth, width - left.width - 448))
@@ -137,7 +149,7 @@ ApplicationWindow {
     function movePane(step) {
         const view=terminals.itemAt(sessions.selected)
         const items=[]
-        if (sessionList.visible && sessionList.count) items.push(sessionList)
+        if (sessionList.visible && sessionList.cardCount) items.push(sessionList)
         if (boardVisible) items.push(station)
         else if (aiVisible) items.push(assistantPane)
         else if (powerVisible) items.push(supply)
@@ -164,6 +176,15 @@ ApplicationWindow {
         if (view && view.visible && view.enabled && view.height>0) view.forceActiveFocus()
     }
     function activateSession(index,keyboard) {
+        if (powerCard.open && index===sessionList.count) {
+            boardVisible=aiVisible=false
+            powerVisible=true
+            if (keyboard) {
+                sessionList.forceActiveFocus()
+                sessionList.positionViewAtEnd()
+            } else supply.forceActiveFocus()
+            return
+        }
         root.boardVisible=false
         root.aiVisible=false
         root.powerVisible=false
@@ -301,17 +322,18 @@ ApplicationWindow {
                 x: 90
                 y: 16
                 label: "✕"
-                ink: root.busy ? theme.danger : theme.muted
-                hint: root.busy ? "断开" : "关闭"
-                enabled: sessions.selected >= 0
-                onClicked: sessionMenu.header(terminalSession,root.busy ? "disconnect" : "close")
+                readonly property bool live: root.powerVisible ? root.powerCard.live : root.busy
+                ink: live ? theme.danger : theme.muted
+                hint: live ? "断开" : "关闭"
+                enabled: root.powerVisible ? !boardTest.fullRun && !!root.powerCard.close : sessions.selected >= 0
+                onClicked: sessionMenu.header(terminalSession,live ? "disconnect" : "close",root.powerVisible)
             }
             Tool {
                 x: 130
                 y: 16
                 glyph: 14
                 hint: "重新连接"
-                enabled: sessions.selected >= 0 && !root.busy
+                enabled: !root.powerVisible && sessions.selected >= 0 && !root.busy
                 onClicked: sessionMenu.header(terminalSession,"reconnect")
             }
             Tool {
@@ -321,33 +343,35 @@ ApplicationWindow {
             }
             ListView {
                 id: sessionList
+                readonly property int cardCount: count + (root.powerCard.open ? 1 : 0)
                 keyNavigationEnabled: false
                 Keys.onPressed: {
-                    if (count && (event.key===Qt.Key_Menu || (event.key===Qt.Key_F10 && event.modifiers===Qt.ShiftModifier))) {
+                    if (cardCount && (event.key===Qt.Key_Menu || (event.key===Qt.Key_F10 && event.modifiers===Qt.ShiftModifier))) {
                         event.accepted=true
-                        if (!event.isAutoRepeat && currentItem)
-                            sessionMenu.present(sessions.current,currentItem.mapToItem(root.contentItem,32,36))
+                        const target=root.powerVisible ? footerItem : currentItem
+                        if (!event.isAutoRepeat && target)
+                            sessionMenu.present(root.powerVisible ? null : sessions.current,target.mapToItem(root.contentItem,32,36))
                         return
                     }
-                    if (!count || (event.modifiers & ~Qt.KeypadModifier)) return
+                    if (!cardCount || (event.modifiers & ~Qt.KeypadModifier)) return
                     const pageRows=Math.max(1,Math.floor((height+spacing)/(48+spacing))-1)
-                    let row=sessions.selected
+                    let row=root.powerVisible ? count : sessions.selected
                     switch (event.key) {
                     case Qt.Key_Up: --row; break
                     case Qt.Key_Down: ++row; break
                     case Qt.Key_Home: row=0; break
-                    case Qt.Key_End: row=count-1; break
+                    case Qt.Key_End: row=cardCount-1; break
                     case Qt.Key_PageUp: row-=pageRows; break
                     case Qt.Key_PageDown: row+=pageRows; break
                     case Qt.Key_Return:
                     case Qt.Key_Enter:
                         event.accepted=true
-                        root.activateSession(row,false)
+                        root.activateSession(Math.max(0,row),false)
                         return
                     default: return
                     }
                     event.accepted=true
-                    root.activateSession(Math.max(0,Math.min(count-1,row)),true)
+                    root.activateSession(Math.max(0,Math.min(cardCount-1,row)),true)
                 }
                 x: 16
                 y: root.boardVisited ? 96 : 62
@@ -359,12 +383,61 @@ ApplicationWindow {
                 currentIndex: sessions.selected
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar {}
+                footer: Item {
+                    width: sessionList.width; height: root.powerCard.open ? 48 + (sessionList.count ? 6 : 0) : 0
+                    Rectangle {
+                        objectName: "powerConnectionCard"
+                        visible: root.powerCard.open; anchors.bottom: parent.bottom
+                        width: parent.width; height: 48; radius: 12
+                        color: root.powerVisible ? theme.accent : theme.raised
+                        border.width: sessionList.activeFocus && root.powerVisible ? 2 : 0
+                        border.color: theme.danger
+                        Icon {
+                            x: 10; y: 12; width: 24; height: width
+                            glyph: 5; toolbar: true; white: root.powerVisible || theme.dark
+                        }
+                        Column {
+                            x: 40; y: 4; width: parent.width-44
+                            Text {
+                                width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText
+                                text: root.powerCard.alias || root.powerCard.address || ""
+                                color: root.powerVisible ? "white" : theme.ink; font.pixelSize: 13
+                            }
+                            Row {
+                                width: parent.width; spacing: 5
+                                Rectangle {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 6; height: 6; radius: 3
+                                    color: root.powerCard.connected ? (root.powerVisible ? "white" : theme.accent) :
+                                           root.powerVisible ? "#f48f91" : theme.danger
+                                }
+                                Text {
+                                    width: parent.width-11; elide: Text.ElideRight; textFormat: Text.PlainText
+                                    text: root.powerCard.label || ""; font.pixelSize: 12
+                                    color: root.powerVisible ? "white" : root.powerCard.warning ? theme.danger : theme.muted
+                                }
+                            }
+                        }
+                        MouseArea {
+                            anchors.fill: parent; hoverEnabled: true
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            ToolTip.visible: containsMouse && !sessionMenu.visible
+                            ToolTip.delay: 450
+                            ToolTip.text: ((root.powerCard.alias || root.powerCard.address || "") + "\n" +
+                                (root.powerCard.label || "")).replace(/&/g,"&amp;").replace(/</g,"&lt;")
+                            onClicked: {
+                                if (mouse.button===Qt.RightButton) sessionMenu.present(null,mapToItem(root.contentItem,mouse.x,mouse.y))
+                                else root.activateSession(sessionList.count,false)
+                            }
+                        }
+                    }
+                }
                 delegate: Rectangle {
                     width: sessionList.width
                     height: 48
                     radius: 12
-                    readonly property bool chosen: !root.boardVisible && index === sessions.selected
-                    border.width: sessionList.activeFocus && index===sessions.selected ? 2 : 0
+                    readonly property bool chosen: !root.boardVisible && !root.powerVisible && !root.aiVisible && index === sessions.selected
+                    border.width: sessionList.activeFocus && !root.powerVisible && index===sessions.selected ? 2 : 0
                     border.color: theme.danger
                     color: chosen ? theme.accent : theme.raised
                     Icon {
@@ -435,11 +508,12 @@ ApplicationWindow {
                 y: parent.height - 132
                 width: parent.width - 32
                 height: 74
-                text: terminalSession.status
+                text: root.powerCard.warning ? "电源输出未确认，请检查硬件。\n" + terminalSession.status :
+                      root.powerVisible ? powerController.notice : terminalSession.status
                 textFormat: Text.PlainText
                 wrapMode: Text.WrapAnywhere
                 elide: Text.ElideRight
-                color: theme.muted
+                color: root.powerCard.warning ? theme.danger : theme.muted
                 font.pixelSize: 13
             }
             Tool {
@@ -447,9 +521,10 @@ ApplicationWindow {
                 width: parent.width - 32
                 y: parent.height - 48
                 selected: true
-                label: sessions.busy ? "全部断开" : "全部关闭"
-                ink: sessions.busy ? theme.danger : theme.muted
-                enabled: sessions.selected >= 0
+                readonly property bool live: sessions.busy || root.powerCard.live
+                label: live ? "全部断开" : "全部关闭"
+                ink: live ? theme.danger : theme.muted
+                enabled: sessionList.cardCount > 0 && !boardTest.fullRun && (!root.powerCard.open || !!root.powerCard.close)
                 onClicked: sessionMenu.header(null,"all")
             }
         }

@@ -312,13 +312,14 @@ QVariantMap SessionList::groupInfo() const {
     return {{"stamp",stamps.join('|')},{"transfer",transfer}};
 }
 
-QString SessionList::groupAction(QString stamp,bool confirmed) {
+QString SessionList::groupAction(QString stamp,bool confirmed,bool disconnectOnly) {
     const auto info=groupInfo();
     if (stamp.isEmpty() || stamp!=info.value("stamp").toString())
         return tr("连接或传输已变化，请重试");
     if (info.value("transfer").toBool() && !confirmed) return tr("需要确认中断传输");
     for (auto* item:items_) if (item->boardOwned()) return tr("板卡测试正在使用串口");
-    closeAll();
+    if (disconnectOnly) disconnectAll();
+    else closeAll();
     return {};
 }
 
