@@ -2,6 +2,7 @@
 // network workers. Connection secrets are only accepted on the private pipe.
 #include "CodexSession.h"
 #include "LocalWorkspace.h"
+#include "WorkspaceInstructions.h"
 #include "RemoteAttachments.h"
 #include "Win32Helpers.h"
 #include "AiLegacyHistory.h"
@@ -21,6 +22,80 @@ void publish(const Json& message) {
     static std::mutex writer;
     std::lock_guard<std::mutex> lock(writer);
     std::cout << line << std::endl;
+}
+
+// One editor per process. No model callbacks and no workspace tool access.
+int practicesMain() {
+    struct Snapshot { bool exists=false; std::string bytes; };
+    Snapshot current,previous;
+    bool loaded=false,undo=false;
+    std::wstring root;
+    std::string line;
+    while (std::getline(std::cin,line)) {
+        if (line.size()>128*1024) return 2;
+        const auto request=Json::parse(line,nullptr,false);
+        if (!request.is_object() || !request.contains("op") || !request.at("op").is_string()) return 2;
+        const auto op=request.at("op").get<std::string>();
+        std::string error;
+        if (op=="load" && !loaded) {
+            if (!request.contains("root") || !request.at("root").is_string()) return 2;
+            const auto path=request.at("root").get<std::string>();
+            if (path.empty() || path.find('\0')!=std::string::npos) return 2;
+            root=wide(path);
+            if (ReadLocalAgentsMd(root,current.exists,current.bytes,error)) {
+                const auto& file=current.bytes;
+                const auto block=ExtractManagedBlock(file);
+                auto marked=[](std::string_view s) {
+                    return s.find(kPracticeBlockBegin)!=s.npos || s.find(kPracticeBlockEnd)!=s.npos;
+                };
+                if (file.find('\0')!=file.npos || (!file.empty() &&
+                    !MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,file.data(),int(file.size()),nullptr,0)))
+                    error=u8"AGENTS.md 不是有效的 UTF-8 文本";
+                else if (marked(block.prefix) || marked(block.managedContent) || marked(block.suffix))
+                    error=u8"项目经验区标记不完整或重复，请先检查文件";
+                else loaded=true;
+            }
+        } else if (loaded && (op=="append" || (op=="undo" && undo))) {
+            Snapshot next;
+            if (op=="undo") next=previous;
+            else {
+                if (!request.contains("entry") || !request.at("entry").is_string()) return 2;
+                const auto raw=request.at("entry").get<std::string>();
+                const auto entry=SanitizePracticeEntry(raw);
+                const auto block=ExtractManagedBlock(current.bytes);
+                const auto entries=ParsePracticeEntries(block.managedContent);
+                if (raw.size()>300) error=u8"每条经验最多 300 个 UTF-8 字节";
+                else if (entry.empty() || entry!=SanitizePracticeEntry(entry) ||
+                         entry.find("<!--")!=entry.npos || entry.rfind("### ",0)==0 ||
+                         raw.find_first_of("\r\n")!=raw.npos)
+                    error=u8"条目为空、格式无效或包含敏感信息";
+                else if (std::any_of(entries.begin(),entries.end(),[&](const auto& item){
+                    return ToLowerAscii(item)==ToLowerAscii(entry);
+                })) error=u8"这条经验已存在";
+                else {
+                    next={true,MergeManagedBlock(current.bytes,{entry})};
+                    const auto merged=ExtractManagedBlock(next.bytes).managedContent;
+                    auto expected=block.managedContent;
+                    for (size_t pos=0; (pos=expected.find("\r\n",pos))!=expected.npos; ++pos)
+                        expected.erase(pos,1);
+                    if (!expected.empty()) expected.push_back('\n');
+                    expected+="- "+entry;
+                    if (merged!=expected || next.bytes.size()>65536)
+                        error=u8"经验区已满或存在非标准条目，请先手动整理";
+                }
+            }
+            if (error.empty()) {
+                if (ReplaceLocalAgentsMd(root,current.bytes,current.exists,next.bytes,next.exists,error)) {
+                    undo=op=="append";
+                    previous=undo ? std::move(current) : Snapshot{};
+                    current=std::move(next);
+                } else loaded=false;
+            }
+        } else return 2;
+        publish({{"loaded",loaded},{"undo",loaded && undo},{"exists",current.exists},{"error",error},
+                 {"content",loaded ? ExtractManagedBlock(current.bytes).managedContent : std::string()}});
+    }
+    return 0;
 }
 
 // The changes pane never shares its directory or permissions with the model.
@@ -207,6 +282,7 @@ public:
 }
 
 int main(int argc,char** argv) {
+    if (argc==2 && std::string(argv[1])=="--practices") return practicesMain();
     if (argc==2 && std::string(argv[1])=="--git-changes") return gitMain();
     if (argc==2 && std::string(argv[1])=="--workspace") return workspaceMain();
     Host host;

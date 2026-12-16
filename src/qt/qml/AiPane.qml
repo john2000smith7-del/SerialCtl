@@ -21,6 +21,7 @@ Item {
     function focusPrompt() { prompt.forceActiveFocus() }
     function connectBuildServer() { connection.forBuild=true; connection.open() }
     AiHistory { id: archive }
+    AiPractices { id: notes }
     AiDirectory { id: explorer }
     onVisibleChanged: if (visible && assistantChat.connected) prompt.forceActiveFocus()
     function quote() {
@@ -111,6 +112,12 @@ Item {
     }
     Tool { y: 10; anchors.right: parent.right; anchors.rightMargin: 10; label: "×"; hint: "返回终端"
         onClicked: { root.aiVisible = false; root.focusTerminal() } }
+    Tool {
+        id: notesButton; y: 45; width: page.compact ? 52 : 82
+        anchors.right: pictures.visible ? pictures.left : grant.left
+        label: page.compact ? "经验" : "项目经验"; hint: "管理本地项目的 AGENTS.md 经验区"
+        onClicked: notes.open()
+    }
     Tool {
         id: pictures; y: 45; width: 84; anchors.right: remoteFiles.visible ? remoteFiles.left : grant.left
         readonly property bool files: assistantChat.profile.mode === 1 && !assistantChat.profile.provider
@@ -220,7 +227,7 @@ Item {
         }
     }
     Text {
-        id: state; x: 18; y: 51; width: (pictures.visible ? pictures.x : grant.x)-24; font.pixelSize: 13
+        id: state; x: 18; y: 51; width: Math.max(0,notesButton.x-24); font.pixelSize: 13
         elide: Text.ElideRight; textFormat: Text.PlainText; color: assistantChat.connected ? theme.accent : theme.muted
         text: assistantChat.status + (assistantChat.terminalLabel ? "  ·  " + assistantChat.terminalLabel : page.monitor ? "  ·  " + (root.terminalSession.address || "未选择终端") : pictures.files && assistantChat.directory ? "  ·  " + assistantChat.directory : "")
         ToolTip.visible: stateHover.containsMouse && truncated
@@ -356,11 +363,49 @@ Item {
         }
         Row {
             x: 8; y: parent.height-38; spacing: 6
-            ConnectionChoice { id: modelBox; width: Math.min(220,editor.width-(page.compact ? 196 : 300)); showLabel: false; label: "模型"
+            ConnectionChoice { id: modelBox; width: Math.max(36,Math.min(220,editor.width-(page.compact ? 230 : 382))); showLabel: false; label: "模型"
                 model: assistantChat.models; enabled: !assistantChat.busy }
             ConnectionChoice { id: effort; width: 98; showLabel: false; label: "推理强度"; model: ["默认推理","低","中","高"]; visible: !page.compact }
-            Tool { y: -2; width: 92; label: "引用选区"; enabled: sessions.selected>=0
+            Tool { y: -2; width: page.compact ? 48 : 76; label: page.compact ? "选区" : "引用选区"; hint: "引用终端选区"; enabled: sessions.selected>=0
                 opacity: enabled ? 1 : 0.45; onClicked: page.quote() }
+            Tool {
+                id: quick; y: -2; width: page.compact ? 54 : 84
+                label: page.compact ? "提示" : "日志提示"; hint: "选择日志分析提示词，检查后发送"
+                enabled: !prompt.readOnly; opacity: enabled ? 1 : 0.45
+                onClicked: quickMenu.open()
+                Popup {
+                    id: quickMenu
+                    x: quick.width-width; y: -height-6
+                    width: 218; height: 184; padding: 8; focus: true
+                    background: Rectangle { color: theme.panel; border.color: theme.border; radius: 10 }
+                    Column {
+                        width: parent.width; spacing: 2
+                        Text {
+                            width: parent.width; height: 30; horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter; color: theme.muted; font.pixelSize: 13
+                            text: "只填入草稿，检查后发送"
+                        }
+                        Repeater {
+                            model: [
+                                ["定位报错原因","请定位关联终端实际日志中的报错，引用证据，区分事实、可能原因与待验证项；先建议只读检查。"],
+                                ["梳理启动过程","请按时间顺序梳理实际启动日志，标出启动阶段、异常和最后进展；没有证据的阶段明确说明未知。"],
+                                ["对比前后变化","请对比前后两段日志的变化。缺少任一段时先向我索取，引用原文说明差异及可能影响。"],
+                                ["生成诊断清单","请根据关联终端的实际系统和日志生成诊断清单，说明只读检查命令、预期现象和证据；先不要执行或上下电。"]
+                            ]
+                            Tool {
+                                width: parent.width; label: modelData[0]; hint: modelData[1]
+                                enabled: !prompt.readOnly
+                                onClicked: {
+                                    quickMenu.close()
+                                    prompt.insert(0,modelData[1]+(prompt.length ? "\n\n" : ""))
+                                    prompt.cursorPosition=prompt.length
+                                    prompt.forceActiveFocus()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         Tool {
             width: 76; anchors.right: parent.right; anchors.rightMargin: 10; y: parent.height-40

@@ -3,6 +3,7 @@
         <file>qml/Main.qml</file>
         <file>qml/AiPane.qml</file>
         <file>qml/AiHistory.qml</file>
+        <file>qml/AiPractices.qml</file>
         <file>qml/AiChanges.qml</file>
         <file>qml/BoardPane.qml</file>
         <file>qml/BoardEvidence.qml</file>
