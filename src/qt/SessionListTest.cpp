@@ -38,7 +38,11 @@ int main(int argc, char** argv) {
     QTemporaryDir auditDir;
     if (!auditDir.isValid()) return 1;
     serialctl::qt::AuditStore audit(auditDir.path());
-    SessionList sessions;
+    QSettings settings(auditDir.filePath("cards.ini"),QSettings::IniFormat);
+    SessionList sessions(&settings);
+    auto act=[&](TerminalSession* item,QString op,QString name=QString()) {
+        return sessions.cardAction(item,item->cardStamp(),op,name,false);
+    };
     if (app.arguments().value(1)=="--sftp-project") {
         const QString host="127.0.0.1";
         const int port=app.arguments().value(2).toInt();
@@ -78,6 +82,25 @@ int main(int argc, char** argv) {
         first->browseProject("/");
         first->cancelProject();
         CHECK(!waitFor([&]{return replies!=1;},500));
+        const auto destination=auditDir.filePath("background.bin");
+        auto local=QDir::toNativeSeparators(destination);
+#ifndef Q_OS_WIN
+        local="Z:"+local.replace('/','\\');
+#endif
+        const auto before=first->cardStamp();
+        first->fileAction({{"op","download"},{"name","slow.bin"},{"local",local}});
+        CHECK(first->cardTransfer());
+        CHECK(!act(first,"close").isEmpty() && !act(first,"disconnect").isEmpty());
+        CHECK(!sessions.cardAction(first,before,"close",{},true).isEmpty());
+        CHECK(waitFor([&]{return first->sftp()["active"].toBool();}));
+        const auto pending=first->cardStamp();
+        CHECK(!act(first,"close").isEmpty() && first->connected() && sessions.current()==second);
+        CHECK(waitFor([&]{return !first->cardTransfer();},20000));
+        QFile received(destination);
+        CHECK(received.open(QIODevice::ReadOnly) && received.readAll()==QByteArray(4*1024*1024,0));
+        CHECK(!sessions.cardAction(first,pending,"disconnect",{},true).isEmpty());
+        CHECK(first->connected() && second->connected() && sessions.current()==second);
+        qInfo()<<"PASS pending and active SFTP protection, stale confirmation and 4 MiB background download";
         sessions.select(0);
         first->disconnectSession();
         CHECK(waitFor([&]{return !first->connected();}));
@@ -156,6 +179,9 @@ int main(int argc, char** argv) {
                 QFile target(folder.filePath(QString("收到%1.bin").arg(mode)));
                 second->transferAction("start", target.fileName(), mode, true, bytes.size());
                 CHECK(second->transferring());
+                CHECK(!act(second,"disconnect").isEmpty() && !act(second,"close").isEmpty());
+                CHECK(!sessions.groupAction(sessions.groupInfo()["stamp"].toString(),false).isEmpty());
+                CHECK(first->connected() && second->connected());
                 second->runSelection("blocked", 0, 7, 100);
                 CHECK(!second->running());
                 second->sendText("blocked");
@@ -225,8 +251,12 @@ int main(int argc, char** argv) {
     auto* first = sessions.current();
     CHECK(waitFor([&]{ return first->connected() && server.hasPendingConnections(); }));
     auto* a = server.nextPendingConnection();
+    CHECK(act(first,"rename","  调试机  ").isEmpty());
+    CHECK(sessions.data(sessions.index(0),SessionList::AliasRole).toString()=="调试机");
+    CHECK(!act(first,"rename","a\nb").isEmpty() && !act(first,"rename",QString(65,'a')).isEmpty());
     sessions.openTelnet("127.0.0.1", server.serverPort());
     auto* second = sessions.current();
+    CHECK(!act(first,"rename","dup").isEmpty());
     CHECK(waitFor([&]{ return second->connected() && server.hasPendingConnections(); }));
     auto* b = server.nextPendingConnection();
     CHECK(sessions.rowCount() == 2 && first != second && sessions.selected() == 1);
@@ -302,6 +332,7 @@ int main(int argc, char** argv) {
     sessions.openCmd();
     auto* cmd = sessions.current();
     CHECK(waitFor([&]{ return cmd->connected(); }));
+    CHECK(!act(cmd,"rename","name").isEmpty());
     CHECK(cmd->encoding() == 3 && cmd->ending() == 2);
     CHECK(!cmd->setTextOptions(0, 1, false));
     CHECK(cmd->setTextOptions(1, 2, true) && !cmd->localEcho());
@@ -361,8 +392,22 @@ int main(int argc, char** argv) {
     CHECK(second->logLabel().isEmpty() && readLog(fileB).contains("again"));
     CHECK(readLog(fileA) == stopped);
     CHECK(!serialctl::qt::ContinuousLog::reserved(fileB));
+    const auto stale=first->cardStamp();
+    CHECK(act(first,"disconnect").isEmpty() && !first->connected() && sessions.current()==second);
+    CHECK(waitFor([&]{return first->canReconnect();}));
+    CHECK(act(first,"reconnect").isEmpty());
+    CHECK(waitFor([&]{return first->connected() && server.hasPendingConnections();}));
+    CHECK(!sessions.cardAction(first,stale,"close",{},true).isEmpty());
+    CHECK(sessions.current()==second && second->connected() && first->connected());
+    CHECK(act(first,"close").isEmpty() && sessions.current()==second && sessions.selected()==0);
+    CHECK(!sessions.cardAction(first,stale,"disconnect",{},true).isEmpty());
+    CHECK(sessions.cardInfo(second)["alias"].toString()=="调试机");
+    CHECK(act(second,"rename",{}).isEmpty() && sessions.cardInfo(second)["alias"].toString().isEmpty());
+    again->write("still-current\r\n");
+    CHECK(waitFor([&]{return contains(second,L"still-current");}));
+    qInfo()<<"PASS card alias, duplicate, background reconnect, stale action, close and foreground traffic";
     sessions.closeAll();
-    CHECK(!sessions.busy() && sessions.rowCount() == 2);
+    CHECK(!sessions.busy() && sessions.rowCount() == 1);
     sessions.closeAll();
     CHECK(sessions.selected() == -1 && sessions.rowCount() == 0);
     return 0;

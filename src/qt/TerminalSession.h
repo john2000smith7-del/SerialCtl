@@ -12,6 +12,7 @@
 #include <QTextCodec>
 #include <QTimer>
 #include <QQueue>
+#include <QUuid>
 #include <optional>
 #include <memory>
 
@@ -76,6 +77,12 @@ public:
     bool connecting() const { return connecting_; }
     bool running() const { return running_; }
     QString address() const { return address_; }
+    QString aliasKey() const;
+    QString cardStamp() const;
+    bool boardOwned() const { return !boardRun_.isEmpty(); }
+    bool canReconnect() const { return !connecting_ && !connected_ && host_.state()==QProcess::NotRunning; }
+    bool cardTransfer() const;
+    void retire();
     QString status() const { return status_; }
     const TerminalModel& model() const { return model_; }
     void resize(int columns, int rows);
@@ -125,6 +132,9 @@ signals:
 private:
     bool sendFrame(quint32 type, const QJsonObject& message);
     QVariantList files_;
+    const QString cardId_=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QQueue<bool> pendingSftp_;
+    quint64 connectionEpoch_=0, transferEpoch_=0;
     QString boardRun_;
     QVariantMap transfer_, sftp_;
     QTimer poll_, observe_;

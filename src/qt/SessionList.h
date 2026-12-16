@@ -3,6 +3,7 @@
 #include "TerminalSession.h"
 #include <QAbstractListModel>
 #include <QSet>
+#include <QSettings>
 
 namespace serialctl::qt {
 class SessionList : public QAbstractListModel {
@@ -20,7 +21,7 @@ class SessionList : public QAbstractListModel {
     Q_PROPERTY(QString sharedError READ sharedError NOTIFY sharedChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY availabilityChanged)
 public:
-    SessionList();
+    explicit SessionList(QSettings* settings=nullptr);
     SerialSharing sharing;
     QVariantList history() const { return history_; }
     QString historyError() const { return historyError_; }
@@ -43,9 +44,9 @@ public:
     Q_INVOKABLE bool openSerial(int index, int baud, int bits, int parity, int stop, int flow,
                                 int encoding = 0, int ending = 0, bool echo = false);
     int rowCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : items_.size(); }
-    enum { UnreadRole=Qt::UserRole+1 };
+    enum { UnreadRole=Qt::UserRole+1, AliasRole };
     QHash<int, QByteArray> roleNames() const override {
-        return {{Qt::UserRole,"channel"},{UnreadRole,"unreadStatus"}};
+        return {{Qt::UserRole,"channel"},{UnreadRole,"unreadStatus"},{AliasRole,"cardAlias"}};
     }
     QVariant data(const QModelIndex& index, int role) const override;
     TerminalSession* current() { return items_.value(selected_, &empty_); }
@@ -54,6 +55,10 @@ public:
     Q_INVOKABLE void openTelnet(const QString& host, int port);
     Q_INVOKABLE void openCmd();
     Q_INVOKABLE void select(int row);
+    Q_INVOKABLE QVariantMap cardInfo(QObject* target) const;
+    Q_INVOKABLE QString cardAction(QObject* target,QString stamp,QString action,QString name,bool confirmed);
+    Q_INVOKABLE QVariantMap groupInfo() const;
+    Q_INVOKABLE QString groupAction(QString stamp,bool confirmed);
     Q_INVOKABLE void closeCurrent();
     Q_INVOKABLE void disconnectAll();
     Q_INVOKABLE void closeAll();
@@ -64,7 +69,11 @@ signals:
     void challenge(TerminalSession* session, const QString& previous, const QString& next);
     void currentChanged();
     void availabilityChanged();
+    void passwordNeeded(QObject* target,QString server,int port,QString user,bool save,QString reason);
 private:
+    QSettings* settings_;
+    QString alias(TerminalSession* item) const;
+    void removeCard(int row);
     QProcess historyProcess_;
     QVariantList history_;
     QString historyError_;

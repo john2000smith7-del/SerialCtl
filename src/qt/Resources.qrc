@@ -12,6 +12,7 @@
         <file>qml/PetSprite.qml</file>
         <file>qml/PetOptions.qml</file>
         <file>qml/TerminalMenu.qml</file>
+        <file>qml/SessionMenu.qml</file>
         <file>qml/TerminalActions.qml</file>
         <file>qml/SettingsDialog.qml</file>
         <file>qml/ShortcutSettings.qml</file>

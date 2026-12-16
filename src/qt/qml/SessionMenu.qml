@@ -1,0 +1,130 @@
+import QtQuick 2.15
+import QtQuick.Controls 2.15
+
+Popup {
+    id: menu
+    parent: Overlay.overlay
+    modal: true
+    focus: true
+    padding: 8
+    width: operation ? Math.min(390,root.width-24) : 182
+    height: operation ? 174 : 190
+    Overlay.modal: Rectangle { color: "transparent" }
+    background: Rectangle { radius: 12; color: theme.panel; border.color: theme.border }
+    property var owner: null
+    property var info: ({})
+    property string operation: ""
+    property string error: ""
+    readonly property bool blocked: (boardTest.fullRun || boardTest.state.running===true) &&
+                                    (operation==="all" || owner===boardTest.target)
+    function place(point) {
+        x=Math.max(8,Math.min(point.x,root.width-width-8))
+        y=Math.max(8,Math.min(point.y,root.height-height-8))
+    }
+    function move(step) {
+        let next=step>0 ? -1 : choices.count
+        for (let i=0;i<choices.count;++i) if (choices.itemAt(i).activeFocus) next=i
+        for (let j=0;j<choices.count;++j) {
+            next=(next+step+choices.count)%choices.count
+            if (choices.itemAt(next).enabled) {
+                choices.itemAt(next).forceActiveFocus()
+                return
+            }
+        }
+    }
+    function present(item,point) {
+        owner=item
+        info=sessions.cardInfo(item)
+        if (!info.stamp) return
+        error=operation=""
+        place(point)
+        open()
+        actions.forceActiveFocus()
+    }
+    function header(item,action) {
+        owner=item
+        info=action==="all" ? sessions.groupInfo() : sessions.cardInfo(item)
+        error=operation=""
+        if (!info.stamp) return
+        choose(action)
+    }
+    function choose(action) {
+        operation=action
+        if (blocked) { statusPopup.show("板卡测试正在使用串口"); close(); return }
+        if (action!=="rename" && (!info.transfer || action==="reconnect")) return apply(false)
+        name.text=info.alias || ""
+        place(Qt.point((root.width-width)/2,(root.height-height)/2))
+        if (!visible) open()
+        if (action==="rename") { name.forceActiveFocus(); name.selectAll() }
+        else cancel.forceActiveFocus()
+    }
+    function apply(confirmed) {
+        if (blocked) { close(); statusPopup.show("板卡测试正在使用串口"); return }
+        const failure=operation==="all" ? sessions.groupAction(info.stamp,confirmed) :
+              sessions.cardAction(owner,info.stamp,operation,name.text,confirmed)
+        if (failure && operation==="rename") { error=failure; return }
+        close()
+        if (failure) statusPopup.show(failure)
+    }
+    onClosed: { owner=null; info=({}); name.clear(); error=operation="" }
+    Column {
+        id: actions
+        Keys.onDownPressed: menu.move(1)
+        Keys.onUpPressed: menu.move(-1)
+        visible: !menu.operation
+        width: parent.width; spacing: 2
+        Text {
+            width: parent.width; height: 30; leftPadding: 8; rightPadding: 8
+            verticalAlignment: Text.AlignVCenter; elide: Text.ElideMiddle
+            textFormat: Text.PlainText; font.pixelSize: 13; color: theme.muted
+            text: menu.info.alias || menu.info.address || ""
+        }
+        Repeater {
+            id: choices
+            model: [["close","关闭"],["reconnect","重连"],["disconnect","断开"],["rename","重命名"]]
+            Tool {
+                width: parent.width; height: 34
+                label: modelData[1]; selected: activeFocus
+                enabled: !menu.blocked && !!menu.info[modelData[0]]
+                opacity: enabled ? 1 : 0.4
+                onClicked: menu.choose(modelData[0])
+            }
+        }
+    }
+    Item {
+        visible: !!menu.operation
+        anchors.fill: parent
+        Text {
+            x: 10; y: 4; color: theme.ink; font.pixelSize: 17
+            text: menu.operation==="rename" ? "重命名连接卡片" : "确认中断文件传输"
+        }
+        Text {
+            x: 10; y: 33; width: parent.width-20; elide: Text.ElideMiddle
+            text: menu.operation==="all" ? "全部会话" : menu.info.address || ""
+            textFormat: Text.PlainText; color: theme.muted; font.pixelSize: 13
+        }
+        TextField {
+            id: name; visible: menu.operation==="rename"
+            x: 10; y: 57; height: 34; width: parent.width-20
+            maximumLength: 64; selectByMouse: true; color: theme.ink
+            placeholderText: "留空恢复默认名称"; placeholderTextColor: theme.muted
+            background: Rectangle { color: theme.field; radius: 7; border.color: theme.accent }
+            onAccepted: menu.apply(true)
+        }
+        Text {
+            x: 10; width: parent.width-20; y: menu.operation==="rename" ? 94 : 58
+            color: theme.danger; font.pixelSize: 13; wrapMode: Text.Wrap
+            text: menu.operation==="rename" ? menu.error : "断开后，正在传输和排队的文件可能不完整。"
+        }
+        Row {
+            anchors.right: parent.right; anchors.bottom: parent.bottom; spacing: 8
+            Tool { id: cancel; width: 80; label: "取消"; onClicked: menu.close() }
+            Tool {
+                width: 116; primary: true
+                label: menu.operation==="rename" ? "保存" : menu.operation==="close" ? "确认关闭" :
+                       menu.operation==="all" ? "全部断开" : "确认断开"
+                onClicked: menu.apply(true)
+            }
+        }
+    }
+}

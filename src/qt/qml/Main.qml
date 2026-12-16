@@ -84,6 +84,7 @@ ApplicationWindow {
     property bool rightPaste: true
     Palette { id: theme; mode: root.themeMode }
     TerminalMenu { id: terminalMenu }
+    SessionMenu { id: sessionMenu }
     SettingsDialog { id: settingsDialog }
     AuditDialog { id: auditDialog }
     SerialShareDialog { id: serialShareDialog }
@@ -303,7 +304,7 @@ ApplicationWindow {
                 ink: root.busy ? theme.danger : theme.muted
                 hint: root.busy ? "断开" : "关闭"
                 enabled: sessions.selected >= 0
-                onClicked: { sessions.closeCurrent(); root.focusTerminal() }
+                onClicked: sessionMenu.header(terminalSession,root.busy ? "disconnect" : "close")
             }
             Tool {
                 x: 130
@@ -311,7 +312,7 @@ ApplicationWindow {
                 glyph: 14
                 hint: "重新连接"
                 enabled: sessions.selected >= 0 && !root.busy
-                onClicked: { terminalSession.reconnect(); root.focusTerminal() }
+                onClicked: sessionMenu.header(terminalSession,"reconnect")
             }
             Tool {
                 x: 16; y: 56; width: parent.width-32; visible: root.boardVisited
@@ -322,6 +323,12 @@ ApplicationWindow {
                 id: sessionList
                 keyNavigationEnabled: false
                 Keys.onPressed: {
+                    if (count && (event.key===Qt.Key_Menu || (event.key===Qt.Key_F10 && event.modifiers===Qt.ShiftModifier))) {
+                        event.accepted=true
+                        if (!event.isAutoRepeat && currentItem)
+                            sessionMenu.present(sessions.current,currentItem.mapToItem(root.contentItem,32,36))
+                        return
+                    }
                     if (!count || (event.modifiers & ~Qt.KeypadModifier)) return
                     const pageRows=Math.max(1,Math.floor((height+spacing)/(48+spacing))-1)
                     let row=sessions.selected
@@ -376,7 +383,7 @@ ApplicationWindow {
                         Text {
                             width: parent.width
                             id: sessionAddress
-                            text: channel.address
+                            text: cardAlias || channel.address
                             textFormat: Text.PlainText
                             color: chosen ? "white" : theme.ink
                             elide: Text.ElideRight
@@ -395,10 +402,15 @@ ApplicationWindow {
                     MouseArea {
                         anchors.fill: parent
                         hoverEnabled: true
-                        ToolTip.visible: containsMouse && (sessionAddress.truncated || sessionState.truncated || unreadStatus)
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        ToolTip.visible: containsMouse && !sessionMenu.visible && (!!cardAlias || sessionAddress.truncated || sessionState.truncated || unreadStatus)
                         ToolTip.delay: 450
                         ToolTip.text: (channel.address+"\n"+channel.status).replace(/&/g,"&amp;").replace(/</g,"&lt;")
-                        onClicked: root.activateSession(index,false)
+                        onClicked: {
+                            if (mouse.button===Qt.RightButton)
+                                sessionMenu.present(channel,mapToItem(root.contentItem,mouse.x,mouse.y))
+                            else root.activateSession(index,false)
+                        }
                     }
                 }
             }
@@ -438,7 +450,7 @@ ApplicationWindow {
                 label: sessions.busy ? "全部断开" : "全部关闭"
                 ink: sessions.busy ? theme.danger : theme.muted
                 enabled: sessions.selected >= 0
-                onClicked: sessions.closeAll()
+                onClicked: sessionMenu.header(null,"all")
             }
         }
     }

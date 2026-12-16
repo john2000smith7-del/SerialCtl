@@ -7,7 +7,7 @@
 #include <QRegularExpression>
 
 namespace serialctl::qt {
-SessionList::SessionList() {
+SessionList::SessionList(QSettings* settings) : settings_(settings) {
     connect(&historyProcess_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
             [this](int code, QProcess::ExitStatus status) {
         const auto doc = QJsonDocument::fromJson(historyProcess_.readAllStandardOutput());
@@ -173,6 +173,7 @@ bool SessionList::openSerial(int index, int baud, int bits, int parity, int stop
 
 QVariant SessionList::data(const QModelIndex& index, int role) const {
     if (!index.isValid() || index.row() >= items_.size()) return {};
+    if (role==AliasRole) return alias(items_.at(index.row()));
     if (role==UnreadRole) return unread_.contains(items_.at(index.row()));
     if (role!=Qt::UserRole) return {};
     return QVariant::fromValue(items_.at(index.row()));
@@ -214,6 +215,16 @@ TerminalSession* SessionList::append() {
         unread_.insert(item);
         emit dataChanged(index(row),index(row),{UnreadRole});
     });
+    connect(item,&TerminalSession::passwordNeeded,this,[this,item](QString host,int port,QString user,bool save,QString reason) {
+        if (items_.contains(item)) emit passwordNeeded(item,host,port,user,save,reason);
+    });
+    connect(item,&TerminalSession::stateChanged,this,[this,item,key=QString()]() mutable {
+        const auto next=item->aliasKey();
+        if (key==next) return;
+        key=next;
+        const auto row=items_.indexOf(item);
+        if (row>=0) emit dataChanged(index(row),index(row),{AliasRole});
+    });
     connect(item, &TerminalSession::identityChanged, this, [this,item](const QString& oldKey, const QString& next) {
         emit challenge(item, oldKey, next);
     });
@@ -248,20 +259,88 @@ void SessionList::select(int row) {
     emit currentChanged();
 }
 
+QString SessionList::alias(TerminalSession* item) const {
+    const auto key=item->aliasKey();
+    return settings_ && !key.isEmpty() ? settings_->value("cards/"+key).toString() : QString();
+}
+
+QVariantMap SessionList::cardInfo(QObject* target) const {
+    auto* item=qobject_cast<TerminalSession*>(target);
+    if (!item || !items_.contains(item)) return {};
+    const auto key=item->aliasKey();
+    const bool unique=settings_ && !key.isEmpty() && std::none_of(items_.cbegin(),items_.cend(),
+        [&](const auto* other){return other!=item && other->aliasKey()==key;});
+    const bool available=!item->boardOwned() && !item->connecting();
+    return {{"stamp",item->cardStamp()},{"alias",alias(item)},{"address",item->address()},
+            {"close",available},{"disconnect",!item->boardOwned() && (item->connected() || item->connecting())},
+            {"reconnect",available && item->canReconnect()},{"rename",available && unique},
+            {"transfer",item->cardTransfer()}};
+}
+
+QString SessionList::cardAction(QObject* target,QString stamp,QString action,QString name,bool confirmed) {
+    const auto info=cardInfo(target);
+    if (stamp.isEmpty() || stamp!=info.value("stamp").toString() || !info.value(action).toBool())
+        return tr("连接或传输状态已改变，请重新打开菜单");
+    auto* item=qobject_cast<TerminalSession*>(target);
+    const int row=items_.indexOf(item);
+    if (action=="rename") {
+        if (name.size()>64 || name.contains(QRegularExpression("[\\x00-\\x1f\\x7f]")))
+            return tr("名称最多 64 个字符，不能包含控制字符");
+        const auto key="cards/"+item->aliasKey();
+        name=name.trimmed();
+        if (name.isEmpty()) settings_->remove(key);
+        else settings_->setValue(key,name);
+        settings_->sync();
+        if (settings_->status()!=QSettings::NoError) return tr("无法保存卡片名称");
+        emit dataChanged(index(row),index(row),{AliasRole});
+    } else if (action=="reconnect") item->reconnect();
+    else if (action=="disconnect" || action=="close") {
+        if (item->cardTransfer() && !confirmed) return tr("需要确认中断传输");
+        item->disconnectSession();
+        if (action=="close") removeCard(row);
+    } else return tr("无效操作");
+    return {};
+}
+
+QVariantMap SessionList::groupInfo() const {
+    QStringList stamps;
+    bool transfer=false;
+    for (auto* item:items_) {
+        stamps<<item->cardStamp();
+        transfer |= item->cardTransfer();
+    }
+    return {{"stamp",stamps.join('|')},{"transfer",transfer}};
+}
+
+QString SessionList::groupAction(QString stamp,bool confirmed) {
+    const auto info=groupInfo();
+    if (stamp.isEmpty() || stamp!=info.value("stamp").toString())
+        return tr("连接或传输已变化，请重试");
+    if (info.value("transfer").toBool() && !confirmed) return tr("需要确认中断传输");
+    for (auto* item:items_) if (item->boardOwned()) return tr("板卡测试正在使用串口");
+    closeAll();
+    return {};
+}
+
 void SessionList::closeCurrent() {
     if (selected_ < 0) return;
     if (current()->connected() || current()->connecting()) {
         current()->disconnectSession();
         return;
     }
-    beginRemoveRows({}, selected_, selected_);
-    auto* removed = items_.takeAt(selected_);
-    selected_ = std::min(selected_, items_.size() - 1);
+    removeCard(selected_);
+}
+
+void SessionList::removeCard(int row) {
+    beginRemoveRows({},row,row);
+    auto* removed=items_.takeAt(row);
+    if (selected_>row) --selected_;
+    else selected_=std::min(selected_,items_.size()-1);
     unread_.remove(removed);
     endRemoveRows();
     acknowledge();
     emit currentChanged();
-    removed->deleteLater();
+    removed->retire();
 }
 
 void SessionList::disconnectAll() {
@@ -271,7 +350,7 @@ void SessionList::disconnectAll() {
 void SessionList::closeAll() {
     if (busy()) return disconnectAll();
     beginResetModel();
-    for (auto* item : items_) item->deleteLater();
+    for (auto* item : items_) item->retire();
     items_.clear();
     unread_.clear();
     selected_ = -1;

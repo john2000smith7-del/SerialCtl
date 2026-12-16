@@ -36,11 +36,11 @@ Popup {
     })
     signal connected()
     Connections {
-        target: sessions.current
-        function onPasswordNeeded(server, number, login, save, reason) {
+        target: sessions
+        function onPasswordNeeded(owner,server, number, login, save, reason) {
             if (box.visible) return
             box.showFor(0)
-            box.retry = sessions.current
+            box.retry = owner
             host.text = server
             port.text = String(number)
             user.text = login

@@ -73,7 +73,9 @@ int main(int argc, char** argv) {
 
     QCoreApplication::setApplicationName("SerialCtl");
     serialctl::qt::AuditStore audit(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
-    serialctl::qt::SessionList sessions;
+    QSettings settings(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/qt-ui.ini",
+                       QSettings::IniFormat);
+    serialctl::qt::SessionList sessions(&settings);
     serialctl::qt::McpController mcp(sessions);
     QObject::connect(&sessions, &serialctl::qt::SessionList::challenge, &app,
         [](serialctl::qt::TerminalSession* session, const QString& previous, const QString& next) {
@@ -92,8 +94,6 @@ int main(int argc, char** argv) {
         });
     serialctl::qt::Notebook notebook(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
     SftpDialogs dialogs;
-    QSettings settings(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/qt-ui.ini",
-                       QSettings::IniFormat);
     serialctl::qt::TerminalShortcuts keys(settings);
     serialctl::qt::TftpController tftp;
     serialctl::qt::PowerController power;

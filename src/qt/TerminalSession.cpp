@@ -1,5 +1,7 @@
 #include "AuditStore.h"
 #include "TerminalSession.h"
+#include <QCryptographicHash>
+#include <QJsonArray>
 #include "SftpShell.h"
 #include "AiDirectories.h"
 #include <QUuid>
@@ -15,7 +17,6 @@
 #include <atomic>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QJsonArray>
 
 namespace serialctl::qt {
 
@@ -80,6 +81,15 @@ TerminalSession::~TerminalSession() {
         host_.waitForFinished(1000);
     }
     if (tracePending_) readStatus();
+}
+
+void TerminalSession::retire() {
+    if (host_.state()==QProcess::NotRunning) return deleteLater();
+    connect(&host_,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,&QObject::deleteLater);
+    QTimer::singleShot(1500,this,[this]{
+        if (host_.state()!=QProcess::NotRunning) host_.kill();
+        deleteLater();
+    });
 }
 
 bool TerminalSession::available() const {
@@ -186,6 +196,36 @@ void TerminalSession::connectSerial(const QStringList& settings, const QString& 
     start();
 }
 
+QString TerminalSession::aliasKey() const {
+    if (cmd_ || address_.isEmpty()) return {};
+    QJsonArray key;
+    if (localSerial()) key={"serial",serialArgs_.value(1)};
+    else if (serial()) key={"shared",serialArgs_.value(1),serialArgs_.value(2),serialArgs_.value(3),serialArgs_.value(4)};
+    else key={ssh() ? "ssh" : "telnet",hostName_,port_,user_};
+    return QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(key).toJson(QJsonDocument::Compact),
+                                                       QCryptographicHash::Sha256).toHex());
+}
+
+bool TerminalSession::cardTransfer() const {
+    if (pendingSftp_.contains(true) || transfer_.value("busy").toBool() || sftp_.value("active").toBool()) return true;
+    for (const auto& task:sftp_.value("tasks").toList())
+        if (task.toMap().value("state").toInt()<2) return true;
+    return false;
+}
+
+QString TerminalSession::cardStamp() const {
+    // Ignore progress ticks but reject a different connection or transfer after confirmation.
+    QStringList parts{cardId_,QString::number(connectionEpoch_),QString::number(transferEpoch_),
+                      connected_ ? "live" : connecting_ ? "pending" : "offline",
+                      transfer_.value("busy").toBool() ? "transfer" : "idle"};
+    for (const auto& task:sftp_.value("tasks").toList()) {
+        const auto row=task.toMap();
+        if (row.value("state").toInt()<2)
+            parts<<row.value("number").toString()<<row.value("state").toString();
+    }
+    return parts.join('/');
+}
+
 void TerminalSession::reconnect() {
     if (!address_.isEmpty() && !connected_ && !connecting_) start();
 }
@@ -228,6 +268,7 @@ void TerminalSession::start(const QString& password) {
         return;
     }
 #endif
+    ++connectionEpoch_;
     draft_ = {};
     deferred_.clear();
     pendingInput_.reset();
@@ -276,6 +317,7 @@ void TerminalSession::finish(const QString& reason) {
     emit transferChanged();
     projectKey_.clear();
     projectToken_=0;
+    pendingSftp_.clear();
     sftp_.clear();
     files_.clear();
     next_.stop();
@@ -321,6 +363,7 @@ void TerminalSession::transferAction(QString op, QString path, int mode, bool re
         return;
     }
     if (op == "start") {
+        ++transferEpoch_;
         transfer_ = {{"supported",true}, {"busy",true}, {"localPath",localPath}, {"protocol",mode},
                      {"receive",receive}, {"length",length}, {"note",tr("正在启动传输")}};
         emit transferChanged();
@@ -393,6 +436,14 @@ void TerminalSession::fileAction(QVariantMap request) {
     if (host_.write(frame) != frame.size()) {
         sftp_["error"] = tr("无法提交 SFTP 操作");
         emit sftpChanged();
+        return;
+    }
+    // The bridge responds once per command, on separate PROJECT and SFTP streams.
+    const auto op=request.value("op").toString();
+    if (op!="projectList" && op!="projectPoll" && op!="projectCancel") {
+        const bool starts=op=="uploads" || op=="downloads" || op=="retry" || op=="upload" || op=="download";
+        pendingSftp_.enqueue(starts);
+        if (starts) ++transferEpoch_;
     }
 }
 
@@ -441,6 +492,7 @@ void TerminalSession::readStatus() {
                 emit projectResult({}, {}, reply["error"].toString(tr("目录响应无效")));
             else emit projectResult(path,reply["children"].toVariant().toStringList(),{});
         } else if (ssh() && connected_ && line.startsWith("SFTP ")) {
+            if (!pendingSftp_.isEmpty()) pendingSftp_.dequeue();
             auto update = QJsonDocument::fromJson(line.mid(5)).object().toVariantMap();
             if (update.isEmpty()) continue;
             if (update.contains("files")) {
