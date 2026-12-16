@@ -2,6 +2,7 @@
 #include <io.h>
 // Offline process fixture only. Never shipped and never contacts an SSH host.
 #include "AiProtocol.h"
+#include "WorkspaceInstructions.h"
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -92,7 +93,7 @@ int wmain(int argc, wchar_t **argv) {
     }
     // Offline Qt attachment fixture. Check the wire values without executing commands.
     const bool uploadFixture=std::getenv("SERIALCTL_FIXTURE_UPLOAD")!=nullptr;
-    unsigned attempt=0, chunks=0;
+    unsigned attempt=0, chunks=0, practiceStep=0;
     std::string line;
     while (std::getline(std::cin, line)) {
         const auto message = Json::parse(line);
@@ -130,6 +131,39 @@ int wmain(int argc, wchar_t **argv) {
         else if (uploadFixture && method=="command/exec") {
             const auto& args=message.at("params").at("command");
             std::string output;
+            if (args.size()==3 && args[2].get<std::string>().find("AGENTS.md")!=std::string::npos) {
+                using namespace serialctl::ai;
+                if (message.at("params").at("cwd")!="/tmp" || args[0]!="sh" || args[1]!="-c") return 74;
+                const auto original=MergeManagedBlock("unmanaged text",{"Check logs"});
+                const auto edited=MergeManagedBlock(original,{"Run tests"});
+                const auto script=args[2].get<std::string>();
+                int code=0;
+                switch (++practiceStep) {
+                case 1:
+                    if (script!=WorkspaceReadCommand()) return 75;
+                    output="PRESENT\n"+original;
+                    break;
+                case 2:
+                case 4:
+                    if (script!=WorkspaceReplaceCommand(original,true,edited,true)) return 76;
+                    if (practiceStep==4) code=1;
+                    break;
+                case 3:
+                    if (script!=WorkspaceReplaceCommand(edited,true,original,true)) return 77;
+                    break;
+                case 5:
+                    if (script!=WorkspaceReadCommand()) return 78;
+                    output="ABSENT\n";
+                    break;
+                case 6:
+                    Sleep(350);
+                    output="PRESENT\n"+original;
+                    break;
+                default: return 79;
+                }
+                Send({{"id",id},{"result",{{"exitCode",code},{"stdout",output},{"stderr",""}}}});
+                continue;
+            }
             if (args.size()==3 && args[2].get<std::string>().find("mktemp -d /tmp/serialctl-ai.")!=std::string::npos) {
                 ++attempt;
                 chunks=0;

@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <iostream>
 #include <mutex>
+#include <set>
 
 namespace {
 using namespace serialctl;
@@ -24,11 +25,74 @@ void publish(const Json& message) {
     std::cout << line << std::endl;
 }
 
+struct PracticeEditor {
+    struct Snapshot { bool exists=false; std::string bytes; };
+    Snapshot current,previous,next;
+    bool loaded=false,undo=false;
+
+    std::string validate() {
+        std::string error;
+        const auto& file=current.bytes;
+        const auto block=ExtractManagedBlock(file);
+        auto marked=[](std::string_view s) {
+            return s.find(kPracticeBlockBegin)!=s.npos || s.find(kPracticeBlockEnd)!=s.npos;
+        };
+        if (file.find('\0')!=file.npos || (!file.empty() &&
+            !MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,file.data(),int(file.size()),nullptr,0)))
+            error=u8"AGENTS.md 不是有效的 UTF-8 文本";
+        else if (marked(block.prefix) || marked(block.managedContent) || marked(block.suffix))
+            error=u8"项目经验区标记不完整或重复，请先检查文件";
+        loaded=error.empty();
+        return error;
+    }
+    std::string prepare(const Json& request) {
+        if (!loaded) return u8"请重新读取文件";
+        if (request.value("op","")=="undo" && undo) {
+            next=previous;
+            return {};
+        }
+        if (request.value("op","")!="append" || !request.contains("entry") || !request.at("entry").is_string())
+            return u8"无效操作";
+        std::string error;
+        const auto raw=request.at("entry").get<std::string>();
+        const auto entry=SanitizePracticeEntry(raw);
+        const auto block=ExtractManagedBlock(current.bytes);
+        const auto entries=ParsePracticeEntries(block.managedContent);
+        if (raw.size()>300) error=u8"每条经验最多 300 个 UTF-8 字节";
+        else if (entry.empty() || entry!=SanitizePracticeEntry(entry) ||
+                 entry.find("<!--")!=entry.npos || entry.rfind("### ",0)==0 ||
+                 raw.find_first_of("\r\n")!=raw.npos)
+            error=u8"条目为空、格式无效或包含敏感信息";
+        else if (std::any_of(entries.begin(),entries.end(),[&](const auto& item){
+            return ToLowerAscii(item)==ToLowerAscii(entry);
+        })) error=u8"这条经验已存在";
+        else {
+            next={true,MergeManagedBlock(current.bytes,{entry})};
+            const auto merged=ExtractManagedBlock(next.bytes).managedContent;
+            auto expected=block.managedContent;
+            for (size_t pos=0; (pos=expected.find("\r\n",pos))!=expected.npos; ++pos)
+                expected.erase(pos,1);
+            if (!expected.empty()) expected.push_back('\n');
+            expected+="- "+entry;
+            if (merged!=expected || next.bytes.size()>65536)
+                error=u8"经验区已满或存在非标准条目，请先手动整理";
+        }
+        return error;
+    }
+    void commit(bool append) {
+        undo=append;
+        previous=undo ? std::move(current) : Snapshot{};
+        current=std::move(next);
+    }
+    Json reply(const std::string& error) const {
+        return {{"loaded",loaded},{"undo",loaded && undo},{"exists",current.exists},{"error",error},
+                {"content",loaded ? ExtractManagedBlock(current.bytes).managedContent : std::string()}};
+    }
+};
+
 // One editor per process. No model callbacks and no workspace tool access.
 int practicesMain() {
-    struct Snapshot { bool exists=false; std::string bytes; };
-    Snapshot current,previous;
-    bool loaded=false,undo=false;
+    PracticeEditor editor;
     std::wstring root;
     std::string line;
     while (std::getline(std::cin,line)) {
@@ -37,63 +101,22 @@ int practicesMain() {
         if (!request.is_object() || !request.contains("op") || !request.at("op").is_string()) return 2;
         const auto op=request.at("op").get<std::string>();
         std::string error;
-        if (op=="load" && !loaded) {
+        auto& current=editor.current;
+        if (op=="load" && !editor.loaded) {
             if (!request.contains("root") || !request.at("root").is_string()) return 2;
             const auto path=request.at("root").get<std::string>();
-            if (path.empty() || path.find('\0')!=std::string::npos) return 2;
+            if (path.empty() || path.find('\0')!=path.npos) return 2;
             root=wide(path);
-            if (ReadLocalAgentsMd(root,current.exists,current.bytes,error)) {
-                const auto& file=current.bytes;
-                const auto block=ExtractManagedBlock(file);
-                auto marked=[](std::string_view s) {
-                    return s.find(kPracticeBlockBegin)!=s.npos || s.find(kPracticeBlockEnd)!=s.npos;
-                };
-                if (file.find('\0')!=file.npos || (!file.empty() &&
-                    !MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,file.data(),int(file.size()),nullptr,0)))
-                    error=u8"AGENTS.md 不是有效的 UTF-8 文本";
-                else if (marked(block.prefix) || marked(block.managedContent) || marked(block.suffix))
-                    error=u8"项目经验区标记不完整或重复，请先检查文件";
-                else loaded=true;
-            }
-        } else if (loaded && (op=="append" || (op=="undo" && undo))) {
-            Snapshot next;
-            if (op=="undo") next=previous;
-            else {
-                if (!request.contains("entry") || !request.at("entry").is_string()) return 2;
-                const auto raw=request.at("entry").get<std::string>();
-                const auto entry=SanitizePracticeEntry(raw);
-                const auto block=ExtractManagedBlock(current.bytes);
-                const auto entries=ParsePracticeEntries(block.managedContent);
-                if (raw.size()>300) error=u8"每条经验最多 300 个 UTF-8 字节";
-                else if (entry.empty() || entry!=SanitizePracticeEntry(entry) ||
-                         entry.find("<!--")!=entry.npos || entry.rfind("### ",0)==0 ||
-                         raw.find_first_of("\r\n")!=raw.npos)
-                    error=u8"条目为空、格式无效或包含敏感信息";
-                else if (std::any_of(entries.begin(),entries.end(),[&](const auto& item){
-                    return ToLowerAscii(item)==ToLowerAscii(entry);
-                })) error=u8"这条经验已存在";
-                else {
-                    next={true,MergeManagedBlock(current.bytes,{entry})};
-                    const auto merged=ExtractManagedBlock(next.bytes).managedContent;
-                    auto expected=block.managedContent;
-                    for (size_t pos=0; (pos=expected.find("\r\n",pos))!=expected.npos; ++pos)
-                        expected.erase(pos,1);
-                    if (!expected.empty()) expected.push_back('\n');
-                    expected+="- "+entry;
-                    if (merged!=expected || next.bytes.size()>65536)
-                        error=u8"经验区已满或存在非标准条目，请先手动整理";
-                }
-            }
+            if (ReadLocalAgentsMd(root,current.exists,current.bytes,error)) error=editor.validate();
+        } else {
+            error=editor.prepare(request);
             if (error.empty()) {
-                if (ReplaceLocalAgentsMd(root,current.bytes,current.exists,next.bytes,next.exists,error)) {
-                    undo=op=="append";
-                    previous=undo ? std::move(current) : Snapshot{};
-                    current=std::move(next);
-                } else loaded=false;
+                if (ReplaceLocalAgentsMd(root,current.bytes,current.exists,editor.next.bytes,editor.next.exists,error))
+                    editor.commit(op=="append");
+                else editor.loaded=false;
             }
-        } else return 2;
-        publish({{"loaded",loaded},{"undo",loaded && undo},{"exists",current.exists},{"error",error},
-                 {"content",loaded ? ExtractManagedBlock(current.bytes).managedContent : std::string()}});
+        }
+        publish(editor.reply(error));
     }
     return 0;
 }
@@ -166,7 +189,89 @@ class Host {
     serialctl::qt::RemoteAttachments upload_;
     bool local_ = false, gateway_ = false, remoteCodex_ = false;
     std::string historyProfile_;
+    // The response callback and the private request pipe run on different threads.
+    std::mutex practiceMutex_;
+    PracticeEditor editor_;
+    std::string project_, action_;
+    unsigned practiceToken_=0;
+    std::set<unsigned> discardedPractices_;
     CodexSession session_;
+
+    void clearEditor() {
+        std::lock_guard<std::mutex> lock(practiceMutex_);
+        editor_={};
+        project_.clear();
+        if (practiceToken_) discardedPractices_.insert(practiceToken_);
+        practiceToken_=0;
+    }
+    void practiceRequest(unsigned token,const Json& params) {
+        Json data;
+        {
+            std::lock_guard<std::mutex> lock(practiceMutex_);
+            auto path=params.value("root","");
+            const auto op=params.value("op","");
+            if (!remoteCodex_ || practiceToken_ || path.empty() || path.front()!='/' || path.size()>4096 ||
+                std::any_of(path.begin(),path.end(),[](unsigned char c){return c<32 || c==127;}) ||
+                (op!="load" && path!=project_)) {
+                publish({{"event","response"},{"token",token},{"error",u8"远程项目已变化，请重新读取"}});
+                return;
+            }
+            std::string script;
+            if (op=="load") {
+                editor_={};
+                project_=path;
+                script=WorkspaceReadCommand();
+            } else {
+                const auto error=editor_.prepare(params);
+                if (!error.empty()) {
+                    publish({{"event","response"},{"token",token},{"result",editor_.reply(error)}});
+                    return;
+                }
+                script=WorkspaceReplaceCommand(editor_.current.bytes,editor_.current.exists,
+                                               editor_.next.bytes,editor_.next.exists);
+                if (script.size()>126*1024) {
+                    publish({{"event","response"},{"token",token},{"result",editor_.reply(u8"文件超出远程命令长度限制")}});
+                    return;
+                }
+            }
+            action_=op;
+            practiceToken_=token;
+            data={{"command",Json::array({"sh","-c",script})},{"cwd",path},{"timeoutMs",5000},{"outputBytesCap",131072}};
+        }
+        if (!session_.Request(Operation::RunCommand,token,data)) {
+            std::lock_guard<std::mutex> lock(practiceMutex_);
+            practiceToken_=0;
+            editor_={};
+            publish({{"event","response"},{"token",token},{"error",u8"无法提交项目经验请求"}});
+        }
+    }
+    void onEvent(const Json& event) {
+        if (event.value("event","")=="response") {
+            std::lock_guard<std::mutex> lock(practiceMutex_);
+            const auto responseToken=event.value("token",0u);
+            if (discardedPractices_.erase(responseToken)) return;
+            if (practiceToken_ && responseToken==practiceToken_) {
+                const unsigned token=practiceToken_;
+                practiceToken_=0;
+                const auto result=event.value("result",Json::object());
+                std::string error;
+                if (event.contains("error") || !result.is_object() || !result.contains("exitCode") ||
+                    result.at("exitCode")!=0 || !result.contains("stdout") || !result.at("stdout").is_string()) {
+                    error=u8"远程操作失败，请检查文件变化、权限、类型和大小";
+                } else if (action_=="load") {
+                    const auto output=result.at("stdout").get<std::string>();
+                    if (output.rfind("PRESENT\n",0)==0 && output.size()<=65536+8)
+                        editor_.current={true,output.substr(8)};
+                    else if (output!="ABSENT\n") error=u8"远程文件响应无效";
+                    if (error.empty()) error=editor_.validate();
+                } else editor_.commit(action_=="append");
+                if (!error.empty()) editor_={};
+                publish({{"event","response"},{"token",token},{"result",editor_.reply(error)}});
+                return;
+            }
+        }
+        publish(event);
+    }
 
     bool verify(const HostKeyChallenge& challenge) {
         std::unique_lock<std::mutex> lock(gate_);
@@ -208,7 +313,7 @@ class Host {
             profile+=local_ ? L"local" : settings.host+L":"+std::to_wstring(settings.port)+L"/"+settings.username;
         }
         historyProfile_=WideToMultiByte(profile,CP_UTF8);
-        if (!session_.Connect(std::move(settings),publish,[this](const auto& prompt) { return verify(prompt); }))
+        if (!session_.Connect(std::move(settings),[this](const Json& e){onEvent(e);},[this](const auto& prompt) { return verify(prompt); }))
             throw std::runtime_error(u8"未能启动 AI 客户端");
     }
 public:
@@ -240,6 +345,7 @@ public:
             {"new",Operation::NewConversation},{"restore",Operation::RestoreConversation},
             {"send",Operation::StartTask},{"stop",Operation::StopTask},{"compact",Operation::CompactConversation}};
         const auto token = msg.at("token").get<unsigned>();
+        if (op=="practices") return practiceRequest(token,msg.at("params"));
         if (op=="legacyHistory") {
             const auto entries=serialctl::qt::legacyHistory(historyProfile_,msg.at("params").value("cwd",""),local_,gateway_);
             if (!entries.is_array()) publish({{"event","response"},{"token",token},{"error",u8"无法读取旧版历史或数据格式不正确"}});

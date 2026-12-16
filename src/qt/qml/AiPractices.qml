@@ -23,21 +23,29 @@ Popup {
         target: workspacePractices
         function onSaved() { draft.clear() }
     }
-    Text { text: "本地项目经验"; color: theme.ink; font.pixelSize: 19 }
+    readonly property bool ssh: assistantChat.connected && assistantChat.profile.mode===1 &&
+                                !assistantChat.profile.provider && assistantChat.directory.startsWith("/")
+    Text { text: workspacePractices.remote ? "SSH 项目经验" : "本地项目经验"; color: theme.ink; font.pixelSize: 19 }
     Tool { anchors.right: parent.right; y: -4; label: "×"; enabled: dialog.idle; onClicked: dialog.close() }
+    Tool {
+        visible: dialog.ssh; width: 130; y: -4; anchors.right: parent.right; anchors.rightMargin: 38
+        enabled: dialog.idle && !assistantChat.busy; opacity: enabled ? 1 : 0.45
+        label: "读取 SSH 项目"; ink: theme.accent
+        onClicked: { dialog.pending=""; assistantChat.loadRemotePractices() }
+    }
     Text {
         y: 34; width: parent.width; color: theme.muted; font.pixelSize: 13
-        text: "仅编辑本地 AGENTS.md。此操作不会发送给 AI 或授予目录访问权限。"
-        wrapMode: Text.Wrap
+        text: workspacePractices.remote ? "当前 SSH 对话项目 · "+assistantChat.profile.user+"@"+assistantChat.profile.host+":"+assistantChat.profile.port : "仅编辑本地 AGENTS.md。此操作不会发送给 AI 或授予目录访问权限。"
+        textFormat: Text.PlainText; maximumLineCount: 2; elide: Text.ElideRight; wrapMode: Text.Wrap
     }
     Tool {
-        id: choose; y: 73; width: 86; label: "选择目录"; ink: theme.accent
+        id: choose; y: 73; width: 86; label: "本地目录"; ink: theme.accent
         enabled: dialog.idle
         onClicked: { dialog.pending=""; workspacePractices.choose() }
     }
     Text {
         anchors.left: choose.right; anchors.right: reload.left; anchors.verticalCenter: choose.verticalCenter
-        text: workspacePractices.folder ? workspacePractices.folder+"/AGENTS.md" : "尚未选择本地项目"
+        text: workspacePractices.folder ? workspacePractices.folder.replace(/\/$/,"")+"/AGENTS.md" : "尚未选择本地项目"
         elide: Text.ElideMiddle; textFormat: Text.PlainText; color: theme.ink; font.pixelSize: 13
         ToolTip.visible: hovered.containsMouse && truncated
         ToolTip.text: text.replace(/&/g,"&amp;").replace(/</g,"&lt;")
@@ -46,7 +54,7 @@ Popup {
     Tool {
         id: reload; y: 73; anchors.right: parent.right; width: 80; label: "重新读取"
         enabled: dialog.idle && !!workspacePractices.folder; opacity: enabled ? 1 : 0.4
-        onClicked: { dialog.pending=""; workspacePractices.load(workspacePractices.folder) }
+        onClicked: { dialog.pending=""; if (workspacePractices.remote) assistantChat.loadRemotePractices(); else workspacePractices.load(workspacePractices.folder) }
     }
     ScrollView {
         anchors.top: choose.bottom; anchors.bottom: draft.top; anchors.margins: 8

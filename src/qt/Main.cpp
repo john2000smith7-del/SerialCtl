@@ -1,6 +1,5 @@
 #include "PackageCheck.h"
 #include "GitChanges.h"
-#include "WorkspacePractices.h"
 #include "McpController.h"
 #include "AuditStore.h"
 #include "AiController.h"
@@ -108,10 +107,9 @@ int main(int argc, char** argv) {
     serialctl::qt::AiController ai(settings,petController);
     ai.buildServer=[&board](QJsonObject msg){ board.server(msg); };
     serialctl::qt::GitChanges gitChanges;
-    serialctl::qt::WorkspacePractices practices;
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("gitChanges", &gitChanges);
-    engine.rootContext()->setContextProperty("workspacePractices", &practices);
+    engine.rootContext()->setContextProperty("workspacePractices", &ai.practices);
     engine.addImageProvider("petpack",new PetFrames(petController));
     engine.rootContext()->setContextProperty("operationAudit", &audit);
     engine.rootContext()->setContextProperty("mcpService", &mcp);

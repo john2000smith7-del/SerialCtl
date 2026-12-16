@@ -115,7 +115,7 @@ Item {
     Tool {
         id: notesButton; y: 45; width: page.compact ? 52 : 82
         anchors.right: pictures.visible ? pictures.left : grant.left
-        label: page.compact ? "经验" : "项目经验"; hint: "管理本地项目的 AGENTS.md 经验区"
+        label: page.compact ? "经验" : "项目经验"; hint: "管理本地或 SSH 项目的 AGENTS.md 经验区"
         onClicked: notes.open()
     }
     Tool {

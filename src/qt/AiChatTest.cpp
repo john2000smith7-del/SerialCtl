@@ -47,6 +47,29 @@ int main(int argc,char** argv) {
                 ai.verify(ai.verification()["fingerprint"].toString().contains("44uodpMmNt68MktdLXKNyvUzZhOewpe0uE2NpYtDoHM"));
             return ai.connected() && ai.current()==0 && !ai.busy();
         }));
+        ai.newChat("/other");
+        CHECK(waitFor([&]{return ai.current()==1 && !ai.busy();}) && ai.directory()=="/other");
+        ai.select(0);
+        auto& notes=ai.practices;
+        auto done=[&]{return !notes.busy();};
+        ai.loadRemotePractices();
+        CHECK(waitFor(done) && notes.loaded() && notes.remote() && notes.folder()=="/tmp");
+        CHECK(notes.content()=="- Check logs" && !notes.canUndo());
+        notes.append("password = test");
+        CHECK(waitFor(done) && !notes.canUndo() && notes.notice().contains("敏感"));
+        notes.append("Run tests");
+        CHECK(waitFor(done) && notes.canUndo() && notes.content()=="- Check logs\n- Run tests");
+        notes.undo();
+        CHECK(waitFor(done) && !notes.canUndo() && notes.content()=="- Check logs");
+        notes.append("Run tests");
+        CHECK(waitFor(done) && !notes.loaded() && notes.content().isEmpty());
+        ai.loadRemotePractices();
+        CHECK(waitFor(done) && notes.loaded() && notes.content().isEmpty() && notes.notice().contains("不存在"));
+        ai.loadRemotePractices();
+        CHECK(notes.busy());
+        ai.select(1);
+        CHECK(!notes.busy() && !notes.loaded() && notes.folder().isEmpty());
+        ai.select(0);
         QList<QUrl> paths;
         for (const auto& name: {"notes.txt","photo.png","empty"}) {
             QFile file(dir.filePath(name));
@@ -80,6 +103,8 @@ int main(int argc,char** argv) {
         CHECK(ai.send("inspect","fixture","low"));
         CHECK(waitFor([&]{return !ai.busy();}));
         CHECK(ai.connected() && ai.images().isEmpty() && accepted==1 && submitted()==1 && firstChunk && lastFile);
+        CHECK(!notes.loaded() && notes.content().isEmpty() && notes.folder().isEmpty());
+        qInfo()<<"PASS SSH project practices, sensitive entry, append, undo, stale file, absent file, late reply";
         ai.close();
         CHECK(waitFor([&]{return !ai.active();}));
         qInfo()<<"PASS SSH attachment directory, length, timeout, cancel, stale reply, retry, chunks, PNG and empty file";
@@ -90,6 +115,8 @@ int main(int argc,char** argv) {
     ai.open({{"url",QString("http://127.0.0.1:%1/v1").arg(port)},{"mode",0}},"loopback-only");
     CHECK(waitFor([&]{ return ai.connected() && ai.current()==0 && !ai.busy(); }));
     CHECK(ai.models().value(0)=="fixture");
+    ai.loadRemotePractices();
+    CHECK(!ai.practices.busy() && !ai.practices.loaded());
     if (qEnvironmentVariableIsSet("SERIALCTL_TEST_DISPOSABLE_HISTORY")) {
         QString note;
         const auto listener=QObject::connect(&ai,&serialctl::qt::AiController::importFinished,

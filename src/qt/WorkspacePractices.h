@@ -15,12 +15,15 @@ class WorkspacePractices : public QObject {
     Q_PROPERTY(bool loaded READ loaded NOTIFY changed)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
+    Q_PROPERTY(bool remote READ remote NOTIFY changed)
+    bool remote_=false;
     QProcess* job_=nullptr;
     QTimer timer_;
     QString folder_, content_, notice_, pending_;
     bool loaded_=false, undo_=false;
 
     void stop() {
+        if (remote_) emit releaseRemote();
         timer_.stop();
         pending_.clear();
         loaded_=undo_=false;
@@ -42,12 +45,20 @@ class WorkspacePractices : public QObject {
         pending_=data["op"].toString();
         notice_=pending_=="load" ? tr("读取中…") : tr("正在更新 AGENTS.md…");
         timer_.start(20000);
+        if (remote_) {
+            data["root"]=folder_;
+            emit changed();
+            emit remoteRequest(data);
+            return;
+        }
         job_->write(QJsonDocument(data).toJson(QJsonDocument::Compact)+'\n');
         emit changed();
     }
     void receive() {
         if (!job_->canReadLine()) return;
-        const auto reply=QJsonDocument::fromJson(job_->readLine()).object();
+        accept(QJsonDocument::fromJson(job_->readLine()).object());
+    }
+    void accept(const QJsonObject& reply) {
         if (!busy() || !reply["loaded"].isBool() || !reply["content"].isString() ||
             !reply["error"].isString()) return fail();
         timer_.stop();
@@ -71,11 +82,30 @@ class WorkspacePractices : public QObject {
         emit changed();
     }
 public:
+    bool remote() const { return remote_; }
+    void loadRemote(const QString& folder) {
+        if (busy()) return;
+        stop();
+        remote_=true;
+        folder_=folder;
+        request({{"op","load"}});
+    }
+    void remoteResult(const QJsonObject& result) {
+        if (remote_ && busy()) accept(result);
+    }
+    void disconnectRemote() {
+        if (!remote_) return;
+        stop();
+        folder_.clear();
+        notice_=tr("远程项目已切换或断开，请重新选择。若正在写入，请核对文件。");
+        emit changed();
+    }
     WorkspacePractices() {
         timer_.setSingleShot(true);
         connect(&timer_,&QTimer::timeout,this,&WorkspacePractices::fail);
     }
     ~WorkspacePractices() override {
+        remote_=false;
         stop();
         for (auto* p : findChildren<QProcess*>())
             if (p->state()!=QProcess::NotRunning) p->waitForFinished(1500);
@@ -89,16 +119,18 @@ public:
     Q_INVOKABLE void clear() {
         if (busy()) return;
         stop();
+        remote_=false;
         folder_.clear();
         notice_.clear();
         emit changed();
     }
     Q_INVOKABLE void choose() {
-        if (!busy()) load(QFileDialog::getExistingDirectory(nullptr,tr("选择项目经验所在的本地目录"),folder_));
+        if (!busy()) load(QFileDialog::getExistingDirectory(nullptr,tr("选择项目经验所在的本地目录"),remote_ ? QString() : folder_));
     }
     Q_INVOKABLE void load(QString folder) {
         if (busy() || folder.isEmpty()) return;
         stop();
+        remote_=false;
         folder_=folder;
         auto* p=job_=new QProcess(this);
         connect(p,&QProcess::readyReadStandardOutput,this,&WorkspacePractices::receive);
@@ -120,6 +152,8 @@ public:
         if (undo_ && !busy()) request({{"op","undo"}});
     }
 signals:
+    void remoteRequest(QJsonObject data);
+    void releaseRemote();
     void changed();
     void saved();
 };

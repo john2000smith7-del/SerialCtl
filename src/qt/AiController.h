@@ -12,6 +12,7 @@
 #include "AiRecent.h"
 #include "AiDirectories.h"
 #include "AiWorkspace.h"
+#include "WorkspacePractices.h"
 #include <QFileDialog>
 #include <QThread>
 #include <QTimer>
@@ -46,6 +47,7 @@ class AiController : public QAbstractListModel {
     QHash<int,QString> requests_;
     QString status_ = tr("AI 未连接"), task_, cwd_, requestedModel_;
     QStringList models_;
+    int practiceToken_=0, practiceChat_=-1;
     int browseToken_=0, importToken_=0;
     QString importDirectory_;
     QString browsePath_, creatingAt_;
@@ -168,6 +170,7 @@ class AiController : public QAbstractListModel {
         browseToken_=0;
         importToken_=0;
         requests_.clear();
+        practiceToken_=0;
         task_.clear();
         status(status_.isEmpty() || status_ == tr("正在断开") ? tr("AI 未连接") : status_,pet::Activity::Offline);
     }
@@ -314,6 +317,12 @@ class AiController : public QAbstractListModel {
             const auto op = requests_.take(event["token"].toInt());
             if (op.isEmpty()) return;
             const auto result = event["result"].toObject();
+            if (op=="practices") {
+                practiceToken_=0;
+                if (!practiceAvailable() || current_!=practiceChat_ || directory()!=practices.folder())
+                    return practices.disconnectRemote();
+                return practices.remoteResult(result);
+            }
             if (op=="legacyHistory") {
                 importToken_=0;
                 if (!ready_ || busy_ || directory()!=importDirectory_ || !result["entries"].isArray())
@@ -445,7 +454,32 @@ class AiController : public QAbstractListModel {
     }
 public:
     std::function<void(QJsonObject)> buildServer;
+    WorkspacePractices practices;
+    bool practiceAvailable() const {
+        return ready_ && !busy_ && current_>=0 && profile_.value("mode").toInt()==1 &&
+               profile_.value("provider").toInt()==0 && directories::valid(directory());
+    }
+    Q_INVOKABLE void loadRemotePractices() {
+        if (!practiceAvailable() || practices.busy()) return;
+        practiceChat_=current_;
+        practices.loadRemote(directory());
+    }
     AiController(QSettings& settings,PetController& pet) : settings_(settings),pet_(pet) {
+        connect(&practices,&WorkspacePractices::remoteRequest,this,[this](QJsonObject data) {
+            if (!practiceAvailable() || practiceChat_!=current_ || directory()!=data["root"].toString() ||
+                !request("practices",data)) return practices.disconnectRemote();
+            practiceToken_=token_;
+        });
+        connect(&practices,&WorkspacePractices::releaseRemote,this,[this] {
+            if (practiceToken_) requests_.remove(practiceToken_);
+            practiceToken_=0;
+            if (ready_ && !closing_) write({{"op","clearPractices"}});
+        });
+        connect(this,&AiController::changed,this,[this] {
+            if (practices.remote() && !practices.folder().isEmpty() &&
+                (!ready_ || current_!=practiceChat_ || directory()!=practices.folder()))
+                practices.disconnectRemote();
+        });
         for (auto key : {"mode","provider","host","user","port","url","cwd","model"}) {
             auto value=settings.value(QString("ai/")+key);
             if (value.isValid()) profile_[key]=value;
