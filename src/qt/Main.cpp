@@ -2,7 +2,7 @@
 #include "GitChanges.h"
 #include "McpController.h"
 #include "AuditStore.h"
-#include "AiController.h"
+#include "AiCards.h"
 #include "PetController.h"
 #include "PowerController.h"
 #include "BoardController.h"
@@ -39,10 +39,41 @@ public:
     UtilityIcons() : QQuickImageProvider(Image), atlas_(":/art/utilities.png") {}
     QImage requestImage(const QString& id, QSize* size, const QSize&) override {
         const int index = id.section('/', 0, 0).toInt();
-        QImage glyph = atlas_.copy(index * 96, 0, 96, 96).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        const auto color=QColor("#"+id.section('/',1));
+        const bool inAtlas=index>=0 && index<atlas_.width()/96;
+        QImage glyph = inAtlas ? atlas_.copy(index * 96, 0, 96, 96).convertToFormat(QImage::Format_ARGB32_Premultiplied) :
+                                QImage(96,96,QImage::Format_ARGB32_Premultiplied);
+        if (!inAtlas) glyph.fill(Qt::transparent);
         QPainter painter(&glyph);
-        painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
-        painter.fillRect(glyph.rect(), QColor("#" + id.section('/', 1)));
+        if (inAtlas) {
+            painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+            painter.fillRect(glyph.rect(),color);
+        } else {
+            // These glyphs are drawn by Win32's UiDrawGlyph/UiDrawChristmasStar fallback, not stored in the atlas.
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.scale(4,4);
+            painter.setPen(QPen(color,1.6,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+            if (index==27) {
+                painter.drawLine(8,5,8,19);
+                painter.drawLine(16,5,16,19);
+            } else if (index==29) {
+                painter.drawLine(6,6,18,18);
+                painter.drawLine(6,18,18,6);
+            } else if (index==30) {
+                painter.drawLine(12,19,12,5);
+                painter.drawPolyline(QPolygonF() << QPointF(6,11) << QPointF(12,5) << QPointF(18,11));
+            } else if (index==31) {
+                painter.drawEllipse(QRectF(9,3,6,10));
+                painter.drawArc(QRectF(6,6,12,12),0,-180*16);
+                painter.drawLine(12,18,12,21);
+                painter.drawLine(9,21,15,21);
+            } else if (index==34) {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(color);
+                painter.drawPolygon(QPolygonF() << QPointF(12,0) << QPointF(14.64,9.36) << QPointF(24,12)
+                    << QPointF(14.64,14.64) << QPointF(12,24) << QPointF(9.36,14.64) << QPointF(0,12) << QPointF(9.36,9.36));
+            }
+        }
         painter.end();
         if (size) *size = glyph.size();
         return glyph;
@@ -104,16 +135,17 @@ int main(int argc, char** argv) {
     QObject::connect(&power, &PowerController::gatewayReply, &sessions.sharing, &SerialSharing::powerReply);
     serialctl::qt::PetController petController;
     serialctl::qt::BoardController board(power,sessions,tftp);
-    serialctl::qt::AiController ai(settings,petController);
-    ai.buildServer=[&board](QJsonObject msg){ board.server(msg); };
+    serialctl::qt::AiCards ai(settings,petController);
+    ai.bindBoard=[&board](QJsonObject msg){ board.server(msg); };
+    ai.boardLocked=[&board]{ return board.fullRun() || board.pending() || board.state().value("running").toBool(); };
     serialctl::qt::GitChanges gitChanges;
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("gitChanges", &gitChanges);
-    engine.rootContext()->setContextProperty("workspacePractices", &ai.practices);
+    engine.rootContext()->setContextProperty("appVersion", QStringLiteral(SERIALCTL_APP_VERSION));
     engine.addImageProvider("petpack",new PetFrames(petController));
     engine.rootContext()->setContextProperty("operationAudit", &audit);
     engine.rootContext()->setContextProperty("mcpService", &mcp);
-    engine.rootContext()->setContextProperty("assistantChat", &ai);
+    engine.rootContext()->setContextProperty("aiCards", &ai);
     engine.rootContext()->setContextProperty("boardTest", &board);
     engine.rootContext()->setContextProperty("companion", &petController);
     engine.rootContext()->setContextProperty("tftp", &tftp);
@@ -126,11 +158,13 @@ int main(int argc, char** argv) {
     engine.rootContext()->setContextProperty(QStringLiteral("uiFontFamily"), family);
     engine.rootContext()->setContextProperty("terminalKeys", &keys);
     QVariantMap initial;
-    for (auto key : {"timestamps", "rightPaste", "collapsed", "leftCollapsed"})
+    for (auto key : {"timestamps", "rightPaste", "collapsed", "leftCollapsed", "aiCollapsed", "powerCollapsed"})
         initial.insert(key, settings.value(key, key == QStringLiteral("timestamps") || key == QStringLiteral("rightPaste")).toBool());
     initial.insert("themeMode", qBound(0, settings.value("themeMode", 0).toInt(), 2));
     initial.insert("preferredLeft", qBound(178, settings.value("preferredLeft", 178).toInt(), 360));
     initial.insert("preferredWidth", qBound(260, settings.value("preferredWidth", 348).toInt(), 650));
+    initial.insert("aiRatio", qBound(0.2, settings.value("aiRatio", 0.5).toDouble(), 0.8));
+    initial.insert("powerRatio", qBound(0.2, settings.value("powerRatio", 0.5).toDouble(), 0.8));
     for (auto key : {"petEnabled","petFollow","petOpening","petTopmost"})
         initial.insert(key, settings.value(key,true).toBool());
     for (auto key : {"petDesktop","petRoam"}) initial.insert(key,settings.value(key,false).toBool());

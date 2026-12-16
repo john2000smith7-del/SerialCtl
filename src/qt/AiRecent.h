@@ -39,7 +39,11 @@ class AiRecent {
     }
 public:
     explicit AiRecent(QSettings& settings) : settings_(settings) {}
-    void load(const QVariantMap& profile) {
+    bool unchanged() const {
+        settings_.sync();
+        return writable_ && settings_.value(key,QByteArray("[]")).toByteArray()==snapshot_;
+    }
+    static QString identityFor(const QVariantMap& profile) {
         const int mode=profile.value("mode").toInt();
         QJsonArray identity{mode};
         if (!mode) identity.append(profile.value("url").toString().trimmed());
@@ -52,8 +56,11 @@ public:
                 identity.append(profile.value("user").toString());
             }
         }
-        profile_=QString::fromLatin1(QCryptographicHash::hash(
+        return QString::fromLatin1(QCryptographicHash::hash(
             QJsonDocument(identity).toJson(QJsonDocument::Compact),QCryptographicHash::Sha256).toHex());
+    }
+    void load(const QVariantMap& profile) {
+        profile_=identityFor(profile);
         settings_.sync();
         const auto raw=settings_.value(key,QByteArray("[]")).toByteArray();
         snapshot_=raw;

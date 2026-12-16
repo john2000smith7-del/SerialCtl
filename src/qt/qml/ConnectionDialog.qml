@@ -83,14 +83,18 @@ Popup {
     width: 417
     property bool advanced: false
     readonly property bool validStop: bits.index === 0 ? stop.index !== 2 : stop.index !== 1
-    height: shared ? 328 : serial ? (advanced ? 484 : 404) : ssh ? 378 : 187
+    height: 30 + (shared ? 328 : serial ? (advanced ? 484 : 404) : ssh ? 378 : 187)
     padding: 0
     Overlay.modal: Rectangle { color: "transparent" }
     background: Rectangle { color: theme.panel; border.color: theme.border; radius: 10 }
+    Text { x: 12; y: 7; font.family: uiFontFamily; font.pixelSize: 13; color: theme.ink;
+           text: box.ssh ? "新建 SSH 连接" : box.serial ? "新建串口连接" : "新建 Telnet 连接" }
+    Tool { x: parent.width-34; width: 32; height: 30; glyph: 29; hint: "关闭"; onClicked: box.close() }
+    Rectangle { x: 1; y: 29; width: parent.width-2; height: 1; color: theme.border }
     Item {
         visible: !box.serial
         x: 21
-        y: 23
+        y: 53
         ConnectionChoice {
             visible: box.ssh
             id: history
@@ -180,24 +184,19 @@ Popup {
             input.placeholderText: box.remembered ? "已保存，留空直接登录" : ""
             input.onAccepted: if (connectButton.enabled) connectButton.clicked()
         }
-        CheckBox {
+        CompactCheck {
             id: remember
             visible: box.ssh
             y: 215
             leftPadding: 0
             checked: true
             text: "成功后保存连接"
-            palette.windowText: theme.ink
-            indicator: Rectangle {
-                width: 16; height: 16; y: (parent.height-height)/2; radius: 2; color: remember.checked ? theme.accent : theme.field; border.color: theme.accent
-                Text { anchors.centerIn: parent; visible: remember.checked; text: "✓"; color: "white" }
-            }
         }
     }
     Item {
         visible: box.serial
         x: 21
-        y: 23
+        y: 53
         ConnectionChoice { id: location; width: 90; label: "连接方式"; model: ["本地", "远程"] }
         ConnectionField {
             id: remote

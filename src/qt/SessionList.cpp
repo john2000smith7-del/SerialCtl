@@ -339,6 +339,7 @@ void SessionList::removeCard(int row) {
     else selected_=std::min(selected_,items_.size()-1);
     unread_.remove(removed);
     endRemoveRows();
+    emit availabilityChanged();
     acknowledge();
     emit currentChanged();
     removed->retire();

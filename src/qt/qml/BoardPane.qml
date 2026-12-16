@@ -1,5 +1,6 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
+import QtQml.Models 2.15
 
 Item {
     id: page
@@ -7,7 +8,8 @@ Item {
     property var state: boardTest.state
     readonly property var view: state.view || ({})
     readonly property bool locked: !!state.running || boardTest.pending
-    readonly property bool linked: !!state.bound && assistantChat.connected && assistantChat.profile.mode===1
+    readonly property var assistantChat: aiCards.boardChat
+    readonly property bool linked: !!state.bound && !!assistantChat && assistantChat.connected && assistantChat.profile.mode===1
     readonly property var supply: powerController.state
     readonly property string powerId: supply.connectionId || ""
     readonly property string powerMode: supply.mode || ""
@@ -39,113 +41,96 @@ Item {
                 }
         }
     }
+    function chooseFullRun() {
+        if (page.locked || page.prerequisite) return
+        page.selectedPhase=7
+        confirmRun.device=boardTest.target
+        confirmRun.supplyId=page.powerId
+        confirmRun.number=channel.index
+        confirmRun.params=page.limits
+        confirmRun.ip=nic.input.currentText
+        confirmRun.server=assistantChat.profile.user+"@"+assistantChat.profile.host
+        confirmRun.open()
+    }
     Column {
-        id: header; x: 14; y: 12; width: parent.width-28; spacing: 8
+        id: header; x: 23; y: 23; width: parent.width-46; spacing: 8
+        Text { height: 20; text: "测试配置"; font.family: uiFontFamily; font.pixelSize: 15; color: theme.ink }
         Row {
-            width: parent.width
-            Text {
-                width: parent.width-194; height: 32; verticalAlignment: Text.AlignVCenter
-                text: "板卡测试工位"; font.bold: true; color: theme.ink; font.pixelSize: 18
-            }
-            Tool { label: page.state.control===2 || page.state.control===1 ? "继续" : "暂停"; width: 78
-                enabled: !!page.state.running && page.state.control<3; opacity: enabled ? 1 : 0.4
-                onClicked: boardTest.togglePause() }
-            Tool { label: "停止"; width: 78; ink: theme.danger; enabled: !!page.state.running
-                opacity: enabled ? 1 : 0.4; onClicked: boardTest.cancel() }
-            Tool { label: "×"; onClicked: { root.boardVisible=false; root.focusTerminal() } }
+            width: parent.width; spacing: 12
+            ConnectionField { id: repo; width: parent.width-ref.width-12; label: "GitLab 仓库"; enabled: !page.locked }
+            ConnectionField { id: ref; width: Math.min(112,parent.width*0.4); label: "分支或提交"; text: "main"; enabled: !page.locked }
         }
         Row {
-            width: parent.width; spacing: 6
-            Text {
-                width: parent.width-112; height: 32; verticalAlignment: Text.AlignVCenter
-                textFormat: Text.PlainText; color: page.linked ? theme.accent : theme.muted; elide: Text.ElideRight
-                text: page.linked ? "构建服务器  "+assistantChat.profile.user+"@"+assistantChat.profile.host :
-                      assistantChat.active ? "请使用远程 SSH AI 连接构建服务器" : "构建服务器未连接"
-            }
-            Tool {
-                label: assistantChat.active ? "查看 AI" : "连接服务器"; width: 106; selected: true
-                onClicked: {
-                    if (assistantChat.active) { root.boardVisible=false; root.aiVisible=true }
-                    else assistantPane.connectBuildServer()
-                }
-            }
-        }
-        Row {
-            width: parent.width; spacing: 10
-            ConnectionField { id: repo; width: parent.width*0.62; label: "GitLab 仓库"; enabled: !page.locked
-                input.placeholderText: "https://…/project.git" }
-            ConnectionField { id: ref; width: parent.width-repo.width-10; label: "分支或提交"; text: "HEAD"; enabled: !page.locked }
-        }
-        Row {
-            width: parent.width; spacing: 10
+            width: parent.width; spacing: 12
             ConnectionChoice {
-                id: serial; label: "工位串口"; width: parent.width*0.62; enabled: !page.locked
+                id: buildChoice; width: (parent.width-12)/2; label: "构建服务器"
+                model: page.linked ? [assistantChat.profile.user+"@"+assistantChat.profile.host,"查看构建连接…"] : ["请选择","连接构建服务器…"]
+                input.onActivated: if (index===1) { index=0; root.openAi(true) }
+            }
+            ConnectionChoice {
+                id: serial; label: "串口"; width: buildChoice.width; enabled: !page.locked
                 model: boardTest.devices
                 onModelChanged: Qt.callLater(function(){ serial.index=boardTest.selected })
                 input.onActivated: boardTest.select(index)
             }
-            Tool { width: ref.width; y: 21; selected: true; label: "分析提示词"; enabled: !page.locked
-                onClicked: { prompt.text=page.customPrompt || page.state.defaultPrompt || ""; editor.open() } }
+        }
+        Row {
+            width: parent.width; spacing: 12
+            ConnectionChoice { id: channel; label: "电源通道"; width: (parent.width-12)/2
+                enabled: !page.locked; model: ["请选择","CH1","CH2","CH3"] }
+            ConnectionChoice { id: nic; label: "传输网卡"; width: channel.width
+                enabled: !page.locked; model: page.state.addresses || [] }
         }
         Row {
             width: parent.width; spacing: 8
-            ConnectionChoice {
-                id: channel; label: "本机电源通道"; width: (parent.width-154)*0.44
-                enabled: !page.locked; model: ["选择通道","CH1","CH2","CH3"]
-            }
-            ConnectionChoice {
-                id: nic; label: "TFTP 网卡"; width: parent.width-154-channel.width
-                enabled: !page.locked; model: page.state.addresses || []
-            }
-            Tool { width: 44; y: 21; label: "刷新"; enabled: !page.locked; onClicked: boardTest.init() }
             Tool {
-                width: 86; y: 21; label: "完整测试"; primary: enabled
-                enabled: !page.locked && !page.prerequisite; opacity: enabled ? 1 : 0.5
-                onClicked: {
-                    page.selectedPhase=7
-                    confirmRun.device=boardTest.target
-                    confirmRun.supplyId=page.powerId
-                    confirmRun.number=channel.index
-                    confirmRun.params=page.limits
-                    confirmRun.ip=nic.input.currentText
-                    confirmRun.server=assistantChat.profile.user+"@"+assistantChat.profile.host
-                    confirmRun.open()
+                width: 104; glyph: page.state.running ? 27 : 8
+                label: page.state.running ? (page.state.control===1 || page.state.control===2 ? "继续测试" : "暂停测试") : "选择工序"
+                primary: enabled; enabled: page.state.running ? page.state.control<3 : !page.locked
+                onClicked: page.state.running ? boardTest.togglePause() : stagesMenu.open()
+                Menu {
+                    id: stagesMenu; y: 32
+                    MenuItem { text: "完整测试"; enabled: !page.prerequisite; onTriggered: page.chooseFullRun() }
+                    Instantiator {
+                        model: page.phases.slice(0,3)
+                        delegate: MenuItem { text: modelData; enabled: page.linked && !page.locked && (index===0 || !!repo.text.trim())
+                            onTriggered: { page.selectedPhase=index; confirmRun.open() } }
+                        onObjectAdded: (index, item) => stagesMenu.insertItem(index+1,item)
+                        onObjectRemoved: (index, item) => stagesMenu.removeItem(item)
+                    }
+                    MenuItem { text: "分析提示词"; onTriggered: { prompt.text=page.customPrompt || page.state.defaultPrompt || ""; editor.open() } }
+                    MenuItem { text: "刷新传输网卡"; onTriggered: boardTest.init() }
                 }
             }
+            Tool { label: "取消测试"; glyph: 7; width: 104; selected: true; ink: theme.danger; enabled: !!page.state.running; onClicked: boardTest.cancel() }
         }
-        Text {
-            width: parent.width; textFormat: Text.PlainText; color: theme.muted; elide: Text.ElideRight
-            visible: !page.state.running
-            text: page.prerequisite || ("CH"+channel.index+"   "+page.limits+"   ·   输出已关闭")
-        }
-        Text {
-            width: parent.width; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText; color: theme.muted
-            text: page.state.notice || page.view.stage || "前三道工序可单独运行，完整测试会独占串口并控制电源。"
-            maximumLineCount: 2; elide: Text.ElideRight
+        Rectangle { width: parent.width; height: 1; color: theme.border }
+        Row {
+            width: parent.width; spacing: 12
+            Text { text: "执行流程"; font.family: uiFontFamily; font.pixelSize: 15; color: theme.ink }
+            Text { width: parent.width-72; text: page.state.notice || page.view.stage || page.prerequisite || "准备就绪";
+                   textFormat: Text.PlainText; elide: Text.ElideRight; font.family: uiFontFamily; font.pixelSize: 14; color: theme.muted }
         }
     }
     ListView {
-        id: pipeline; x: 14; width: parent.width-28
-        anchors.top: header.bottom; anchors.topMargin: 10; anchors.bottom: parent.bottom; anchors.bottomMargin: 10
-        model: page.phases; clip: true; spacing: 6
+        id: pipeline; x: 23; width: parent.width-46
+        anchors.top: header.bottom; anchors.topMargin: 8; anchors.bottom: parent.bottom; anchors.bottomMargin: 23
+        model: page.phases; clip: true; spacing: 8
         ScrollBar.vertical: ScrollBar {}
         delegate: Rectangle {
-            width: pipeline.width-8; height: 62; radius: 9
+            width: pipeline.width-8; height: step.detail ? 52 : 44; radius: 8
             property var step: (page.view.phases||[])[index] || ({})
-            color: step.code===1 ? theme.raised : theme.panel
-            border.color: step.code===1 ? theme.accent : theme.border
-            Text { x: 12; y: 8; color: theme.ink; text: (index+1)+"   "+modelData; font.bold: true }
-            Text { x: 12; y: 33; width: parent.width-(index<3 ? 102 : 22); elide: Text.ElideRight
-                color: parent.step.code===3 ? theme.danger : theme.muted; textFormat: Text.PlainText
-                text: (parent.step.state||"待执行")+(parent.step.elapsed ? " · "+(parent.step.elapsed/1000).toFixed(1)+" 秒" : "")+
-                      (parent.step.detail ? "  "+parent.step.detail : "")
+            color: theme.raised
+            border.color: step.code===1 ? theme.accent : theme.raised
+            Rectangle {
+                x: 8; y: 11; width: 22; height: 22; radius: 11; color: step.code===1 ? theme.accent : theme.raised; border.color: theme.border
+                Text { anchors.centerIn: parent; color: step.code===1 ? "white" : theme.muted; text: String(index+1); font.family: uiFontFamily }
             }
-            Tool {
-                visible: index<3; width: 76; anchors.right: parent.right; anchors.rightMargin: 10
-                anchors.verticalCenter: parent.verticalCenter; label: "运行"; selected: enabled
-                enabled: page.linked && !page.locked && (index===0 || !!repo.text.trim())
-                opacity: enabled ? 1 : 0.4
-                onClicked: { page.selectedPhase=index; confirmRun.open() }
+            Text { x: 38; y: step.detail ? 5 : 11; width: parent.width-x-12; elide: Text.ElideRight; color: theme.ink;
+                   text: modelData+"  "+(step.state||"待执行"); font.family: uiFontFamily; font.pixelSize: 15 }
+            Text { x: 38; y: 28; width: parent.width-x-12; elide: Text.ElideRight; visible: !!parent.step.detail
+                color: parent.step.code===3 ? theme.danger : theme.muted; textFormat: Text.PlainText
+                text: parent.step.detail||""
             }
         }
     }
@@ -160,7 +145,7 @@ Item {
         readonly property bool full: page.selectedPhase===7
         readonly property bool valid: !full || (!page.prerequisite && device===boardTest.target &&
             supplyId===page.powerId && params===page.limits && number===channel.index &&
-            ip===nic.input.currentText && server===assistantChat.profile.user+"@"+assistantChat.profile.host)
+            ip===nic.input.currentText && assistantChat && server===assistantChat.profile.user+"@"+assistantChat.profile.host)
         width: 480; height: warning.implicitHeight+100; padding: 18; modal: true; focus: true
         background: Rectangle { color: theme.panel; radius: 12; border.color: theme.border }
         Text {
@@ -170,7 +155,7 @@ Item {
                   confirmRun.device.address+"   ·   TFTP "+confirmRun.ip+"\n本机电源 CH"+confirmRun.number+
                   "   "+confirmRun.params+"\n\n将执行远程编译与分析，下载固件，独占串口，给板卡上电并烧录。测试结束后执行下电，请核对接线和通道。" :
                   "设备或参数已变化，请取消并重新核对。") :
-                  "运行"+page.phases[page.selectedPhase]+"  ·  "+(assistantChat.profile.host||"")+"\n\n"+
+                  "运行"+page.phases[page.selectedPhase]+"  ·  "+(assistantChat ? assistantChat.profile.host||"" : "")+"\n\n"+
                   (page.selectedPhase ? repo.text+"  "+(ref.text||"HEAD")+"\n" : "")+
                   ["检查远程构建依赖。","在服务器临时目录检出指定版本。","在服务器拉取源码并执行编译与分析，可能调用远程 Codex。"][page.selectedPhase]+
                   "本次不操作板卡串口和电源。"

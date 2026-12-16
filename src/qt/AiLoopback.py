@@ -40,6 +40,12 @@ class Gateway(BaseHTTPRequestHandler):
         try:
             payload = json.loads(body)
             turns = payload["input"]
+            card = re.search(rb"card-(one|two)", body)
+            if card:
+                time.sleep(0.3)
+                emit("response.output_text.delta", delta="reply-" + card[1].decode())
+                emit("response.completed", response={"id": "loopback-card", "status": "completed"})
+                return
             outputs = [row["output"] for row in turns if row.get("type") == "function_call_output"]
             scope = re.search(rb"qt-files-([0123])", body)
             if scope:
@@ -121,5 +127,5 @@ if __name__ == "__main__":
     with ThreadingHTTPServer(("127.0.0.1", 0), Gateway) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         env = dict(os.environ, SERIALCTL_QT_MOCK_PORT=str(server.server_port))
-        subprocess.run([sys.argv[1]], env=env, check=True, timeout=45)
+        subprocess.run(sys.argv[1:], env=env, check=True, timeout=45)
         server.shutdown()

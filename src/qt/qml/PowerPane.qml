@@ -17,6 +17,9 @@ Item {
     readonly property var channels: pane.snapshot.channels || []
     readonly property bool outputsOff: channels.length === 3 && channels.every(function(c) { return c.output === false })
     property bool linked: false
+    property int tab: 0
+    property var monitorTarget: null
+    property bool longLines: false
     readonly property var monitor: powerController.keyword
     PowerRules { id: rules; onApplied: { powerController.clearKeywordResult(); pane.linked = true } }
     property bool editing: false
@@ -31,9 +34,12 @@ Item {
     onIdentityChanged: { mask = 0; editing = false; linked = false; rules.close(); confirm.close(); problem = "" }
     onVisibleChanged: {
         if (visible && unlocked && !connected) sessions.refreshPorts()
-        if (!visible) { rules.close(); password.text = ""; pairing.text = ""; editing = false; confirm.close() }
+        if (!visible && connection) { rules.close(); connection.close(); editing = false; confirm.close() }
     }
     onUnlockedChanged: if (unlocked) sessions.refreshPorts()
+    onConnectedChanged: if (connected) connection.close()
+    onTabChanged: if (body) body.contentY=0
+    function showConnection() { if (unlocked && !connected) sessions.refreshPorts(); connection.open() }
     function submit(cmd) {
         problem = ""
         cmd.target = pane.snapshot.connectionId || ""
@@ -118,53 +124,19 @@ Item {
         }
         Tool { anchors.bottom: parent.bottom; anchors.right: parent.right; width: 80; primary: true; label: "关闭"; onClicked: report.close() }
     }
-    Row {
-        x: 14; y: 10; spacing: 6
-        Text { text: "IT6332A"; font.bold: true; color: theme.ink; height: 32; verticalAlignment: Text.AlignVCenter }
-        Tool {
-            width: 110
-            label: unlocked ? "关闭 Test" : "Test 未授权"
-            ink: unlocked ? theme.danger : theme.muted
-            enabled: unlocked
-            onClicked: { editing = false; powerController.submit({type:"lock"}) }
-        }
-        Tool {
-            width: 72; visible: connected || powerController.remote
-            enabled: !boardTest.fullRun && !powerController.card.changing
-            selected: true; label: "断开"
-            onClicked: pane.submit({type:"disconnect"})
-        }
-    }
-    Tool {
-        anchors.right: parent.right; anchors.rightMargin: 12; y: 10
-        label: "×"; hint: "返回终端"
-        onClicked: { root.powerVisible = false; root.focusTerminal() }
-    }
-    Text {
-        id: banner
-        x: 16; y: 49; width: parent.width - 32
-        textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere
-        color: problem || pane.snapshot.error || pane.snapshot.unconfirmedPowerOff || pane.snapshot.readbackStale ? theme.danger : theme.accent
-        text: pane.checking ? ("正在自检  " + ((pane.selfTest.lines || []).slice(-1)[0] || "核对设备")) :
-              (pane.snapshot.unconfirmedPowerOff ? "输出未确认，请检查硬件。 " : "") +
-              (pane.snapshot.readbackStale ? "读数过期。 " : "") +
-              (problem || pane.snapshot.error || powerController.notice ||
-                (hasReport ? pane.selfTest.lines.slice(-1)[0] : connected ? "电源已连接" : "电源连接默认关闭"))
-        maximumLineCount: 3; elide: Text.ElideRight
-    }
-    Flickable {
-        anchors.fill: parent
-        anchors.topMargin: banner.y + banner.height + 10
-        anchors.leftMargin: 16; anchors.rightMargin: 16
-        anchors.bottomMargin: pane.connected ? 51 : 10
-        contentHeight: form.implicitHeight + 8
-        contentWidth: Math.max(width, 345)
-        clip: true; boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: ScrollBar {}
-        Column {
-            id: form
-            width: parent.width
-            spacing: 12
+    Popup {
+        id: connection
+        parent: Overlay.overlay; anchors.centerIn: parent
+        width: Math.min(436,root.width-32); height: Math.min(parent.height-24,connectionForm.implicitHeight+32)
+        modal: true; focus: true; padding: 16
+        background: Rectangle { color: theme.panel; radius: 12; border.color: theme.border }
+        onOpened: if (!unlocked) password.input.forceActiveFocus()
+        onClosed: { password.text=""; pairing.text="" }
+        ScrollView {
+            anchors.fill: parent; clip: true
+            Column {
+                id: connectionForm; width: connection.availableWidth; spacing: 12
+                Text { text: "连接电源"; color: theme.ink; font.family: uiFontFamily; font.pixelSize: 18; font.bold: true }
             Column {
                 visible: !unlocked
                 width: parent.width
@@ -190,7 +162,7 @@ Item {
                 ConnectionChoice { id: backend; label: "连接方式"; model: ["本地串口", "远程电源"] }
                 Row {
                     spacing: 6; visible: backend.index === 0
-                    ConnectionChoice { id: port; label: "串口"; model: sessions.ports; width: Math.min(form.width - 93, 300) }
+                    ConnectionChoice { id: port; label: "串口"; model: sessions.ports; width: Math.min(connectionForm.width - 93, 300) }
                     Tool { y: 22; width: 86; label: "重新查找"; enabled: !sessions.scanning; onClicked: sessions.refreshPorts() }
                 }
                 Flow {
@@ -214,14 +186,72 @@ Item {
                 }
                 Text { width: parent.width; color: theme.muted; wrapMode: Text.Wrap; text: backend.index === 0 ? sessions.scanError : "请使用远端当前连接显示的配对码。" }
             }
-            Column {
-                width: parent.width; spacing: 8; visible: connected
                 Text {
-                    width: parent.width; elide: Text.ElideRight; color: theme.muted; textFormat: Text.PlainText
+                    width: parent.width; visible: !!powerController.notice; text: powerController.notice
+                    textFormat: Text.PlainText; wrapMode: Text.Wrap; color: theme.muted
+                }
+                Row {
+                    width: parent.width; spacing: 8; layoutDirection: Qt.RightToLeft
+                    Tool { width: 80; label: "关闭"; onClicked: connection.close() }
+                    Tool { width: 105; label: "关闭 Test"; ink: theme.danger; enabled: unlocked && !boardTest.fullRun
+                           onClicked: { editing=false; powerController.submit({type:"lock"}) } }
+                }
+            }
+        }
+    }
+    Row {
+        x: 15; y: 15; height: 36; spacing: 8
+        Icon { anchors.verticalCenter: parent.verticalCenter; width: 18; height: width; glyph: 5; toolbar: true; white: theme.dark }
+        Text { text: "IT6332A"; font.family: uiFontFamily; font.bold: true; font.pixelSize: 18; color: theme.ink; anchors.verticalCenter: parent.verticalCenter }
+        Text { text: connected ? "已连接" : powerController.remote ? "连接中" : "未连接"; font.family: uiFontFamily; font.pixelSize: 13;
+               color: theme.muted; anchors.verticalCenter: parent.verticalCenter }
+    }
+    Tool {
+        anchors.right: parent.right; anchors.rightMargin: 15; y: 15; width: 96; height: 36
+        label: connected || powerController.remote ? "断开" : "连接"
+        primary: !connected && !powerController.remote
+        enabled: !boardTest.fullRun && !powerController.card.changing && (!powerController.pending || connected)
+        onClicked: connected || powerController.remote ? pane.submit({type:"disconnect"}) : pane.showConnection()
+    }
+    Row {
+        id: tabs; x: 15; y: 63; spacing: pane.width<380 ? 4 : 10
+        Repeater {
+            model: ["监测","自动化","日志"]
+            Tool { width: 56; height: 32; label: modelData; selected: pane.tab===index; onClicked: pane.tab=index }
+        }
+        Tool {
+            width: 88; height: 32; label: "一键自检"; selected: true
+            enabled: pane.ready && pane.outputsOff && !powerController.remote && !editing && !pane.monitor.active
+            onClicked: {
+                if (pane.snapshot.pairingCode) { pane.problem="请先停止共享电源"; return }
+                pane.ask("请断开负载并核对接线。自检将切换独立模式，逐路以 1 V / 0.1 A 上电，再通过本机回环对 CH1 进行 2 V / 0.15 A 上下电。完成后清零，原参数不会恢复。确认开始？",
+                         {type:"selfTest",confirmed:true})
+            }
+        }
+    }
+    Rectangle { x: 15; y: 99; width: parent.width-30; height: 1; color: theme.border }
+    Flickable {
+        id: body
+        anchors.fill: parent
+        anchors.topMargin: 107
+        anchors.leftMargin: 15; anchors.rightMargin: 15
+        anchors.bottomMargin: 108
+        contentHeight: form.implicitHeight
+        contentWidth: width
+        clip: true; boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ScrollBar {}
+        Column {
+            id: form
+            width: body.width-12
+            spacing: 12
+            Column {
+                width: parent.width; spacing: 12
+                Text {
+                    width: parent.width; elide: Text.ElideRight; color: theme.muted; textFormat: Text.PlainText; visible: connected && pane.tab===2
                     text: (pane.snapshot.simulation ? "模拟设备 · " : "") + (pane.snapshot.remoteHost || "本地") + "  " + (pane.snapshot.identity || "")
                 }
                 Row {
-                    visible: !powerController.remote && serialSharing.active
+                    visible: connected && pane.tab===2 && !powerController.remote && serialSharing.active
                     spacing: 12
                     Tool {
                         width: 136; selected: true; enabled: !pane.checking
@@ -233,33 +263,33 @@ Item {
                     }
                     Text { y: 6; text: pane.snapshot.pairingCode ? "配对码  " + pane.snapshot.pairingCode : ""; color: theme.ink }
                 }
-                Flow {
-                    width: parent.width; spacing: 4
-                    Repeater {
+                Row {
+                    visible: pane.tab===0; width: parent.width; spacing: 8
+                    Text { width: 68; height: 28; verticalAlignment: Text.AlignVCenter; text: "工作模式"; color: theme.ink; font.family: uiFontFamily; font.pixelSize: 15 }
+                    ConnectionChoice {
+                        id: modeBox; width: parent.width-76; showLabel: false; label: "工作模式"
                         model: ["独立","并联","串联","跟踪"]
-                        Tool {
-                            width: 62; label: modelData; selected: pane.snapshot.mode === pane.modes[index]
-                            enabled: ready && !editing && !selected
-                            onClicked: pane.ask("切换模式将关闭三路输出并保持下电。请确认接线符合" + modelData + "模式。",
-                                                {type:"mode",mode:pane.modes[index]})
+                        index: Math.max(0,pane.modes.indexOf(pane.snapshot.mode)); enabled: ready && !editing
+                        input.onActivated: function(row) {
+                            const actual=Math.max(0,pane.modes.indexOf(pane.snapshot.mode))
+                            index=actual
+                            if (row!==actual) pane.ask("切换模式将关闭三路输出并保持下电。请核对接线。",{type:"mode",mode:pane.modes[row]})
                         }
                     }
-                    Tool { width: 64; label: "清空"; enabled: ready && !editing
+                }
+                Row {
+                    visible: pane.tab===0; width: parent.width; spacing: 8; bottomPadding: 8
+                    Tool { width: (parent.width-16)/3; height: 28; label: "清空"; selected: true; enabled: ready && !editing
                            onClicked: pane.ask("清空将关闭输出并清除参数，是否继续？",{type:"clear"}) }
-                    Tool {
-                        width: 96; label: "一键自检"; visible: !powerController.remote
-                        enabled: pane.ready && pane.outputsOff && !editing && !pane.monitor.active
-                        onClicked: {
-                            if (pane.snapshot.pairingCode) { pane.problem = "请先停止共享电源"; return }
-                            pane.ask("请断开负载并核对接线。自检将切换独立模式，逐路以 1 V / 0.1 A 上电，再通过本机回环对 CH1 进行 2 V / 0.15 A 上下电。完成后清零，原参数不会恢复。确认开始？",
-                                     {type:"selfTest",confirmed:true})
-                        }
-                    }
-                    Tool { width: 106; selected: true; visible: pane.hasReport && !pane.checking
+                    Tool { width: (parent.width-16)/3; height: 28; label: editing ? "取消" : "设置"; selected: true
+                           enabled: editing || (ready && pane.selected.length>0 && pane.outputsOff)
+                           onClicked: { editing=!editing; problem="" } }
+                    Tool { width: (parent.width-16)/3; height: 28; label: "保存"; selected: true; enabled: editing && ready && pane.outputsOff; onClicked: pane.save() }
+                }
+                Tool { width: 106; selected: true; visible: pane.tab===2 && pane.hasReport && !pane.checking
                            label: pane.selfTest.passed ? "自检通过" : "自检中止"
                            ink: pane.selfTest.passed ? theme.accent : theme.danger
                            onClicked: report.open() }
-                }
                 Repeater {
                     id: rows
                     model: 3
@@ -276,66 +306,72 @@ Item {
                         readonly property real oldA: Number(ch.setCurrent || 0) + (combined && pane.snapshot.mode === "parallel" ? Number(channels[1].setCurrent || 0) : 0)
                         readonly property alias volts: v.text
                         readonly property alias amps: a.text
-                        visible: !(grouped && index === 1)
-                        width: form.width; height: 88; color: theme.panel; radius: 10
-                        border.color: marked ? theme.accent : theme.border
-                        Tool {
-                            x: 4; y: 8; width: 92; label: (channel.marked ? "✓ " : "") + channel.name
-                            ink: channel.marked ? theme.accent : theme.ink
-                            enabled: !editing && !running && !powerController.pending
+                        visible: pane.tab===0 && !(grouped && index===1)
+                        width: form.width; height: 144; color: theme.panel; radius: 12
+                        border.color: theme.border
+                        CompactCheck {
+                            x: 10; y: 8; height: 24; text: channel.name; checked: channel.marked
+                            enabled: connected && !editing && !running && !powerController.pending
                             onClicked: mask ^= channel.flag
                         }
                         Row {
-                            x: 98; y: 7; spacing: 6
+                            anchors.right: parent.right; anchors.rightMargin: 14; y: 13; spacing: 6
                             Repeater {
                                 model: channel.combined ? 2 : 1
                                 Text {
                                     property var item: pane.channels[channel.combined ? index : channel.ch.channel - 1] || ({})
                                     color: item.output === true ? theme.danger : theme.muted
-                                    text: (channel.combined ? "CH"+(index+1)+" " : "") + (item.output === true ? "输出" : item.output === false ? "关闭" : "未知")
+                                    text: !connected ? "未连接" : (channel.combined ? "CH"+(index+1)+" " : "") + (item.output === true ? "输出" : item.output === false ? "关闭" : "未知")
                                           + (item.deviceProtection && item.deviceProtection.enabled ? " · 保护" : "")
                                     font.pixelSize: 13
                                 }
                             }
                         }
-                        Text {
-                            x: 98; y: 28; width: parent.width - 104; color: theme.ink; font.pixelSize: 13
-                            text: pane.value(channel.ch.voltage) + " V    " + pane.value(channel.ch.current) + " A    " + pane.value(channel.ch.power) + " W"
-                        }
-                        Text {
-                            x: 12; y: 55; color: theme.muted; font.pixelSize: 13
-                            text: channel.ch.paramsConfirmed ? "已锁定" : "未锁定"
+                        Row {
+                            x: 15; y: 43; width: parent.width-30
+                            Repeater {
+                                model: [["电压（V）",channel.ch.voltage],["电流（A）",channel.ch.current],["功率（W）",channel.ch.power]]
+                                Column {
+                                    width: (channel.width-30)/3; spacing: 7
+                                    Text { text: modelData[0]; font.pixelSize: 13; font.family: uiFontFamily; color: theme.muted }
+                                    Text { text: pane.value(modelData[1]); font.pixelSize: 18; font.family: uiFontFamily; color: theme.ink }
+                                }
+                            }
                         }
                         Row {
-                            x: 98; y: 48; spacing: 5
+                            x: 15; y: 103; width: parent.width-30; spacing: 5
+                            Text { id: voltsLabel; text: parent.width<330 ? "电压（V）" : "设定电压（V）"; width: parent.width<330 ? 60 : 85;
+                                   y: 6; font.pixelSize: 13; font.family: uiFontFamily; color: theme.muted }
                             TextField {
-                                id: v; width: 86; height: 30; padding: 5; selectByMouse: true
+                                id: v; width: Math.max(18,(parent.width-voltsLabel.width-ampsLabel.width-15)/2); height: 28; padding: 5; selectByMouse: true
                                 enabled: editing && channel.marked && ready
                                 color: theme.ink; background: Rectangle { radius: 6; color: theme.field; border.color: v.activeFocus ? theme.accent : theme.border }
-                                text: pane.value(channel.oldV)
+                                text: connected ? pane.value(channel.oldV) : "—"
                                 Connections { target: channel; function onOldVChanged() { if (!pane.editing) v.text = pane.value(channel.oldV) } }
                                 Connections { target: pane; function onEditingChanged() { v.text = pane.value(channel.oldV) } }
                             }
-                            Text { text: "V"; y: 6; color: theme.muted }
+                            Text { id: ampsLabel; text: parent.width<330 ? "限流（A）" : "电流限值（A）"; width: parent.width<330 ? 60 : 96;
+                                   y: 6; font.pixelSize: 13; font.family: uiFontFamily; color: theme.muted }
                             TextField {
-                                id: a; width: 86; height: 30; padding: 5; selectByMouse: true
+                                id: a; width: v.width; height: 28; padding: 5; selectByMouse: true
                                 enabled: editing && channel.marked && ready
                                 color: theme.ink; background: Rectangle { radius: 6; color: theme.field; border.color: a.activeFocus ? theme.accent : theme.border }
-                                text: pane.value(channel.oldA)
+                                text: connected ? pane.value(channel.oldA) : "—"
                                 Connections { target: channel; function onOldAChanged() { if (!pane.editing) a.text = pane.value(channel.oldA) } }
                                 Connections { target: pane; function onEditingChanged() { a.text = pane.value(channel.oldA) } }
                             }
-                            Text { text: "A"; y: 6; color: theme.muted }
                         }
                     }
                 }
                 Row {
+                    visible: pane.tab===1
                     spacing: 8
                     ConnectionField { id: onMs; label: "上电 ms"; width: 104; text: "1000"; input.validator: IntValidator { bottom: 100; top: 604800000 } }
                     ConnectionField { id: offMs; label: "下电 ms"; width: 104; text: "1000"; input.validator: IntValidator { bottom: 100; top: 604800000 } }
                     ConnectionField { id: count; label: "循环次数"; width: 103; text: "1"; input.validator: IntValidator { bottom: 1; top: 1000000 } }
                 }
                 Flow {
+                    visible: pane.tab===1
                     width: parent.width; spacing: 8
                     Tool {
                         width: 106; label: "开始循环"; selected: true
@@ -358,6 +394,7 @@ Item {
                            onClicked: powerController.resumeKeywords() }
                 }
                 Text {
+                    visible: pane.tab===1
                     color: theme.muted; width: parent.width; wrapMode: Text.Wrap; textFormat: Text.PlainText
                     text: (running ? "已完成 " + (pane.snapshot.task.completed || 0) + " / " + pane.snapshot.task.count :
                         linked ? "已启用 " + rules.config.rules.length + " 条规则" : "选择通道并保存参数后可启动") +
@@ -366,12 +403,13 @@ Item {
                         linked && pane.monitor.message ? "  ·  " + pane.monitor.message : "")
                 }
                 Repeater {
-                    model: linked ? (pane.monitor.counts || []) : []
+                    model: pane.tab===1 && linked ? (pane.monitor.counts || []) : []
                     Text { width: parent.width; wrapMode: Text.Wrap; color: modelData.failed ? theme.danger : theme.muted
                            text: "规则 " + (index+1) + "    命中 " + modelData.hits + "    未命中 " + modelData.misses +
                                  "    写入 " + modelData.written + "    失败 " + modelData.failed }
                 }
                 Flow {
+                    visible: pane.tab===2
                     width: parent.width; spacing: 6
                     ConnectionChoice { id: sample; width: 110; label: "采样间隔"; model: ["1 秒","2 秒","5 秒","10 秒"] }
                     Tool { y: 22; label: "应用"; width: 58; enabled: ready; onClicked: pane.submit({type:"interval",milliseconds:[1000,2000,5000,10000][sample.index]}) }
@@ -380,7 +418,7 @@ Item {
                 }
             }
             Repeater {
-                model: unlocked ? (pane.snapshot.records || []).slice(-12).reverse() : []
+                model: pane.tab===2 && unlocked ? (pane.snapshot.records || []).slice(-12).reverse() : []
                 Text {
                     width: form.width; color: theme.muted; font.pixelSize: 13
                     textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere
@@ -389,15 +427,28 @@ Item {
             }
         }
     }
+    Rectangle { x: 15; y: parent.height-107; width: parent.width-30; height: 1; color: theme.border }
+    CompactCheck {
+        x: 12; y: parent.height-95; height: 28; text: "允许 AI 恢复关联串口"; enabled: false
+    }
+    Text {
+        x: 15; anchors.bottom: parent.bottom; anchors.bottomMargin: 17
+        width: Math.max(0,outputButtons.x-x-10); maximumLineCount: 2; elide: Text.ElideRight; wrapMode: Text.WrapAnywhere
+        textFormat: Text.PlainText; font.family: uiFontFamily; font.pixelSize: 13
+        color: problem || pane.snapshot.unconfirmedPowerOff || pane.snapshot.error || pane.snapshot.readbackStale ? theme.danger : theme.muted
+        text: (pane.snapshot.unconfirmedPowerOff ? "输出未确认，请检查硬件。 " : "") +
+              (pane.snapshot.readbackStale ? "读数过期。 " : "") +
+              (pane.checking ? "正在自检" : problem || pane.snapshot.error || powerController.notice || (connected ? "已连接" : "未连接"))
+        ToolTip.visible: noticeHover.containsMouse && truncated; ToolTip.text: text
+        MouseArea { id: noticeHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+    }
     Row {
-        visible: connected; anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom; anchors.bottomMargin: 10; spacing: 4
-        Tool { width: 64; label: editing ? "取消" : "设置"; selected: true
-               enabled: editing || (ready && pane.selected.length > 0 && pane.outputsOff)
-               onClicked: { editing = !editing; problem = "" } }
-        Tool { width: 74; label: "保存"; primary: enabled; enabled: editing && ready && pane.outputsOff; onClicked: pane.save() }
-        Tool { width: 64; label: "上电"; primary: enabled; enabled: pane.saved; onClicked: pane.submit({type:"output",channels:pane.selected,enabled:true}) }
-        Tool { width: 96; label: checking ? "停止自检" : running ? "停止循环" : pane.selected.length ? "下电" : "全部下电"; ink: theme.danger; selected: true
+        id: outputButtons; anchors.right: parent.right; anchors.rightMargin: 15
+        anchors.bottom: parent.bottom; anchors.bottomMargin: 15; spacing: 12
+        Tool { width: pane.width<380 ? 72 : 96; height: 36; label: "上电"; primary: enabled; selected: !enabled
+               enabled: pane.saved; onClicked: pane.submit({type:"output",channels:pane.selected,enabled:true}) }
+        Tool { width: pane.width<380 ? 72 : 96; height: 36; label: checking ? "停止自检" : running ? "停止循环" : "下电";
+               enabled: connected; ink: enabled ? theme.danger : theme.muted; selected: true
                onClicked: pane.submit(checking || running ? {type:"stop"} : {type:"output",channels:pane.selected.length ? pane.selected : [1,2,3],enabled:false}) }
     }
 }

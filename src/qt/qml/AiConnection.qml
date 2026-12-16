@@ -8,6 +8,7 @@ Popup {
     width: 488; height: Math.min(parent.height - 16, form.implicitHeight+46)
     modal: true; focus: true; padding: 22
     property bool forBuild: false
+    property var assistantChat
     readonly property bool gateway: mode.index === 0
     readonly property bool ssh: mode.index === 1
     background: Rectangle { radius: 12; color: theme.panel; border.color: theme.border }

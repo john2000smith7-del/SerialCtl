@@ -2,6 +2,7 @@
     <qresource prefix="/">
         <file>qml/Main.qml</file>
         <file>qml/AiPane.qml</file>
+        <file>qml/AiMonitor.qml</file>
         <file>qml/AiHistory.qml</file>
         <file>qml/AiPractices.qml</file>
         <file>qml/AiChanges.qml</file>
@@ -22,6 +23,7 @@
         <file>qml/TerminalSearchBar.qml</file>
         <file>qml/ConnectionDialog.qml</file>
         <file>qml/ConnectionChoice.qml</file>
+        <file>qml/CompactCheck.qml</file>
         <file>qml/TextSettings.qml</file>
         <file>qml/ConnectionField.qml</file>
 

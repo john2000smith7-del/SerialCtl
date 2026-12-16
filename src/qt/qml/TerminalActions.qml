@@ -81,13 +81,13 @@ Column {
             width: 175
             label: "发送选中内容到 AI"
             hint: "将选区加入 AI 草稿，确认后再发送  "+terminalKeys.labels[8]
-            enabled: !!menu.selection && !!menu.target && menu.target.session===sessions.current
+            enabled: !!menu.selection && !!menu.target && menu.target===root.activeTerminalView()
             opacity: enabled ? 1 : 0.45
             onClicked: {
                 const text=menu.selection
                 const address=menu.target.session.address
                 menu.close()
-                assistantPane.insertQuote(address,text)
+                root.quoteAi(address,text)
             }
         }
         Tool {

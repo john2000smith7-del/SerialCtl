@@ -14,12 +14,15 @@ Popup {
     property var owner: null
     property var info: ({})
     property bool powerTarget: false
+    property bool aiTarget: false
     property var groupPower: ({})
+    property var groupAi: ({})
     property string operation: ""
     property string error: ""
     readonly property bool blocked: boardTest.fullRun && powerTarget ||
+        aiTarget && owner===aiCards.boardChat && (boardTest.fullRun || boardTest.pending || !!boardTest.state.running) ||
         (boardTest.fullRun || boardTest.state.running===true) &&
-        (operation==="all" || (!powerTarget && owner && owner===boardTest.target))
+        (operation==="all" || (!powerTarget && !aiTarget && owner && owner===boardTest.target))
     function place(point) {
         x=Math.max(8,Math.min(point.x,root.width-width-8))
         y=Math.max(8,Math.min(point.y,root.height-height-8))
@@ -35,33 +38,41 @@ Popup {
             }
         }
     }
-    function present(item,point) {
+    function present(item,point,isAi) {
         owner=item
-        powerTarget=!item
-        info=powerTarget ? powerController.card : sessions.cardInfo(item)
+        aiTarget=!!isAi
+        powerTarget=!item && !aiTarget
+        info=aiTarget ? aiCards.cardInfo(item) : powerTarget ? powerController.card : sessions.cardInfo(item)
         if (!info.stamp) return
         error=operation=""
         place(point)
         open()
         actions.forceActiveFocus()
     }
-    function header(item,action,isPower) {
+    function header(item,action,isPower,isAi) {
         owner=item
         powerTarget=!!isPower
+        aiTarget=!!isAi
         groupPower=action==="all" ? powerController.card : ({})
-        info=action==="all" ? sessions.groupInfo() : powerTarget ? powerController.card : sessions.cardInfo(item)
+        groupAi=action==="all" ? aiCards.groupInfo() : ({})
+        info=action==="all" ? sessions.groupInfo() : aiTarget ? aiCards.cardInfo(item) : powerTarget ? powerController.card : sessions.cardInfo(item)
         error=operation=""
-        if (!info.stamp && !(action==="all" && groupPower.stamp)) return
+        if (!info.stamp && !(action==="all" && (groupPower.stamp || aiCards.count || root.boardVisited))) return
         choose(action)
     }
     function applyGroup(confirmed) {
         const power=powerController.card
         if (groupPower.stamp!==power.stamp || (power.open && !power.close)) return "电源连接已变化或正忙，请重试"
+        const ai=aiCards.groupInfo()
+        if (groupAi.stamp!==ai.stamp || !ai.ready) return "AI 连接已变化或正忙，请重试"
         if (info.stamp!==sessions.groupInfo().stamp) return "连接或传输已变化，请重试"
-        const terminalBusy=sessions.busy
-        const failure=info.stamp ? sessions.groupAction(info.stamp,confirmed,!!power.live) : ""
+        const disconnect=sessions.busy || !!power.live || aiCards.live
+        const failure=info.stamp ? sessions.groupAction(info.stamp,confirmed,disconnect) : ""
         if (failure) return failure
-        return power.open && (power.live || !terminalBusy) ? powerController.cardAction(power.stamp,"all","") : ""
+        const powerFailure=power.open && (power.live || !disconnect) ? powerController.cardAction(power.stamp,"all","") : ""
+        aiCards.groupAction(disconnect)
+        if (!disconnect && !boardTest.pending && !boardTest.state.running) root.boardVisited=root.boardVisible=false
+        return powerFailure
     }
     function choose(action) {
         operation=action
@@ -75,14 +86,14 @@ Popup {
     }
     function apply(confirmed) {
         if (blocked) { close(); statusPopup.show("板卡测试正在使用连接"); return }
-        const failure=operation==="all" ? applyGroup(confirmed) : powerTarget ?
+        const failure=operation==="all" ? applyGroup(confirmed) : aiTarget ? aiCards.cardAction(owner,info.stamp,operation,name.text) : powerTarget ?
               powerController.cardAction(info.stamp,operation,name.text) :
               sessions.cardAction(owner,info.stamp,operation,name.text,confirmed)
         if (failure && operation==="rename") { error=failure; return }
         close()
         if (failure) statusPopup.show(failure)
     }
-    onClosed: { owner=null; powerTarget=false; groupPower=info=({}); name.clear(); error=operation="" }
+    onClosed: { owner=null; powerTarget=aiTarget=false; groupPower=groupAi=info=({}); name.clear(); error=operation="" }
     Column {
         id: actions
         Keys.onDownPressed: menu.move(1)

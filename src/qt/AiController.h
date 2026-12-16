@@ -24,6 +24,7 @@ class AiController : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(QVariantList turnChanges READ turnChanges NOTIFY changesUpdated)
     Q_PROPERTY(QVariantList changes READ changes NOTIFY changesUpdated)
+    Q_PROPERTY(QVariantList executions READ executions NOTIFY executionsUpdated)
     Q_PROPERTY(QString directory READ directory NOTIFY changed)
     Q_PROPERTY(QString terminalLabel READ terminalLabel NOTIFY changed)
     Q_PROPERTY(bool connected READ connected NOTIFY changed)
@@ -40,7 +41,7 @@ class AiController : public QAbstractListModel {
     Q_PROPERTY(QStringList images READ images NOTIFY changed)
     Q_PROPERTY(bool loadingImages READ loadingImages NOTIFY changed)
     struct Message { QString role,id,body; };
-    struct Chat { QString id,title; QVector<Message> rows; AiImages images; bool loading=false; QString directory; QVariantList changes; quint64 turnSeq=0; };
+    struct Chat { QString id,title; QVector<Message> rows; AiImages images; bool loading=false; QString directory; QVariantList changes; quint64 turnSeq=0; QVariantList executions; };
     QVector<Chat> chats_;
     quint64 generation_ = 0;
     int current_ = -1, token_ = 0;
@@ -89,6 +90,8 @@ class AiController : public QAbstractListModel {
     QJsonObject restoring_;
     bool remembered_=false;
     PetController& pet_;
+    bool drivesPet_ = true;
+    pet::Activity activity_ = pet::Activity::Offline;
     bool active_ = false, ready_ = false, busy_ = false, closing_ = false, stopping_ = false;
     AiTerminal terminal_;
     AiWorkspace workspace_;
@@ -153,12 +156,16 @@ class AiController : public QAbstractListModel {
         boardLinked_=false;
     }
 
+    void setActivity(pet::Activity activity) {
+        activity_ = activity;
+        if (drivesPet_) pet_.activity(activity);
+    }
     void status(const QString& text, pet::Activity activity) {
         status_ = text;
-        pet_.activity(activity);
+        setActivity(activity);
         emit changed();
     }
-    void reset() {
+    void reset(bool failed = false) {
         pendingText_.clear();
         clearUpload();
         clearBuildServer();
@@ -172,7 +179,8 @@ class AiController : public QAbstractListModel {
         requests_.clear();
         practiceToken_=0;
         task_.clear();
-        status(status_.isEmpty() || status_ == tr("正在断开") ? tr("AI 未连接") : status_,pet::Activity::Offline);
+        status(status_.isEmpty() || status_ == tr("正在断开") ? tr("AI 未连接") : status_,
+               failed ? pet::Activity::Failed : pet::Activity::Offline);
     }
     bool write(const QJsonObject& message) {
         if (!active_ || worker_.state() == QProcess::NotRunning || worker_.bytesToWrite()>4*1024*1024) return false;
@@ -239,6 +247,48 @@ class AiController : public QAbstractListModel {
         if (entries.size()>100) entries.removeLast();
         emit changesUpdated();
     }
+    void recordExec(const QJsonObject& event) {
+        const bool delta=event["execDelta"].toBool();
+        const auto id=event["execId"].toString();
+        if (id.isEmpty() || id.size()>1024 || (!delta && event["execKind"].toString().isEmpty())) return;
+        auto& entries=chats_[current_].executions;
+        const auto turn=chats_[current_].turnSeq;
+        int index=0;
+        for (;index<entries.size();++index) {
+            const auto existing=entries[index].toMap();
+            if (existing["id"]==id && existing["turn"].toULongLong()==turn) break;
+        }
+        if (index==entries.size()) {
+            entries.prepend(QVariantMap{{"id",id},{"turn",turn},{"running",true},{"command",tr("命令执行")}});
+            if (entries.size()>40) entries.removeLast();
+            index=0;
+        }
+        auto item=entries[index].toMap();
+        if (!item["running"].toBool()) return;
+        const auto command=event["command"].toString();
+        if (!command.isEmpty()) item["command"]=command.left(4096);
+        if (delta) item["output"]=(item["output"].toString()+event["text"].toString().right(32768)).right(32768);
+        if (event["completed"].toBool()) {
+            item["running"]=false;
+            if (event["execOutput"].isString()) item["output"]=event["execOutput"].toString().right(32768);
+            item["state"]=event["failed"].toBool() ? tr("执行失败") : tr("执行完成");
+        } else item["state"]=tr("运行中…");
+        entries[index]=item;
+        emit executionsUpdated();
+    }
+    void endExecTracking() {
+        if (current_<0) return;
+        bool changed=false;
+        for (auto& value:chats_[current_].executions) {
+            auto entry=value.toMap();
+            if (!entry["running"].toBool()) continue;
+            entry["running"]=false;
+            entry["state"]=tr("结束状态未确认");
+            value=entry;
+            changed=true;
+        }
+        if (changed) emit executionsUpdated();
+    }
     void accepted() {
         if (current_>=0 && !pendingText_.isEmpty()) {
             const auto text=pendingText_;
@@ -247,6 +297,7 @@ class AiController : public QAbstractListModel {
         }
         if (!remembered_ && current_>=0) {
             remembered_=true;
+            recent_.load(profile_);
             if (!recent_.update(chats_[current_].id,{},false,directory()))
                 append("notice",tr("历史索引写入失败，原记录保留"));
             emit changed();
@@ -258,6 +309,7 @@ class AiController : public QAbstractListModel {
         }
     }
     void finish(QString text,pet::Activity activity) {
+        endExecTracking();
         pendingText_.clear();
         terminal_.release();
         workspace_.release();
@@ -412,11 +464,11 @@ class AiController : public QAbstractListModel {
                 const auto args=event["arguments"].toObject();
                 const auto detail=name=="mcp_workspace_exec" ? args["command"].toString() : args["path"].toString();
                 append("notice",name+"  "+detail.left(4096));
-                pet_.activity(pet::Activity::Thinking);
+                setActivity(pet::Activity::Thinking);
                 return workspace_.dispatch(event);
             }
             append("notice",name+"  "+terminal_.label());
-            pet_.activity(pet::Activity::Working);
+            setActivity(pet::Activity::Working);
             terminal_.dispatch(event);
             return;
         }
@@ -424,6 +476,8 @@ class AiController : public QAbstractListModel {
         if (current_<0 || !busy_ || event["conversationId"].toString(chats_[current_].id)!=chats_[current_].id) return;
         const auto turn = event["taskId"].toString();
         if (!task_.isEmpty() && !turn.isEmpty() && turn!=task_) return;
+        if (!stopping_ && !turn.isEmpty() && turn==task_ && (kind=="serverTool" || kind=="serverToolDelta"))
+            recordExec(event);
         if ((kind=="serverTool" || kind=="turnDiff") && !event["failed"].toBool() && !turn.isEmpty() && turn==task_) {
             for (const auto& change: event["fileChanges"].toArray())
                 recordChange(change.toObject(),profile_.value("mode").toInt()==1 ? tr("SSH") : tr("CLI"));
@@ -455,6 +509,16 @@ class AiController : public QAbstractListModel {
 public:
     std::function<void(QJsonObject)> buildServer;
     WorkspacePractices practices;
+    Q_PROPERTY(QObject* workspacePractices READ workspacePractices CONSTANT)
+    QObject* workspacePractices() { return &practices; }
+    quint64 connectionEpoch() const { return generation_; }
+    QString cardThread() const { return current_>=0 ? chats_[current_].id : QString{}; }
+    pet::Activity activity() const { return activity_; }
+    void drivePet(bool value) {
+        if (drivesPet_ == value) return;
+        drivesPet_ = value;
+        if (value) pet_.activity(activity_);
+    }
     bool practiceAvailable() const {
         return ready_ && !busy_ && current_>=0 && profile_.value("mode").toInt()==1 &&
                profile_.value("provider").toInt()==0 && directories::valid(directory());
@@ -465,6 +529,8 @@ public:
         practices.loadRemote(directory());
     }
     AiController(QSettings& settings,PetController& pet) : settings_(settings),pet_(pet) {
+        connect(this,&QAbstractItemModel::modelReset,this,&AiController::executionsUpdated);
+        connect(this,&QAbstractItemModel::modelReset,this,&AiController::changesUpdated);
         connect(&practices,&WorkspacePractices::remoteRequest,this,[this](QJsonObject data) {
             if (!practiceAvailable() || practiceChat_!=current_ || directory()!=data["root"].toString() ||
                 !request("practices",data)) return practices.disconnectRemote();
@@ -522,11 +588,11 @@ public:
         });
         connect(&worker_,&QProcess::readyReadStandardError,this,[this]{ worker_.readAllStandardError(); });
         connect(&worker_,&QProcess::errorOccurred,this,[this](QProcess::ProcessError error){
-            if (error==QProcess::FailedToStart) { status_=tr("无法启动 AI 组件"); reset(); }
+            if (error==QProcess::FailedToStart) { status_=tr("无法启动 AI 组件"); reset(true); }
         });
         connect(&worker_,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this]{
             if (!closing_) status_=tr("AI 组件已退出");
-            reset();
+            reset(!closing_);
         });
     }
     ~AiController() override {
@@ -568,6 +634,7 @@ public:
     Q_INVOKABLE QVariantList searchRecent(const QString& query) const {
         return ready_ ? recent_.search(query,directory()) : QVariantList{};
     }
+    Q_INVOKABLE void refreshRecent() { if (ready_ && !busy_ && !importToken_) recent_.load(profile_); }
     Q_INVOKABLE bool importHistory() {
         if (!ready_ || busy_ || importToken_ || !request("legacyHistory",{{"cwd",directory()}})) return false;
         importDirectory_=directory();
@@ -595,7 +662,7 @@ public:
     }
     Q_INVOKABLE void resumeRecent(int i) {
         const auto entry=recent_.visible().at(i).toObject();
-        if (!ready_ || busy_ || entry.isEmpty()) return;
+        if (!ready_ || busy_ || entry.isEmpty() || !recent_.unchanged()) return;
         const auto id=entry["id"].toString();
         for (int j=0; j<chats_.size(); ++j) if (chats_[j].id==id) return select(j);
         if (!request("restore",{{"conversationId",id},{"cwd",entry["directory"].toString(cwd_)},{"defaultModel",models_.value(0)}}))
@@ -655,6 +722,7 @@ public:
     Q_INVOKABLE void close() {
         if (!active_ || closing_) return;
         closing_=true;
+        endExecTracking();
         clearUpload();
         clearBuildServer();
         terminal_.release();
@@ -676,6 +744,7 @@ public:
         return result;
     }
     QVariantList changes() const { return current_<0 ? QVariantList{} : chats_[current_].changes; }
+    QVariantList executions() const { return current_<0 ? QVariantList{} : chats_[current_].executions; }
     QString directory() const { return current_<0 ? cwd_ : chats_[current_].directory; }
     Q_INVOKABLE void cancelBrowse() {
         if (browseToken_) requests_.remove(browseToken_);
@@ -828,6 +897,7 @@ public:
         stopRequest();
     }
 signals:
+    void executionsUpdated();
     void importFinished(const QString& note);
     void attachmentsAccepted();
     void changesUpdated();

@@ -3,6 +3,7 @@ import QtQuick.Controls 2.15
 
 Popup {
     id: browser
+    property var assistantChat
     parent: Overlay.overlay
     anchors.centerIn: parent
     width: Math.min(560,parent.width-16)

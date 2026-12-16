@@ -7,7 +7,9 @@ Item {
     property string folder: ""
     property string requested: ""
     readonly property bool git: scope >= 2
-    property var entries: git ? gitChanges.entries : scope===0 ? assistantChat.turnChanges : assistantChat.changes
+    property var assistantChat: null
+    onAssistantChatChanged: if (!git && viewer) { viewer.close(); selected=0 }
+    property var entries: git ? gitChanges.entries : !assistantChat ? [] : scope===0 ? assistantChat.turnChanges : assistantChat.changes
     property int selected: 0
     readonly property var current: entries[selected] || ({})
     function refresh(id) {

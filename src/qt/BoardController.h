@@ -3,6 +3,7 @@
 #include "SessionList.h"
 #include "TftpController.h"
 #include <QUuid>
+#include <QSaveFile>
 
 namespace serialctl::qt {
 class BoardController : public QObject {
@@ -94,6 +95,18 @@ public:
     }
     bool pending() const { return inFlight_>0; }
     QVariantMap state() const { return state_; }
+    Q_INVOKABLE QString exportEvidence() const {
+        const auto view=state_.value("view").toMap();
+        const auto log=view.value("log").toString();
+        const auto terminal=view.value("terminal").toString();
+        if (log.isEmpty() && terminal.isEmpty()) return {};
+        const auto path=QFileDialog::getSaveFileName(nullptr,tr("保存测试记录"),{},tr("测试日志 (*.log)"));
+        if (path.isEmpty()) return {};
+        QSaveFile output(path);
+        const auto bytes=(log+QStringLiteral("\n\n")+terminal).toUtf8();
+        return output.open(QIODevice::WriteOnly) && output.write(bytes)==bytes.size() && output.commit()
+            ? tr("测试记录已保存") : tr("无法保存测试记录");
+    }
     TerminalSession* target() const { return target_; }
     QStringList devices() const {
         QStringList labels{tr("选择板卡串口")};

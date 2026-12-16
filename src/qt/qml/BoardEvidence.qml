@@ -4,15 +4,22 @@ import SerialCtl 1.0
 
 Item {
     id: evidence
-    property int tab: 2
+    property int tab: 0
     property var view: boardTest.state.view || ({})
     Row {
         width: parent.width-24; spacing: 3
         Repeater {
-            model: ["终端","测试项","记录"]
-            Tool { width: (evidence.width-32)/3; label: modelData; selected: index===evidence.tab
+            model: ["终端","测试项","命令执行"]
+            Tool { width: [52,64,82][index]; height: 28; label: modelData; selected: true; primary: index===evidence.tab
                 onClicked: evidence.tab=index }
         }
+    }
+    Rectangle { y: 36; width: parent.width; height: 1; color: theme.border }
+    Tool {
+        anchors.right: parent.right; width: 30; height: 28; glyph: 22; hint: "保存测试记录"
+        enabled: !!evidence.view.log || !!evidence.view.terminal
+        opacity: enabled ? 1 : 0.5
+        onClicked: { const message=boardTest.exportEvidence(); if (message) statusPopup.show(message) }
     }
     ScrollView {
         visible: evidence.tab!==1; y: 44; width: parent.width; height: parent.height-y; clip: true
@@ -20,7 +27,7 @@ Item {
             id: record; readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText
             wrapMode: TextEdit.Wrap; color: theme.ink; font.pixelSize: 14
             background: Rectangle { color: theme.field; radius: 8 }
-            text: evidence.tab===2 ? evidence.view.log || "暂无执行记录" : evidence.view.terminal || "暂无工位串口输出"
+            text: evidence.tab===2 ? evidence.view.log || "" : evidence.view.terminal || ""
             onTextChanged: if (!selectedText.length) cursorPosition=length
         }
     }

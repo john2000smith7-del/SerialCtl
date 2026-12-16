@@ -1,4 +1,4 @@
-#include "AiController.h"
+#include "AiCards.h"
 #include <QDebug>
 #include <QImage>
 #include <QElapsedTimer>
@@ -112,6 +112,55 @@ int main(int argc,char** argv) {
     }
     const int port=qEnvironmentVariableIntValue("SERIALCTL_QT_MOCK_PORT");
     CHECK(dir.isValid() && port>0 && port<=65535);
+    if (app.arguments().contains("--cards")) {
+        using namespace serialctl::qt;
+        AiCards cards(settings,pet);
+        cards.setVisible(true);
+        const QVariantMap profile{{"url",QString("http://127.0.0.1:%1/v1").arg(port)},{"mode",0}};
+        CHECK(cards.create(false));
+        auto* one=qobject_cast<AiController*>(cards.current());
+        one->open(profile,"loopback-only");
+        CHECK(cards.create(false));
+        auto* two=qobject_cast<AiController*>(cards.current());
+        CHECK(one!=two && cards.count()==2);
+        two->open(profile,"loopback-only");
+        CHECK(waitFor([&]{return one->connected() && two->connected() && !one->busy() && !two->busy();}));
+        auto stamp=[&](QObject* owner){return cards.cardInfo(owner).value("stamp").toString();};
+        const auto stale=stamp(one);
+        CHECK(one->send("card-one","fixture","low") && two->send("card-two","fixture","low"));
+        CHECK(!cards.cardAction(one,stale,"close",{}).isEmpty());
+        CHECK(waitFor([&]{return !one->busy() && !two->busy();}));
+        CHECK(one->index(one->rowCount()-1).data(Qt::UserRole+1)=="reply-one");
+        CHECK(two->index(two->rowCount()-1).data(Qt::UserRole+1)=="reply-two");
+        CHECK(cards.index(0).data(AiCards::Alert).toInt()==1 && cards.index(1).data(AiCards::Alert).toInt()==0);
+        one->refreshRecent();
+        CHECK(one->recent().size()==2);
+        CHECK(cards.cardAction(one,stamp(one),"rename","Bench AI").isEmpty());
+        CHECK(cards.index(0).data(AiCards::Title)=="Bench AI" && cards.current()==two);
+        cards.select(0);
+        CHECK(cards.index(0).data(AiCards::Alert).toInt()==0);
+        cards.setVisible(false);
+        CHECK(one->send("card-one","fixture","low"));
+        CHECK(waitFor([&]{return !one->busy();}) && cards.index(0).data(AiCards::Alert).toInt()==1);
+        cards.select(1);
+        CHECK(cards.cardAction(one,stamp(one),"close",{}).isEmpty());
+        CHECK(waitFor([&]{return cards.count()==1;}) && cards.current()==two && two->connected());
+        bool locked=true;
+        cards.boardLocked=[&]{return locked;};
+        CHECK(cards.create(true));
+        const auto board=cards.current();
+        CHECK(board==cards.boardChat() && board!=two && !cards.cardInfo(board).value("close").toBool());
+        CHECK(cards.create(true) && cards.count()==2 && cards.current()==board);
+        locked=false;
+        CHECK(cards.cardAction(board,stamp(board),"close",{}).isEmpty());
+        CHECK(!cards.boardChat() && cards.count()==1 && cards.current()==two);
+        cards.groupAction(true);
+        CHECK(waitFor([&]{return !two->active();}) && cards.count()==1);
+        cards.groupAction(false);
+        CHECK(cards.count()==0);
+        qInfo()<<"PASS concurrent AI helpers, isolated rows, shared history, unread, stale action, and board-card guards";
+        return 0;
+    }
     ai.open({{"url",QString("http://127.0.0.1:%1/v1").arg(port)},{"mode",0}},"loopback-only");
     CHECK(waitFor([&]{ return ai.connected() && ai.current()==0 && !ai.busy(); }));
     CHECK(ai.models().value(0)=="fixture");

@@ -20,6 +20,7 @@ class SessionList : public QAbstractListModel {
     Q_PROPERTY(bool discovering READ discovering NOTIFY sharedChanged)
     Q_PROPERTY(QString sharedError READ sharedError NOTIFY sharedChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY availabilityChanged)
+    Q_PROPERTY(QVariantList monitorTargets READ monitorTargets NOTIFY availabilityChanged)
 public:
     explicit SessionList(QSettings* settings=nullptr);
     SerialSharing sharing;
@@ -52,6 +53,13 @@ public:
     TerminalSession* current() { return items_.value(selected_, &empty_); }
     int selected() const { return selected_; }
     bool busy() const;
+    QVariantList monitorTargets() const {
+        QVariantList result{QVariantMap{{"label",tr("选择实时终端…")},{"target",QVariant::fromValue(static_cast<QObject*>(nullptr))}}};
+        for (auto* item:items_) if (item->connected())
+            result.append(QVariantMap{{"label",alias(item).isEmpty() ? item->address() : alias(item)},
+                                     {"target",QVariant::fromValue(static_cast<QObject*>(item))}});
+        return result;
+    }
     Q_INVOKABLE void openTelnet(const QString& host, int port);
     Q_INVOKABLE void openCmd();
     Q_INVOKABLE void select(int row);

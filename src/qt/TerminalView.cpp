@@ -44,13 +44,16 @@ TerminalView::TerminalView() {
     setClip(true);
     searchTimer_.setSingleShot(true);
     connect(&searchTimer_, &QTimer::timeout, this, &TerminalView::refreshSearch);
-    connect(this, &QQuickItem::visibleChanged, this, [this] { if (isVisible()) update(); else dismissCard(); });
+    connect(this, &QQuickItem::visibleChanged, this, [this] {
+        if (isVisible()) { resizeTimer_.start(); update(); }
+        else dismissCard();
+    });
     connect(this, &QQuickItem::activeFocusChanged, this, [this] { if (!hasActiveFocus()) dismissCard(); update(); });
     // Keep the grid stable during the sidebar transition. Reflow only on settle.
     resizeTimer_.setSingleShot(true);
     resizeTimer_.setInterval(55);
     connect(&resizeTimer_, &QTimer::timeout, this, [this] {
-        if (session_)
+        if (session_ && isVisible() && width()>0 && height()>0)
             session_->resize(std::max(1, (int(width()) - gutter() - 24) / CellWidth),
                              std::max(1, (int(height()) - 32) / Row));
     });
@@ -251,6 +254,14 @@ void TerminalView::setDark(bool dark) {
     dark_ = dark;
     update();
     emit darkChanged();
+}
+
+QString TerminalView::monitorText() const {
+    if (!session_) return {};
+    const auto& grid=session_->model();
+    const size_t end=grid.DisplayLineCount();
+    if (!end) return {};
+    return QString::fromStdWString(grid.SelectedText(end>200 ? end-200 : 0,0,end-1,grid.Columns()-1)).right(65536);
 }
 
 void TerminalView::geometryChanged(const QRectF& current, const QRectF& old) {

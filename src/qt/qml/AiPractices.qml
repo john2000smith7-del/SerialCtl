@@ -12,6 +12,8 @@ Popup {
     focus: true
     background: Rectangle { color: theme.panel; border.color: theme.border; radius: 12 }
     property string pending: ""
+    property var assistantChat
+    property var workspacePractices
     readonly property bool idle: !workspacePractices.busy
     closePolicy: idle ? Popup.CloseOnEscape : Popup.NoAutoClose
     onClosed: {

@@ -3,6 +3,7 @@ import QtQuick.Controls 2.15
 
 Popup {
     id: dialog
+    property var assistantChat
     parent: Overlay.overlay
     anchors.centerIn: parent
     width: Math.min(530,parent.width-16)
@@ -35,7 +36,7 @@ Popup {
         title.text = i>=0 ? rows[i].title : ""
         removing = failed = false
     }
-    onOpened: { search.text=""; refresh(); search.forceActiveFocus() }
+    onOpened: { assistantChat.refreshRecent(); search.text=""; refresh(); search.forceActiveFocus() }
     Connections {
         target: assistantChat
         function onImportFinished(note) {
