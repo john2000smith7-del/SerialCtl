@@ -32,6 +32,7 @@ class AiController : public QAbstractListModel {
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(QStringList models READ models NOTIFY changed)
+    Q_PROPERTY(QString modelName READ modelName NOTIFY changed)
     Q_PROPERTY(QStringList history READ history NOTIFY changed)
     Q_PROPERTY(int current READ current NOTIFY changed)
     Q_PROPERTY(QVariantMap profile READ profile NOTIFY changed)
@@ -41,13 +42,20 @@ class AiController : public QAbstractListModel {
     Q_PROPERTY(QStringList images READ images NOTIFY changed)
     Q_PROPERTY(bool loadingImages READ loadingImages NOTIFY changed)
     struct Message { QString role,id,body; };
-    struct Chat { QString id,title; QVector<Message> rows; AiImages images; bool loading=false; QString directory; QVariantList changes; quint64 turnSeq=0; QVariantList executions; };
+    struct Chat { QString id,title; QVector<Message> rows; AiImages images; bool loading=false; QString directory; QVariantList changes; quint64 turnSeq=0; QVariantList executions; QString model; };
     QVector<Chat> chats_;
     quint64 generation_ = 0;
     int current_ = -1, token_ = 0;
     QHash<int,QString> requests_;
     QString status_ = tr("AI 未连接"), task_, cwd_, requestedModel_;
     QStringList models_;
+    QString connectionModel_;
+    bool antigravity() const {
+        return profile_.value("mode").toInt()!=0 && profile_.value("provider").toInt()==1;
+    }
+    static QString reportedModel(const QJsonObject& result) {
+        return result["defaultModel"].toString().simplified().left(512);
+    }
     int practiceToken_=0, practiceChat_=-1;
     int browseToken_=0, importToken_=0;
     QString importDirectory_;
@@ -347,10 +355,19 @@ class AiController : public QAbstractListModel {
             recent_.load(profile_);
             ready_=true;
             setModels(event);
+            connectionModel_=reportedModel(event);
+            if (profile_.value("mode").toInt()==0) {
+                const auto selected=event["defaultModel"].toString();
+                bool listed=false;
+                for (const auto& model : event["models"].toArray())
+                    if (model.toObject()["id"].toString(model.toString())==selected) { listed=true; break; }
+                if (!listed) connectionModel_.clear();
+            }
             for (auto it=profile_.cbegin(); it!=profile_.cend(); ++it)
                 settings_.setValue("ai/"+it.key(),it.value());
             settings_.sync();
             if (models_.isEmpty()) request("models");
+            if (profile_.value("mode").toInt()!=0 && !antigravity()) request("defaults");
             newChat();
             return;
         }
@@ -390,6 +407,7 @@ class AiController : public QAbstractListModel {
             if (op=="home" || op=="list" || op=="fallback") return listResult(op,event,result);
             if (event.contains("error")) {
                 const auto reason = event["error"].toString(tr("AI 请求失败"));
+                if (op=="defaults") return;
                 if (op=="models" || op=="stop") {
                     if (op=="stop") stopping_=false;
                     status_=reason;
@@ -402,6 +420,9 @@ class AiController : public QAbstractListModel {
             } else if (op=="models") {
                 setModels(result);
                 emit changed();
+            } else if (op=="defaults") {
+                connectionModel_=reportedModel(result);
+                emit changed();
             } else if (op=="restore") {
                 const auto entry=restoring_;
                 restoring_={};
@@ -410,6 +431,7 @@ class AiController : public QAbstractListModel {
                     return finish(tr("恢复失败，服务返回的会话不匹配"),pet::Activity::Failed);
                 Chat restored{id,entry["title"].toString(),{}};
                 restored.directory=resolvedDirectory(result,entry["directory"].toString(cwd_));
+                restored.model=reportedModel(result);
                 for (const auto& item: result["messages"].toArray()) {
                     const auto message=item.toObject();
                     const auto role=message["role"].toString();
@@ -434,6 +456,7 @@ class AiController : public QAbstractListModel {
                 chats_.push_back({id,tr("新对话 %1").arg(chats_.size()+1),{}});
                 current_=chats_.size()-1;
                 chats_[current_].directory=resolvedDirectory(result,creatingAt_);
+                chats_[current_].model=reportedModel(result);
                 endResetModel();
                 finish(tr("已连接"),pet::Activity::Idle);
             } else if (op=="send" && busy_) {
@@ -621,6 +644,11 @@ public:
     int current() const { return current_; }
     QString status() const { return status_; }
     QStringList models() const { return models_; }
+    QString modelName() const {
+        if (!ready_) return {};
+        if (current_>=0 && (!chats_[current_].model.isEmpty() || antigravity())) return chats_[current_].model;
+        return connectionModel_;
+    }
     QStringList history() const {
         QStringList list;
         for (const auto& chat : chats_) list << chat.title;
@@ -694,6 +722,7 @@ public:
         current_=-1;
         endResetModel();
         models_.clear();
+        connectionModel_.clear();
         profile_.clear();
         for (auto key : {"mode","provider","host","user","port","url","cwd","model"})
             if (profile.contains(key)) profile_.insert(key,profile.value(key));

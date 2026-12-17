@@ -37,6 +37,39 @@ int main(int argc,char** argv) {
     CHECK(children("/work/",ls,false)==QStringList{"/work/z"});
     QJsonObject fallback{{"stdout",QStringLiteral("/work/ok\0/elsewhere/n\0/work/b/d\0/work/truncated")}};
     CHECK(children("/work",fallback,true)==QStringList{"/work/ok"});
+    if (app.arguments().contains("--acp")) {
+        CHECK(dir.isValid());
+        const QVariantMap profile{{"mode",2},{"provider",1},{"cwd",dir.path()}};
+        ai.open(profile,{});
+        CHECK(waitFor([&]{return ai.connected() && ai.current()==0 && !ai.busy();}));
+        CHECK(ai.modelName()=="fixture-confirmed-model");
+        ai.newChat();
+        CHECK(waitFor([&]{return ai.current()==1 && !ai.busy();}) && ai.modelName().isEmpty());
+        ai.newChat();
+        CHECK(waitFor([&]{return !ai.busy();}) && ai.current()==1 && ai.modelName().isEmpty());
+        ai.select(0);
+        CHECK(ai.modelName()=="fixture-confirmed-model");
+        auto hasText=[&](const QString& value) {
+            for (int row=0;row<ai.rowCount();++row)
+                if (ai.index(row).data(Qt::UserRole+2).toString().contains(value)) return true;
+            return false;
+        };
+        CHECK(ai.send("fixture message",{},{}));
+        CHECK(waitFor([&]{return !ai.busy();}) && hasText("fixture live reply") && ai.recent().size()==1);
+        ai.close();
+        CHECK(waitFor([&]{return !ai.active();}) && ai.modelName().isEmpty());
+        qputenv("SERIALCTL_ACP_FIXTURE_RECONNECT","1");
+        ai.open(profile,{});
+        CHECK(waitFor([&]{return ai.connected() && ai.current()==0 && !ai.busy();}));
+        CHECK(ai.cardThread()=="acp-current");
+        ai.resumeRecent(0);
+        CHECK(waitFor([&]{return !ai.busy();}));
+        CHECK(ai.cardThread()=="acp-first" && hasText("fixture restored reply") && ai.modelName()=="fixture-restored-model");
+        ai.close();
+        CHECK(waitFor([&]{return !ai.active();}));
+        qInfo()<<"PASS Antigravity ACP prompt and replay, per-session model isolation and new-session failure";
+        return 0;
+    }
     if (qEnvironmentVariableIsSet("SERIALCTL_FIXTURE_UPLOAD")) {
         QFile pipe;
         CHECK(dir.isValid() && pipe.open(stdin,QIODevice::ReadOnly));
@@ -163,7 +196,7 @@ int main(int argc,char** argv) {
     }
     ai.open({{"url",QString("http://127.0.0.1:%1/v1").arg(port)},{"mode",0}},"loopback-only");
     CHECK(waitFor([&]{ return ai.connected() && ai.current()==0 && !ai.busy(); }));
-    CHECK(ai.models().value(0)=="fixture");
+    CHECK(ai.models().value(0)=="fixture" && ai.modelName()=="fixture");
     ai.loadRemotePractices();
     CHECK(!ai.practices.busy() && !ai.practices.loaded());
     if (qEnvironmentVariableIsSet("SERIALCTL_TEST_DISPOSABLE_HISTORY")) {
@@ -390,5 +423,10 @@ int main(int argc,char** argv) {
     settings.setValue("ai/recent",QByteArray("invalid"));
     isolated.load({{"mode",1}});
     CHECK(!isolated.update("thread") && settings.value("ai/recent").toByteArray()=="invalid");
+    ai.open({{"url",QString("http://127.0.0.1:%1/v1").arg(port)},{"mode",0},{"model","unlisted"}},"loopback-only");
+    CHECK(waitFor([&]{return ai.connected() && ai.current()==0 && !ai.busy();}));
+    CHECK(ai.models().value(0)=="unlisted" && ai.modelName().isEmpty());
+    ai.close();
+    CHECK(waitFor([&]{return !ai.active();}));
     qInfo()<<"PASS Qt AI gateway, Unicode stream, conversation isolation, stop, secret excluded, device access and revocation, gateway image and file reference isolation, history reconnect, rename and removal, workspace permissions";
 }

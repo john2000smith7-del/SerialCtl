@@ -141,8 +141,10 @@ Item {
             MouseArea { id: stateHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
         }
         Rectangle {
+            id: workPill
             x: page.compact ? 48 : 76; height: 28; radius: 14
-            width: Math.min(workLabel.implicitWidth+34, Math.max(0,headActions.x-x-12))
+            readonly property real room: Math.max(0,headActions.x-x-10)
+            width: Math.min(workLabel.implicitWidth+34, room > 76 ? Math.floor(room*0.56) : room)
             visible: width >= 28; color: theme.raised; border.color: theme.border
             Icon { x: 7; anchors.verticalCenter: parent.verticalCenter; width: 14; height: width; glyph: 16 }
             Text {
@@ -161,6 +163,31 @@ Item {
                 MenuItem { text: "项目经验"; onTriggered: notes.open() }
             }
         }
+        Rectangle {
+            id: modelPill
+            x: workPill.x+workPill.width+6; height: 28; radius: 14
+            width: Math.min(modelLabel.implicitWidth+20,Math.max(0,headActions.x-x-10))
+            visible: width>=34; color: theme.raised; border.color: theme.border
+            Accessible.role: Accessible.StaticText
+            Accessible.name: modelLabel.text
+            Text {
+                id: modelLabel
+                anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
+                verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; textFormat: Text.PlainText
+                text: assistantChat.modelName || "模型未获取"
+                color: theme.ink; font.family: uiFontFamily; font.pixelSize: 14
+            }
+            MouseArea { id: modelHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+            ToolTip {
+                visible: modelHover.containsMouse; delay: 550
+                contentItem: Text {
+                    text: modelLabel.text; textFormat: Text.PlainText
+                    width: 360; wrapMode: Text.WrapAnywhere
+                    color: theme.ink; font.family: uiFontFamily; font.pixelSize: 13
+                }
+                background: Rectangle { color: theme.panel; border.color: theme.border; radius: 6 }
+            }
+        }
         Row {
             id: headActions; anchors.right: parent.right; spacing: page.compact ? 4 : 12
             Tool { width: 28; height: 28; glyph: 21; hint: "宠物设置"; onClicked: petOptions.present() }
@@ -169,7 +196,6 @@ Item {
                     id: connectionMenu; y: 28
                     MenuItem { text: assistantChat.active ? "断开" : "连接 AI"; enabled: !page.boardLocked && !assistantChat.busy && (!assistantChat.active || assistantChat.connected);
                                onTriggered: assistantChat.active ? assistantChat.close() : page.openConnection() }
-                    MenuItem { text: assistantChat.models[0] || "未返回模型名称"; enabled: false }
                 }
             }
             Tool { width: 28; height: 28; glyph: 0; hint: "历史对话"; enabled: assistantChat.connected && !assistantChat.busy

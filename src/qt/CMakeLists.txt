@@ -263,6 +263,10 @@ if(SERIALCTL_QT_TESTS)
             add_test(NAME qt_local_attachments COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/AttachmentLoopback.py" "$<TARGET_FILE:serialctl-ai>" "$<TARGET_FILE:qt_attachment_fixture>")
             set_tests_properties(qt_local_attachments PROPERTIES TIMEOUT 45)
+            add_test(NAME qt_acp_loopback COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/AcpLoopback.py" "$<TARGET_FILE:qt_ai_test>"
+                "$<TARGET_FILE:serialctl-ai>" "$<TARGET_FILE:qt_attachment_fixture>")
+            set_tests_properties(qt_acp_loopback PROPERTIES TIMEOUT 65 LABELS "tier:integration;mod:ai")
             add_executable(qt_board_fake_plink ../../tests/integration/AiFakePlink.cpp ../mcp/McpProtocol.cpp)
             set_target_properties(qt_board_fake_plink PROPERTIES AUTOMOC OFF
                 RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-fixtures")
