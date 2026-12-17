@@ -23,6 +23,8 @@ class TerminalSession : public QObject {
     Q_PROPERTY(QVariantList files READ files NOTIFY filesChanged)
     Q_PROPERTY(QVariantMap transfer READ transfer NOTIFY transferChanged)
     Q_PROPERTY(QVariantMap sftp READ sftp NOTIFY sftpChanged)
+    Q_PROPERTY(bool sftpAvailable READ sftpAvailable NOTIFY stateChanged)
+    Q_PROPERTY(int sidebarTab READ sidebarTab WRITE setSidebarTab NOTIFY sidebarTabChanged)
     Q_PROPERTY(bool exporting READ exporting NOTIFY loggingChanged)
     Q_PROPERTY(bool tracing READ tracing NOTIFY loggingChanged)
     Q_PROPERTY(bool logging READ logging NOTIFY loggingChanged)
@@ -41,6 +43,7 @@ class TerminalSession : public QObject {
     Q_PROPERTY(QString status READ status NOTIFY stateChanged)
 
 public:
+    enum SidebarTab { Commands, Sftp, Transfer };
     explicit TerminalSession(QObject* parent = nullptr);
     ~TerminalSession() override;
 
@@ -49,6 +52,9 @@ public:
     bool transferring() const { return !boardRun_.isEmpty() || transfer_.value("busy").toBool(); }
     Q_INVOKABLE void transferAction(QString op, QString path = {}, int mode = 0, bool receive = false, qint64 length = 0);
     QVariantMap sftp() const { return sftp_; }
+    bool sftpAvailable() const;
+    int sidebarTab() const;
+    void setSidebarTab(int tab);
     Q_INVOKABLE bool sftpShellAction(const QString& action, const QString& directory, const QString& name);
     QString projectKey(const QVariantMap& profile) const;
     Q_INVOKABLE void browseProject(const QString& path);
@@ -113,6 +119,7 @@ public:
     Q_INVOKABLE void stopSelection();
 
 signals:
+    void sidebarTabChanged();
     void boardMessage(QJsonObject message);
     void deviceMessage(QJsonObject message);
     void keywordMessage(QJsonObject message);
@@ -130,6 +137,7 @@ signals:
     void modelChanged();
 
 private:
+    std::optional<SidebarTab> preferredSidebarTab_;
     bool sendFrame(quint32 type, const QJsonObject& message);
     QVariantList files_;
     const QString cardId_=QUuid::createUuid().toString(QUuid::WithoutBraces);

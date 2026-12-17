@@ -754,16 +754,12 @@ ApplicationWindow {
     }
     Rectangle {
         id: sidePanel
-        property int terminalTab: 0
+        readonly property int terminalTab: root.terminalSession ? root.terminalSession.sidebarTab : 0
         property bool sftpQueue: false
         onTerminalTabChanged: sftpQueue=false
         Connections {
             target: root
             function onTerminalSessionChanged() { sidePanel.sftpQueue=false }
-        }
-        Connections {
-            target: sftpPane
-            function onOnlineChanged() { if (!sftpPane.online && sidePanel.terminalTab===1) sidePanel.terminalTab=0 }
         }
         readonly property int tab: root.boardVisible ? 5 : root.liveMonitor ? -1 : terminalTab
         x: root.width - width - 12
@@ -795,7 +791,7 @@ ApplicationWindow {
                         selected: sidePanel.tab === index
                         enabled: index!==1 || sftpPane.online
                         onClicked: {
-                            sidePanel.terminalTab = index
+                            root.terminalSession.sidebarTab = index
                             if (index === 0) notes.focusEditor()
                             else if (index===1 && sftpPane.online) sftpPane.focusList()
                             else if (!root.aiVisible) root.focusTerminal()

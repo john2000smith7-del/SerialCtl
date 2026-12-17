@@ -54,6 +54,8 @@ int main(int argc, char** argv) {
         sessions.openSsh(host,port,"fixture",password,false,nullptr);
         auto* first=sessions.current();
         CHECK(waitFor([&]{return first->connected();}));
+        CHECK(first->sftpAvailable() && first->sidebarTab()==TerminalSession::Sftp);
+        first->setSidebarTab(TerminalSession::Transfer);
         const auto key=first->projectKey(profile);
         CHECK(!key.isEmpty() && sessions.projectSource(profile,key)==first);
         for (auto field: {"mode","host","port","user","provider"}) {
@@ -64,6 +66,8 @@ int main(int argc, char** argv) {
         sessions.openSsh(host,port,"fixture",password,false,nullptr);
         auto* second=sessions.current();
         CHECK(waitFor([&]{return second->connected();}));
+        CHECK(second->sidebarTab()==TerminalSession::Sftp && first->sidebarTab()==TerminalSession::Transfer);
+        first->setSidebarTab(TerminalSession::Sftp);
         CHECK(sessions.projectSources(profile).size()==2 && second->projectKey(profile)!=key);
         CHECK(sessions.projectSource(profile,key)==first);
         first->fileAction({{"op","list"}});
@@ -104,6 +108,8 @@ int main(int argc, char** argv) {
         sessions.select(0);
         first->disconnectSession();
         CHECK(waitFor([&]{return !first->connected();}));
+        CHECK(!first->sftpAvailable() && first->sidebarTab()==TerminalSession::Commands);
+        CHECK(second->sftpAvailable() && second->sidebarTab()==TerminalSession::Sftp);
         CHECK(!sessions.projectSource(profile,key) && sessions.projectSources(profile).size()==1);
         sessions.disconnectAll();
         CHECK(waitFor([&]{return !sessions.busy();}));
@@ -113,6 +119,15 @@ int main(int argc, char** argv) {
     QTcpServer server;
     CHECK(server.listen(QHostAddress::LocalHost));
     CHECK(!sessions.busy() && sessions.selected() == -1);
+    {
+        TerminalSession detached, other;
+        CHECK(detached.sidebarTab()==TerminalSession::Commands && !detached.sftpAvailable());
+        detached.setSidebarTab(TerminalSession::Sftp);
+        CHECK(detached.sidebarTab()==TerminalSession::Commands);
+        detached.setSidebarTab(TerminalSession::Transfer);
+        detached.setSidebarTab(99);
+        CHECK(detached.sidebarTab()==TerminalSession::Transfer && other.sidebarTab()==TerminalSession::Commands);
+    }
     CHECK(!sessions.openSerial(-1, 115200, 8, 0, 0, 0));
     sessions.discoverShared("127.0");
     CHECK(!sessions.discovering() && !sessions.sharedError().isEmpty());

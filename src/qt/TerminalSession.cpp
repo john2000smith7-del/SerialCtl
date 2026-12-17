@@ -20,11 +20,28 @@
 
 namespace serialctl::qt {
 
+bool TerminalSession::sftpAvailable() const {
+    return connected() && ssh() && QFileInfo(QCoreApplication::applicationDirPath()+"/psftp.exe").isFile();
+}
+
+int TerminalSession::sidebarTab() const {
+    const bool online=sftpAvailable();
+    const auto tab=preferredSidebarTab_.value_or(online ? Sftp : Commands);
+    return tab==Sftp && !online ? Commands : tab;
+}
+
+void TerminalSession::setSidebarTab(int tab) {
+    if (tab<Commands || tab>Transfer || (tab==Sftp && !sftpAvailable()) || preferredSidebarTab_==tab) return;
+    preferredSidebarTab_=static_cast<SidebarTab>(tab);
+    emit sidebarTabChanged();
+}
+
 static QString helperPath() {
     return QCoreApplication::applicationDirPath() + "/serialctl-telnet.exe";
 }
 
 TerminalSession::TerminalSession(QObject* parent) : QObject(parent) {
+    connect(this,&TerminalSession::stateChanged,this,&TerminalSession::sidebarTabChanged);
     connect(&log_, &ContinuousLog::opened, this, &TerminalSession::logOpened);
     connect(&log_, &ContinuousLog::changed, this, &TerminalSession::loggingChanged);
     connect(&log_, &ContinuousLog::message, this, [this](const QString& text) {

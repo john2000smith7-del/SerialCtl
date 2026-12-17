@@ -195,7 +195,6 @@ int main(int argc, char** argv) {
     engine.rootContext()->setContextProperty(QStringLiteral("sessions"), &sessions);
     engine.rootContext()->setContextProperty("serialSharing", &sessions.sharing);
     engine.rootContext()->setContextProperty(QStringLiteral("uiFontFamily"), family);
-    engine.rootContext()->setContextProperty("sftpInstalled", QFileInfo(app.applicationDirPath()+"/psftp.exe").isFile());
     engine.rootContext()->setContextProperty("terminalKeys", &keys);
     QVariantMap initial;
     for (auto key : {"timestamps", "rightPaste", "collapsed", "leftCollapsed", "aiCollapsed", "powerCollapsed"})

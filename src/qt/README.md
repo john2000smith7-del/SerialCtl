@@ -157,6 +157,8 @@ Windows 启用测试时 qt_board_loopback 在临时目录用离线 Plink 模拟�
 
 联调时在隔离 Windows 账号或 Wine 前缀中安装 Python 3.10+ 和 Paramiko，执行 `python src/qt/SftpLoopback.py build/qt/serialctl-telnet.exe`。测试使用随机回环端口和临时目录，验证目录操作、同名保护、二进制文件往返、取消、重试、目录跟随、失败恢复、批量传输和删除前校验。在命令末尾追加 qt_session_list_test 的可执行文件路径，可单独运行双 SSH 会话的项目浏览与断开测试。会留下该回环端口的信任指纹。Wine 下可能无法获取 Windows 进程 I/O 计数，未收到进度时只显示活动指示。
 
+普通右栏按终端会话记住页签。首次认证成功且随包 psftp 可用的 SSH 会话默认打开 SFTP；非 SSH 默认打开命令。断开时暂时回到命令，重连后恢复原 SFTP 偏好。传输队列不随会话切换，TFTP 服务继续在后台运行。`qt_session_list` 的常规用例覆盖离线默认值、拒绝切到离线 SFTP 和页签隔离；双 SSH 可选用例覆盖已连接与断开态。
+
 ## 连接弹窗与串口验证
 
 - 依据 V2.0.32 在 96 DPI 下的实际弹窗布局实现。串口 417 × 404，SSH 417 × 378，Telnet 417 × 187。

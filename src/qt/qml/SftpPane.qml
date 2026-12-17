@@ -7,7 +7,7 @@ Item {
     property bool transfers
     readonly property var session: root.terminalSession
     readonly property var info: session.sftp
-    readonly property bool online: sftpInstalled && session.ssh && session.connected
+    readonly property bool online: session.sftpAvailable
     readonly property bool ready: online && !info.busy && info.loaded === true
     property var selected: []
     property int anchorIndex: -1
