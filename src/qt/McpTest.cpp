@@ -35,6 +35,9 @@ int main(int argc,char** argv) {
     SessionList sessions;
     McpController mcp(sessions);
     CHECK(!mcp.active());
+    CHECK(mcp.interfaces().contains("127.0.0.1"));
+    mcp.start(0,"0.0.0.0","fixture-token-only");
+    CHECK(!mcp.active());
     mcp.start(0);
     CHECK(waitUntil([&]{ return mcp.port()>0; }));
     const int port = mcp.port();
@@ -109,5 +112,26 @@ int main(int argc,char** argv) {
     mcp.start(port);
     CHECK(waitUntil([&]{ return mcp.port()==port; }));
     CHECK(checkStatus());
+    mcp.stop();
+    CHECK(waitUntil([&]{return !mcp.active();}));
+    const auto address=mcp.interfaces().value(1);
+    if (!address.isEmpty()) {
+        mcp.start(0,address,{});
+        CHECK(!mcp.active());
+        const QByteArray token="fixture-token-only-32-test";
+        mcp.start(0,address,QString::fromLatin1(token));
+        CHECK(waitUntil([&]{return mcp.port()>0;}));
+        request.setUrl(QUrl(mcp.endpoint()));
+        CHECK(rpc("initialize").contains("error") && httpStatus==401);
+        // The shared listener also accepts loopback peers with no token. A
+        // wrong explicit token must never authenticate in LAN mode.
+        request.setRawHeader("Authorization","Bearer fixture-wrong-token");
+        CHECK(rpc("initialize").contains("error") && httpStatus==401);
+        request.setRawHeader("Authorization","Bearer "+token);
+        CHECK(call("app.service_status")["bindIp"]==address && httpStatus==200);
+        CHECK(rpc("tools/call","session.switch")["error"].toObject()["code"]==-32007);
+        mcp.stop();
+        CHECK(waitUntil([&]{return !mcp.active();}));
+    } else qInfo()<<"No non-loopback IPv4 interface; LAN roundtrip not exercised";
     qInfo() << "PASS localhost MCP discovery, status, ports, denial, live Telnet list, removal and restart";
 }

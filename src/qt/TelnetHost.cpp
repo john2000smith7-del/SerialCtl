@@ -365,12 +365,12 @@ int main() {
         return RunCmdConsoleBridge();
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
-    if (count == 3 && std::wstring(args[1]) == L"--mcp-readonly") {
+    if (count == 4 && std::wstring(args[1]) == L"--mcp-readonly") {
         wchar_t* end = nullptr;
         const auto port = std::wcstoul(args[2],&end,10);
         WSADATA startup{};
         if (end==args[2] || *end || port>65535 || WSAStartup(MAKEWORD(2,2),&startup)) return 2;
-        const auto result = serialctl::qt::runMcp(static_cast<unsigned short>(port));
+        const auto result = serialctl::qt::runMcp(static_cast<unsigned short>(port), WideToMultiByte(args[3],CP_UTF8));
         WSACleanup();
         return result;
     }

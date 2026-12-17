@@ -3,6 +3,8 @@
 #include "SessionList.h"
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QNetworkInterface>
+#include <QRegularExpression>
 
 namespace serialctl::qt {
 class McpController : public QObject {
@@ -20,6 +22,7 @@ class McpController : public QObject {
     bool stopping_ = false;
     int sessionCount_ = 0;
     QString status_;
+    QString bindIp_;
     QByteArray last_;
     void publish() {
         if (!port_ || stopping_) return;
@@ -88,18 +91,40 @@ public:
     bool stopping() const { return stopping_; }
     int sessionCount() const { return sessionCount_; }
     QString endpoint() const {
-        return port_ && !stopping_ ? QString("http://127.0.0.1:%1/mcp").arg(port_) : QString();
+        return port_ && !stopping_ ? QString("http://%1:%2/mcp").arg(bindIp_).arg(port_) : QString();
     }
     QString status() const { return status_; }
-    Q_INVOKABLE void start(int port) {
+    Q_INVOKABLE QStringList interfaces() const {
+        QStringList list{"127.0.0.1"};
+        for (const auto& iface:QNetworkInterface::allInterfaces()) {
+            if (!(iface.flags() & QNetworkInterface::IsUp)) continue;
+            for (const auto& entry:iface.addressEntries()) {
+                const auto ip=entry.ip();
+                if (ip.protocol()==QAbstractSocket::IPv4Protocol && ip.toIPv4Address() && !ip.isLoopback() &&
+                    !ip.isMulticast() && ip!=QHostAddress::Broadcast && !list.contains(ip.toString())) list.append(ip.toString());
+            }
+        }
+        return list;
+    }
+    Q_INVOKABLE void start(int port,QString address=QStringLiteral("127.0.0.1"),QString token={}) {
         if (active() || port<0 || port>65535) return;
+        const bool local=address=="127.0.0.1";
+        if (!interfaces().contains(address) || (!local && !token.contains(QRegularExpression("\\A[A-Za-z0-9._~-]{16,128}\\z")))) {
+            status_=tr("监听地址或访问令牌无效");
+            emit changed();
+            return;
+        }
+        bindIp_=address;
         auto env = QProcessEnvironment::systemEnvironment();
         AuditStore::attach(worker_,env,true);
         worker_.setProcessEnvironment(env);
         status_ = tr("正在启动…");
         last_.clear();
         deadline_.start(10000);
-        TerminalSession::launch(worker_,{"--mcp-readonly",QString::number(port)});
+        TerminalSession::launch(worker_,{"--mcp-readonly",QString::number(port),address});
+        auto initial=local ? QByteArray("\n") : token.toLatin1()+'\n';
+        if (worker_.write(initial)!=initial.size()) stop();
+        initial.fill(0);
         emit changed();
     }
     Q_INVOKABLE void stop() {

@@ -6,6 +6,8 @@ Item {
     signal close()
     readonly property bool ready: mcpService.endpoint.length > 0
     readonly property bool validPort: listenPort.input.acceptableInput && Number(listenPort.text) <= 65535
+    readonly property bool local: bindAddress.input.currentText === "127.0.0.1"
+    readonly property bool validStart: validPort && (local || accessToken.input.acceptableInput)
     implicitHeight: content.height
     Column {
         id: content
@@ -13,7 +15,7 @@ Item {
         spacing: 10
         Row {
             height: 24; spacing: 8
-            Text { width: 116; text: "MCP 本机服务"; font.bold: true; color: theme.ink }
+            Text { width: 116; text: "MCP 只读服务"; font.bold: true; color: theme.ink }
             Rectangle {
                 width: 8; height: 8; radius: 4; y: 6
                 color: box.ready ? theme.accent : theme.muted
@@ -21,13 +23,22 @@ Item {
             Text {
                 width: 302; elide: Text.ElideRight
                 color: box.ready ? theme.accent : theme.ink
-                text: box.ready ? "运行中 · 本机只读 · " + mcpService.sessionCount + " 个会话" :
+                text: box.ready ? "运行中 · 只读 · " + mcpService.sessionCount + " 个会话" :
                       mcpService.status || "未启动"
             }
         }
-        Text {
-            width: parent.width; height: 60; wrapMode: Text.Wrap; color: theme.muted
-            text: "开启后，本机程序可免密查询应用状态、会话地址和串口列表。仅监听 127.0.0.1，不提供终端内容或设备控制。关闭此窗口后继续运行，退出程序时停止。"
+        Row {
+            spacing: 12
+            ConnectionChoice {
+                id: bindAddress; width: 150; label: "监听地址"
+                model: mcpService.interfaces(); enabled: !mcpService.active
+                input.onActivated: accessToken.text=""
+            }
+            ConnectionField {
+                id: accessToken; width: 280; label: "访问令牌"; enabled: !box.local && !mcpService.active
+                input.echoMode: TextInput.Password; input.maximumLength: 128
+                input.validator: RegularExpressionValidator { regularExpression: /[A-Za-z0-9._~-]{16,128}/ }
+            }
         }
         Row {
             spacing: 12
@@ -46,10 +57,9 @@ Item {
             }
         }
         Text {
-            width: parent.width; color: box.validPort ? theme.muted : theme.danger; font.pixelSize: 13
-            text: !box.validPort ? "请输入 0 到 65535 之间的整数" :
-                  box.ready ? "可查询服务状态和会话信息，包括已断开的会话。" :
-                  "程序启动时默认关闭服务。"
+            width: parent.width; wrapMode: Text.Wrap; color: theme.muted; font.pixelSize: 13
+            visible: !box.local && !mcpService.active
+            text: "仅在可信网络使用；HTTP 不加密访问令牌。"
         }
         Rectangle { width: parent.width; height: 1; color: theme.border }
         Row {
@@ -57,10 +67,16 @@ Item {
             Tool {
                 width: 154; primary: enabled && !mcpService.active
                 ink: theme.danger
-                enabled: !mcpService.stopping && (mcpService.active || box.validPort)
+                enabled: !mcpService.stopping && (mcpService.active || box.validStart)
                 opacity: enabled ? 1 : 0.45
                 label: mcpService.active ? "停止服务" : "启动只读服务"
-                onClicked: mcpService.active ? mcpService.stop() : mcpService.start(Number(listenPort.text))
+                onClicked: {
+                    if (mcpService.active) mcpService.stop()
+                    else {
+                        mcpService.start(Number(listenPort.text),bindAddress.input.currentText,accessToken.text)
+                        accessToken.text=""
+                    }
+                }
             }
             Tool {
                 width: 154; enabled: box.ready
@@ -70,4 +86,5 @@ Item {
             Tool { width: 110; label: "关闭"; onClicked: box.close() }
         }
     }
+    onVisibleChanged: if (!visible && accessToken) accessToken.text=""
 }

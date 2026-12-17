@@ -13,8 +13,20 @@ inline bool snapshotTool(const std::string& name) {
            name=="session.list" || name=="session.ports";
 }
 
-inline int runMcp(unsigned short port) {
+inline int runMcp(unsigned short port, const std::string& address) {
     using namespace mcp;
+    in_addr ip{};
+    if (inet_pton(AF_INET,address.c_str(),&ip)!=1) return 2;
+    const auto host=ntohl(ip.s_addr);
+    const bool local=address=="127.0.0.1";
+    if (!host || host==0xffffffffu || host>=0xe0000000u || (!local && (host>>24)==127)) return 2;
+    std::string token;
+    for (int c;(c=std::cin.get())!='\n';) {
+        if (c==EOF || token.size()==128 || !((c>='a' && c<='z') || (c>='A' && c<='Z') ||
+            (c>='0' && c<='9') || c=='.' || c=='_' || c=='~' || c=='-')) return 2;
+        token.push_back(static_cast<char>(c));
+    }
+    if ((!local && token.size()<16) || (local && !token.empty())) return 2;
     AuditHost audit;
     std::mutex mutex;
     Json sessions = Json::array();
@@ -35,6 +47,8 @@ inline int runMcp(unsigned short port) {
         return {{"error","Unsupported Qt operation"}};
     });
     McpHttpServer server;
+    server.SetAuthToken(token);
+    if (!token.empty()) SecureZeroMemory(token.data(),token.size());
     dispatcher.SetServiceStatusProvider([&server] {
         return Json{{"serviceRunning",server.IsRunning()},{"autoStart",false},
                     {"bindIp",server.BindIp()},{"port",server.Port()},{"readOnly",true}};
@@ -66,7 +80,7 @@ inline int runMcp(unsigned short port) {
         }
         return dispatcher.Dispatch(ip,body);
     };
-    if (!server.Start("127.0.0.1",port,request,[&] {
+    if (!server.Start(address,port,request,[&] {
             return dispatcher.CallTool("127.0.0.1","app.health",Json::object()).dump();
         },error,true)) return 3;
     std::cout << Json{{"port",server.Port()}}.dump() << std::endl;
