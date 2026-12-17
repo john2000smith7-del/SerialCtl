@@ -25,6 +25,10 @@
 #include <QPainter>
 #include <QFileInfo>
 #include <QDir>
+#ifdef SERIALCTL_QT_OFFLINE_VOICE
+#include "VoiceController.h"
+#include <shellapi.h>
+#endif
 
 class PetFrames : public QQuickImageProvider {
     const serialctl::qt::PetController& pets_;
@@ -102,6 +106,18 @@ private:
 };
 
 int main(int argc, char** argv) {
+#ifdef SERIALCTL_QT_OFFLINE_VOICE
+    {
+        int count=0;
+        auto* args=CommandLineToArgvW(GetCommandLineW(),&count);
+        if (args && count>=2 && std::wstring_view(args[1])==serialctl::ai::VoiceWorkerArgument) {
+            const int result=count==4 ? serialctl::ai::RunVoiceWorker(args[2],args[3]) : 1;
+            LocalFree(args);
+            return result;
+        }
+        if (args) LocalFree(args);
+    }
+#endif
     QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
     QQuickWindow::setSceneGraphBackend(QStringLiteral("software"));
     QApplication app(argc, argv);
@@ -177,7 +193,15 @@ int main(int argc, char** argv) {
     ai.bindBoard=[&board](QJsonObject msg){ board.server(msg); };
     ai.boardLocked=[&board]{ return board.fullRun() || board.pending() || board.state().value("running").toBool(); };
     serialctl::qt::GitChanges gitChanges;
+#ifdef SERIALCTL_QT_OFFLINE_VOICE
+    serialctl::qt::VoiceController voice;
+#endif
     QQmlApplicationEngine engine;
+#ifdef SERIALCTL_QT_OFFLINE_VOICE
+    engine.rootContext()->setContextProperty("offlineVoice", &voice);
+#else
+    engine.rootContext()->setContextProperty("offlineVoice", QVariant::fromValue(static_cast<QObject*>(nullptr)));
+#endif
     engine.rootContext()->setContextProperty("gitChanges", &gitChanges);
     engine.rootContext()->setContextProperty("appVersion", QStringLiteral(SERIALCTL_APP_VERSION));
     engine.addImageProvider("petpack",new PetFrames(petController));
