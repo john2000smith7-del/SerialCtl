@@ -206,6 +206,8 @@ Windows MSVC 构建的三个原生助手使用 /MT、PE 子系统 6.01 和与 Wi
 | `qtdeclarative-everywhere-src-5.15.2.tar.xz` | `c600d09716940f75d684f61c5bdaced797f623a86db1627da599027f6c635651` |
 | `qtquickcontrols2-everywhere-src-5.15.2.tar.xz` | `671b6ce5f4b8ecc94db622d5d5fb29ef4ff92819be08e5ea55bfcab579de8919` |
 
+在 MSVC 14.44 x64 开发环境运行 `python src/qt/BuildStaticSdk.py --archives <输入目录> --work <工作区内尚不存在的构建目录>`。使用 Python 3.12+；输入目录提供上表三个归档及 Qt 官方 jom 1.1.4 的 ZIP，文件名为 `jom.zip`。脚本在解包前核对固定 SHA-256，保留 Qt CMake 配置生成所需的测试资料，并将临时目录、构建日志和 SDK 放在指定工作目录。`--prepare-only` 可先跑输入验收，不调用编译器。该实验构建不产生候选 ZIP，不代替许可、Win7 和升级验收。
+
 打包时使用隔离的 Qt 搜索路径启动候选程序，按 embedded.json 检查内嵌源文件的 SHA-256、解码图片、编译主 QML 组件。该检查不会创建业务窗口。生成 build/qt/candidates 下的 unsigned.zip 后逐项回读核对 sha256.json。解压后可执行 `./serialctl-qt.exe --verify-qt-resources ./embedded.json`，返回 0 表示资源核验通过。哈希清单用于检查内容一致性，不能验证发布者身份。
 
 这是内部测试候选包。Windows 实际部署、Qt 许可随附材料、干净机器运行库、Win7 SP1、不同 DPI、正式签名与升级仍需单独验证。
