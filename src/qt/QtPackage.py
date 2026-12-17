@@ -70,6 +70,14 @@ def probe(exe, manifest, *, packaged=False, expected=0):
         raise RuntimeError(f"Resource check returned {result.returncode}, expected {expected}")
 
 
+def probe_startup(exe, data, platform):
+    env = probe_environment(exe, True)
+    env["QT_QPA_PLATFORM"] = platform
+    env["QT_FORCE_STDERR_LOGGING"] = "1"
+    subprocess.run([str(exe), "--verify-qt-startup", "--data-dir", str(data)],
+                   env=env, cwd=exe.parent, timeout=25, check=True)
+
+
 def check_static_layout(build, scratch):
     if os.name != "nt":
         raise RuntimeError("Windows is required for the static layout probe")
@@ -84,11 +92,7 @@ def check_static_layout(build, scratch):
         write_json(manifest, inventory())
         exe = stage / PROGRAMS[0]
         probe(exe, manifest, packaged=True)
-        env = probe_environment(exe, True)
-        env["QT_QPA_PLATFORM"] = "offscreen"
-        env["QT_FORCE_STDERR_LOGGING"] = "1"
-        subprocess.run([str(exe), "--verify-qt-startup", "--data-dir", str(stage / "data")],
-                       env=env, cwd=stage, timeout=25, check=True)
+        probe_startup(exe, stage / "data", "offscreen")
         print("PASS static resource inventory and first frame without an SDK on PATH or a deployed QML/plugin tree")
 
 
@@ -189,6 +193,7 @@ def package(build, deploy, output):
         assets = stage / "embedded.json"
         write_json(assets, inventory())
         probe(exe, assets, packaged=True)
+        probe_startup(exe, Path(work) / "startup-data", "windows")
         archive = Path(work) / name
         write_archive(stage, archive)
         archive.replace(output / name)
@@ -239,6 +244,7 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path)
     parser.add_argument("--check-static-layout", type=Path, metavar="BUILD_DIR")
     parser.add_argument("--check-legacy-runtime", type=Path, metavar="BUILD_DIR")
+    parser.add_argument("--check-deployed-startup", type=Path, metavar="DEPLOYED_DIR")
     parser.add_argument("--scratch", type=Path)
     args = parser.parse_args()
     if args.check:
@@ -247,8 +253,17 @@ if __name__ == "__main__":
         raise SystemExit(0 if check_legacy_runtime(args.check_legacy_runtime.resolve()) else 1)
     elif args.check_static_layout and args.scratch:
         check_static_layout(args.check_static_layout.resolve(), args.scratch.resolve())
+    elif args.check_deployed_startup and args.scratch:
+        if os.name != "nt":
+            parser.error("the deployed Windows startup probe requires Windows")
+        deploy = args.check_deployed_startup.resolve()
+        scratch = args.scratch.resolve()
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="windows-first-frame-", dir=scratch) as data:
+            probe_startup(deploy / PROGRAMS[0], Path(data), "windows")
+        print("PASS deployed Windows Qt startup and first frame")
     elif args.build and args.deploy and args.output:
         package(args.build.resolve(), args.deploy.resolve(), args.output.resolve())
     else:
         parser.error("Supply --check EXE, --check-legacy-runtime DIR, --check-static-layout DIR --scratch DIR, "
-                     "or --build DIR --deploy WINDEPLOYQT --output DIR")
+                     "--check-deployed-startup DIR --scratch DIR, or --build DIR --deploy WINDEPLOYQT --output DIR")

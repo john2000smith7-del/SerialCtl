@@ -186,6 +186,8 @@ cmake --build build/qt --config Release --target qt_candidate
 
 qt_candidate 在空目录收集 serialctl-qt.exe、serialctl-telnet.exe、serialctl-power.exe、serialctl-ai.exe 和同架构 plink.exe、psftp.exe，校验 PuTTY 及随包许可文件。调用所选 Qt 套件的 windeployqt 部署运行库和 QML 模块。测试助手与本地用户数据不从构建目录复制。内置图集随主程序编译，用户另行安装的外置动画包不在候选包内。
 
+动态候选生成前，在干净的部署搜索路径下用 `windows` 平台启动可见窗口并等待首帧；需要有可用桌面，不以隐藏窗口或离屏插件替代。预检数据写在归档暂存目录旁边，不进入 ZIP。解压后可用 `python src/qt/QtPackage.py --check-deployed-startup <解压目录> --scratch <工作区测试目录>` 单独复验。此检查不证明干净 Windows 或 Win7 兼容。
+
 Windows MSVC 构建的三个原生助手使用 /MT、PE 子系统 6.01 和与 Win32 主程序相同的固定 YY-Thunks 包。打包前 `qt_check_native_hosts` 使用仓库原有检查器核对 x64、PE 头、精确 DLL 导入和禁止项。该检查不覆盖 Qt GUI 和 Qt DLL，更不等同于 Win7 实机或升级验收。
 
 ### Windows 静态 Qt 实验
