@@ -5,6 +5,7 @@
 #include <QJsonDocument>
 #include <QNetworkInterface>
 #include <QRegularExpression>
+#include <QSettings>
 
 namespace serialctl::qt {
 class McpController : public QObject {
@@ -15,7 +16,10 @@ class McpController : public QObject {
     Q_PROPERTY(int sessionCount READ sessionCount NOTIFY changed)
     Q_PROPERTY(bool stopping READ stopping NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
+    Q_PROPERTY(QString preferredAddress READ preferredAddress NOTIFY changed)
+    Q_PROPERTY(int preferredPort READ preferredPort NOTIFY changed)
     SessionList& sessions_;
+    QSettings* settings_;
     QProcess worker_;
     QTimer deadline_;
     int port_ = 0, nextId_ = 0;
@@ -23,6 +27,8 @@ class McpController : public QObject {
     int sessionCount_ = 0;
     QString status_;
     QString bindIp_;
+    QString preferredAddress_ = QStringLiteral("127.0.0.1");
+    int preferredPort_=7080, requestedPort_=7080;
     QByteArray last_;
     void publish() {
         if (!port_ || stopping_) return;
@@ -44,7 +50,14 @@ class McpController : public QObject {
         }
     }
 public:
-    explicit McpController(SessionList& sessions) : sessions_(sessions) {
+    explicit McpController(SessionList& sessions,QSettings* settings=nullptr) : sessions_(sessions),settings_(settings) {
+        if (settings_) {
+            const auto address=settings_->value("mcp/bindAddress").toString();
+            if (interfaces().contains(address)) preferredAddress_=address;
+            bool valid=false;
+            const int port=settings_->value("mcp/port",7080).toInt(&valid);
+            if (valid && port>=0 && port<=65535) preferredPort_=port;
+        }
         connect(&sessions_,&SessionList::availabilityChanged,this,&McpController::publish);
         connect(&sessions_,&SessionList::rowsRemoved,this,&McpController::publish);
         connect(&sessions_,&SessionList::modelReset,this,&McpController::publish);
@@ -57,10 +70,19 @@ public:
                     AuditStore::ack(worker_,message["auditCleared"].toBool());
                     continue;
                 }
-                if (stopping_ || !active() || !message.contains("port")) continue;
+                const int announced=message["port"].toInt();
+                if (stopping_ || !active() || port_ || announced<=0 || announced>65535 ||
+                    (requestedPort_ && announced!=requestedPort_)) continue;
                 deadline_.stop();
-                port_ = message["port"].toInt();
+                port_ = announced;
+                preferredAddress_=bindIp_;
+                preferredPort_=requestedPort_;
                 status_ = tr("运行中");
+                if (settings_) {
+                    settings_->setValue("mcp/bindAddress",preferredAddress_);
+                    settings_->setValue("mcp/port",preferredPort_);
+                    settings_->sync();
+                }
                 publish();
                 emit changed();
             }
@@ -94,6 +116,8 @@ public:
         return port_ && !stopping_ ? QString("http://%1:%2/mcp").arg(bindIp_).arg(port_) : QString();
     }
     QString status() const { return status_; }
+    QString preferredAddress() const { return preferredAddress_; }
+    int preferredPort() const { return preferredPort_; }
     Q_INVOKABLE QStringList interfaces() const {
         QStringList list{"127.0.0.1"};
         for (const auto& iface:QNetworkInterface::allInterfaces()) {
@@ -115,6 +139,7 @@ public:
             return;
         }
         bindIp_=address;
+        requestedPort_=port;
         auto env = QProcessEnvironment::systemEnvironment();
         AuditStore::attach(worker_,env,true);
         worker_.setProcessEnvironment(env);

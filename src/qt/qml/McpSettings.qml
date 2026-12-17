@@ -8,6 +8,13 @@ Item {
     readonly property bool validPort: listenPort.input.acceptableInput && Number(listenPort.text) <= 65535
     readonly property bool local: bindAddress.input.currentText === "127.0.0.1"
     readonly property bool validStart: validPort && (local || accessToken.input.acceptableInput)
+    function loadPreferences() {
+        const interfaces=mcpService.interfaces()
+        if (mcpService.active && !interfaces.includes(mcpService.preferredAddress)) interfaces.push(mcpService.preferredAddress)
+        bindAddress.model=interfaces
+        bindAddress.index=Math.max(0,interfaces.indexOf(mcpService.preferredAddress))
+        listenPort.text=String(mcpService.preferredPort)
+    }
     implicitHeight: content.height
     Column {
         id: content
@@ -31,7 +38,7 @@ Item {
             spacing: 12
             ConnectionChoice {
                 id: bindAddress; width: 150; label: "监听地址"
-                model: mcpService.interfaces(); enabled: !mcpService.active
+                model: ["127.0.0.1"]; enabled: !mcpService.active
                 input.onActivated: accessToken.text=""
             }
             ConnectionField {
@@ -86,5 +93,9 @@ Item {
             Tool { width: 110; label: "关闭"; onClicked: box.close() }
         }
     }
-    onVisibleChanged: if (!visible && accessToken) accessToken.text=""
+    onVisibleChanged: {
+        if (!accessToken) return
+        if (visible) loadPreferences()
+        else accessToken.text=""
+    }
 }

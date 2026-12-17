@@ -33,8 +33,12 @@ int main(int argc,char** argv) {
     using namespace serialctl::qt;
     AuditStore audit(tmp.path());
     SessionList sessions;
-    McpController mcp(sessions);
+    QSettings settings(tmp.filePath("qt-ui.ini"),QSettings::IniFormat);
+    settings.setValue("mcp/bindAddress","0.0.0.0");
+    settings.setValue("mcp/port",-1);
+    McpController mcp(sessions,&settings);
     CHECK(!mcp.active());
+    CHECK(mcp.preferredAddress()=="127.0.0.1" && mcp.preferredPort()==7080);
     CHECK(mcp.interfaces().contains("127.0.0.1"));
     mcp.start(0,"0.0.0.0","fixture-token-only");
     CHECK(!mcp.active());
@@ -112,6 +116,11 @@ int main(int argc,char** argv) {
     mcp.start(port);
     CHECK(waitUntil([&]{ return mcp.port()==port; }));
     CHECK(checkStatus());
+    {
+        McpController reopened(sessions,&settings);
+        CHECK(!reopened.active() && reopened.endpoint().isEmpty());
+        CHECK(reopened.preferredAddress()=="127.0.0.1" && reopened.preferredPort()==port);
+    }
     mcp.stop();
     CHECK(waitUntil([&]{return !mcp.active();}));
     const auto address=mcp.interfaces().value(1);
@@ -129,6 +138,9 @@ int main(int argc,char** argv) {
         CHECK(rpc("initialize").contains("error") && httpStatus==401);
         request.setRawHeader("Authorization","Bearer "+token);
         CHECK(call("app.service_status")["bindIp"]==address && httpStatus==200);
+        CHECK(settings.value("mcp/bindAddress")==address && settings.value("mcp/port").toInt()==0);
+        QFile config(settings.fileName());
+        CHECK(config.open(QIODevice::ReadOnly) && !config.readAll().contains(token));
         CHECK(rpc("tools/call","session.switch")["error"].toObject()["code"]==-32007);
         mcp.stop();
         CHECK(waitUntil([&]{return !mcp.active();}));

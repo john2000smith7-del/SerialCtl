@@ -145,7 +145,7 @@ int main(int argc, char** argv) {
     QSettings settings(data + "/qt-ui.ini",
                        QSettings::IniFormat);
     serialctl::qt::SessionList sessions(&settings);
-    serialctl::qt::McpController mcp(sessions);
+    serialctl::qt::McpController mcp(sessions,&settings);
     QObject::connect(&sessions, &serialctl::qt::SessionList::challenge, &app,
         [](serialctl::qt::TerminalSession* session, const QString& previous, const QString& next) {
             auto* prompt = new QMessageBox(QMessageBox::Warning, QStringLiteral("核对 SSH 主机身份"),
