@@ -43,6 +43,8 @@
 #ifdef SERIALCTL_QT_EMBEDDED_TERMINAL_HOST
 #include "TerminalHostEntry.h"
 #include "XferEngine.h"
+#include "UpdateInstaller.h"
+#include "Win32Helpers.h"
 #endif
 #ifdef SERIALCTL_QT_OFFLINE_VOICE
 #include "VoiceController.h"
@@ -125,6 +127,9 @@ private:
 };
 
 int main(int argc, char** argv) {
+#ifdef SERIALCTL_QT_EMBEDDED_TERMINAL_HOST
+    std::wstring updateParameters;
+#endif
 #ifdef SERIALCTL_QT_EMBEDDED_AI_HOST
     if (argc>=2 && std::string_view(argv[1])==serialctl::qt::AiWorkerArgument) {
         if (GetFileType(GetStdHandle(STD_INPUT_HANDLE))!=FILE_TYPE_PIPE ||
@@ -169,7 +174,35 @@ int main(int argc, char** argv) {
             LocalFree(args);
             return result;
         }
-        if (args) LocalFree(args);
+        if (args) {
+#ifdef SERIALCTL_QT_EMBEDDED_TERMINAL_HOST
+            if (count>=2 && std::wstring_view(args[1]).rfind(L"--serialctl-update-",0)==0) {
+                const std::wstring_view mode(args[1]);
+                if (mode==L"--serialctl-update-worker" || mode==L"--serialctl-update-health" ||
+                    mode==L"--serialctl-update-recovered") {
+                    updateParameters=mode;
+                    for (int i=2;i<count;++i) {
+                        updateParameters+=L' ';
+                        updateParameters+=serialctl::QuoteCommandLineArgument(args[i]);
+                    }
+                }
+            }
+#endif
+            LocalFree(args);
+        }
+    }
+#endif
+#ifdef SERIALCTL_QT_EMBEDDED_TERMINAL_HOST
+    int updateExit=0;
+    if (serialctl::update::HandleUpdateCommandLine(updateParameters,updateExit)) return updateExit;
+    serialctl::update::StartupGuard startup;
+    std::wstring startupError;
+    const auto startupAction=startup.Begin(updateParameters,startupError);
+    if (startupAction==serialctl::update::StartupAction::Exit) return 0;
+    if (startupAction==serialctl::update::StartupAction::Failed) {
+        if (updateParameters.rfind(L"--serialctl-update-health",0)!=0)
+            MessageBoxW(nullptr,startupError.c_str(),L"SerialCtl",MB_OK | MB_ICONERROR);
+        return 1;
     }
 #endif
     QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
@@ -209,8 +242,9 @@ int main(int argc, char** argv) {
     const bool smoke=args.contains("--verify-qt-startup");
     const int dataOption=args.indexOf("--data-dir");
     if (smoke && dataOption<0) return 2;
-    if (dataOption>=0) {
-        const QFileInfo root(args.value(dataOption+1));
+    const auto dataOverride=dataOption>=0 ? args.value(dataOption+1) : qEnvironmentVariable("SERIALCTL_QT_DATA_DIR");
+    if (dataOption>=0 || !dataOverride.isEmpty()) {
+        const QFileInfo root(dataOverride);
         if (!root.isAbsolute() || QDir(root.filePath()).isRoot() || !QDir().mkpath(root.filePath())) return 2;
         app.setProperty("serialctlAppData",root.absoluteFilePath());
     }
@@ -297,6 +331,16 @@ int main(int argc, char** argv) {
     if (engine.rootObjects().isEmpty())
         return 1;
     auto* root = engine.rootObjects().first();
+#ifdef SERIALCTL_QT_EMBEDDED_TERMINAL_HOST
+    auto* mainWindow=qobject_cast<QQuickWindow*>(root);
+    if (!mainWindow || !mainWindow->isVisible()) return 3;
+    bool acknowledged=false;
+    QObject::connect(mainWindow,&QQuickWindow::frameSwapped,&app,[&]{
+        if (acknowledged) return;
+        acknowledged=true;
+        if (!startup.Confirm(startupError,SERIALCTL_APP_VERSION)) app.exit(1);
+    },Qt::QueuedConnection);
+#endif
 #ifdef Q_OS_WIN
     if (auto* window=qobject_cast<QQuickWindow*>(root); window && app.platformName()==QStringLiteral("windows")) {
         auto updateIcon=[window] {

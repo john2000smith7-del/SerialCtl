@@ -202,7 +202,7 @@ Windows MSVC 构建的三个原生助手使用 /MT、PE 子系统 6.01 和与 Wi
 
 `qt_check_static_layout` 验证静态主程序按旧版根名称运行。临时目录只放 serialctl.exe、原版 plink.exe 与 psftp.exe、VERSION，再加入测试用资源清单及 qt.conf。AI、电源和终端继续以独立子进程运行，但不需要额外部署三个助手。动态构建仍用外置助手。此检查不生成发行包，不等同于干净 Windows 或 Win7 实测。
 
-`python src/qt/QtPackage.py --check-legacy-runtime <Release目录> --static-layout` 用实际运行文件大小核对旧 feed 的目录允许列表和大小限制。只核对文件布局，不创建签名、feed 或升级包；实际升级、健康重启、数据保留、回退和本版继续接收更新另测。
+`python src/qt/QtPackage.py --check-legacy-runtime <Release目录> --static-layout` 用实际运行文件大小核对旧 feed 的目录允许列表和大小限制，不创建签名、feed 或升级包。`qt_update_health` 在本机用临时密钥和独立目录测试原更新事务，确认真实 Qt 主窗口首帧提交、编译版本不符回退，以及更新配置和驱动资料保留。重启后通过 `SERIALCTL_QT_DATA_DIR` 继承隔离的绝对数据路径；普通用户配置不参与。正式 V2 客户端、原签名身份、完整数据迁移和 Qt 后续更新仍需验收。
 
 实验记录：Qt 官方 5.15.2 子模块源码归档的 SHA-256 如下。先在独立工作区使用 MSVC v143 配置并安装 QtBase，再用该安装的 `qmake` 依次构建和安装 QtDeclarative、Qt Quick Controls 2。QtBase 实验另外禁用 OpenGL、ANGLE、OpenSSL 和 ICU，不构建示例及测试。Windows 解包时可省略不参与实验的测试和示例树，避免测试文件长路径。
 
