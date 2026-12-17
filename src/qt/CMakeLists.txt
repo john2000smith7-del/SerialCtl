@@ -104,7 +104,7 @@ if(WIN32)
     file(TO_CMAKE_PATH "${SERIALCTL_TFTP32_BIN}" SERIALCTL_TFTP32_PATH)
     configure_file("${SERIALCTL_SOURCE_DIR}/app/tftp32.rc.in"
                    "${CMAKE_CURRENT_BINARY_DIR}/tftp32.rc" @ONLY)
-    add_executable(serialctl-telnet
+    set(qt_terminal_host_sources
         McpHost.h ../mcp/McpDispatcher.cpp ../mcp/McpProtocol.cpp ../mcp/McpHttpServer.cpp
         BoardEndpoint.h DeviceEndpoint.h ../ai/AiDeviceBridge.cpp ../terminal/TerminalModel.cpp ../power/PowerService.cpp ../logging/OperationAuditLogger.cpp
         KeywordEndpoint.h ../power/PowerKeywordRun.cpp
@@ -118,13 +118,10 @@ if(WIN32)
         ../connections/SharedSerialConnection.cpp ../connections/TestHelperSerial.cpp ../connections/NetworkConnect.cpp
         ../network/GatewayClient.cpp ../network/WebSocket.cpp
         ../app/CommandMacroController.cpp ../app/CommandDocument.cpp
-        "${SERIALCTL_SOURCE_DIR}/connections/PlinkConnection.cpp"
-        "${SERIALCTL_SOURCE_DIR}/connections/QueuedConnection.cpp"
-        "${SERIALCTL_SOURCE_DIR}/connections/PuttyHostKey.cpp"
-        "${SERIALCTL_SOURCE_DIR}/connections/PasswordPipe.cpp"
-        "${SERIALCTL_SOURCE_DIR}/connections/ChildProcess.cpp"
-        "${SERIALCTL_SOURCE_DIR}/xfer/TransferProtocol.cpp"
+        ../connections/PlinkConnection.cpp ../connections/QueuedConnection.cpp ../connections/PuttyHostKey.cpp
+        ../connections/PasswordPipe.cpp ../connections/ChildProcess.cpp ../xfer/TransferProtocol.cpp
     )
+    add_executable(serialctl-telnet ${qt_terminal_host_sources})
     set_target_properties(serialctl-telnet PROPERTIES AUTOMOC OFF)
     target_include_directories(serialctl-telnet PRIVATE ../ai ../mcp ../power ../tftp ../logging ../sftp ../app ../network ../../third_party/json "${SERIALCTL_SOURCE_DIR}/terminal"
         "${SERIALCTL_SOURCE_DIR}/connections"
@@ -171,13 +168,15 @@ if(WIN32)
     qt_configure_native_host(serialctl-ai)
     target_link_libraries(serialctl-ai PRIVATE gdiplus winhttp ws2_32 advapi32 ole32 crypt32 shell32)
     if(SERIALCTL_QT_STATIC_EXPERIMENT)
-        set(qt_embedded_host_sources ${qt_ai_host_sources} ${power_sources})
+        set(qt_embedded_host_sources ${qt_ai_host_sources} ${power_sources} ${qt_terminal_host_sources})
         list(REMOVE_DUPLICATES qt_embedded_host_sources)
+        list(REMOVE_ITEM qt_embedded_host_sources ../terminal/TerminalModel.cpp ../app/CommandDocument.cpp)
         target_sources(serialctl-qt PRIVATE ${qt_embedded_host_sources})
         target_include_directories(serialctl-qt PRIVATE ../ai ../mcp ../sftp ../tftp ../update ../power ../logging
-            ../network ../platform ../connections ../terminal ../app ../../third_party/json)
-        target_compile_definitions(serialctl-qt PRIVATE SERIALCTL_QT_EMBEDDED_AI_HOST=1 SERIALCTL_QT_EMBEDDED_POWER_HOST=1)
-        target_link_libraries(serialctl-qt PRIVATE gdiplus winhttp ws2_32 advapi32 ole32 crypt32 shell32)
+            ../network ../platform ../connections ../terminal ../app ../xfer ../../third_party/json)
+        target_compile_definitions(serialctl-qt PRIVATE SERIALCTL_QT_EMBEDDED_AI_HOST=1 SERIALCTL_QT_EMBEDDED_POWER_HOST=1
+            SERIALCTL_QT_EMBEDDED_TERMINAL_HOST=1)
+        target_link_libraries(serialctl-qt PRIVATE gdiplus winhttp ws2_32 advapi32 ole32 crypt32 shell32 setupapi)
     else()
         add_dependencies(serialctl-qt serialctl-ai serialctl-power)
     endif()
@@ -445,4 +444,12 @@ if(SERIALCTL_QT_TESTS)
     add_test(NAME qt_telnet_loopback COMMAND qt_session_test)
     add_test(NAME qt_session_list COMMAND qt_session_list_test)
     set_tests_properties(qt_telnet_loopback qt_session_list PROPERTIES TIMEOUT 60)
+    if(SERIALCTL_QT_STATIC_EXPERIMENT AND Python3_Interpreter_FOUND)
+        add_test(NAME qt_embedded_terminal_worker COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/EmbeddedTerminalProbe.py" "$<TARGET_FILE:serialctl-qt>"
+            "$<TARGET_FILE:qt_session_test>" "$<TARGET_FILE:qt_session_list_test>"
+            "$<TARGET_FILE:qt_tftp_directory_test>" "$<TARGET_FILE:qt_mcp_test>")
+        set_tests_properties(qt_embedded_terminal_worker PROPERTIES TIMEOUT 100 RUN_SERIAL TRUE
+            LABELS "tier:integration;mod:terminal")
+    endif()
 endif()

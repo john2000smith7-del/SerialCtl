@@ -61,6 +61,7 @@ static bool checkSftpShell() {
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
+    if (app.arguments().size()==2) app.setProperty("serialctlEmbeddedTerminal",app.arguments().at(1));
     if (!checkSftpShell()) return 101;
     QTcpServer server;
     serialctl::qt::TerminalSession session;

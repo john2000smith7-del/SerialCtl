@@ -26,6 +26,8 @@ static bool waitFor(Condition ready, int ms = 10000) {
 
 static bool contains(const TerminalSession* session, const std::wstring& token) {
     const auto& model = session->model();
+    // CMD's variable-length working directory can wrap a token across rows.
+    if (session->cmd()) return model.PlainText(false).find(token)!=std::wstring::npos;
     for (size_t i = 0; i < model.DisplayLineCount(); ++i)
         if (model.LineText(i).find(token) != std::wstring::npos) return true;
     return false;
@@ -35,6 +37,7 @@ static bool contains(const TerminalSession* session, const std::wstring& token) 
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
+    if (app.arguments().size()==2) app.setProperty("serialctlEmbeddedTerminal",app.arguments().at(1));
     QTemporaryDir auditDir;
     if (!auditDir.isValid()) return 1;
     serialctl::qt::AuditStore audit(auditDir.path());
@@ -358,7 +361,11 @@ int main(int argc, char** argv) {
     sessions.select(2);
     CHECK(sessions.current() == cmd && cmd->cmd());
     cmd->cmdKey(Qt::Key_Return, {}, {});
-    CHECK(waitFor([&]{ return contains(cmd, L"QT_SESSION_OK") && cmd->draft().Text().empty(); }));
+    if (!waitFor([&]{ return contains(cmd, L"QT_SESSION_OK") && cmd->draft().Text().empty(); })) {
+        qCritical()<<"CMD bridge output"<<QString::fromStdWString(cmd->model().PlainText(false))
+                   <<"draft"<<QString::fromStdWString(cmd->draft().Text())<<"status"<<cmd->status();
+        return 1;
+    }
     cmd->cmdKey(Qt::Key_Up, {}, {});
     CHECK(cmd->draft().Text() == L"echo QT_SESSION_OK");
     cmd->cmdKey(Qt::Key_Escape, {}, {});

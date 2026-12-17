@@ -1,0 +1,67 @@
+"""Run existing Qt controller regressions with only the static release executables."""
+import os
+import concurrent.futures
+from pathlib import Path
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+
+
+def check_tftp(launcher, root, env):
+    directory = root / "tftp"
+    directory.mkdir()
+    fixture = b"serialctl embedded tftp\x00\xff"
+    (directory / "test.bin").write_bytes(fixture)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        address = probe.getsockname()
+    args = [str(launcher), "--serialctl-terminal-worker", "--tftp",
+            str(directory), address[0], str(address[1])]
+    server = subprocess.Popen(args, cwd=root, env=env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            ready = executor.submit(server.stdout.readline)
+            try:
+                assert ready.result(timeout=8).strip() == b"READY"
+            except concurrent.futures.TimeoutError:
+                server.kill()
+                raise
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+            client.settimeout(5)
+            client.sendto(b"\x00\x01test.bin\x00octet\x00", address)
+            packet, peer = client.recvfrom(1024)
+            assert packet == b"\x00\x03\x00\x01" + fixture, packet
+            client.sendto(b"\x00\x04\x00\x01", peer)
+            for filename in (b"test.bin", b"new.bin"):
+                client.sendto(b"\x00\x02" + filename + b"\x00octet\x00", address)
+                packet, _ = client.recvfrom(1024)
+                assert struct.unpack("!HH", packet[:4]) == (5, 2), packet
+        assert (directory / "test.bin").read_bytes() == fixture
+        assert not (directory / "new.bin").exists()
+        server.stdin.close()
+        assert server.wait(timeout=8) == 0
+        print("PASS embedded TFTP downloads original data and rejects upload and overwrite")
+    finally:
+        if server.poll() is None:
+            server.kill()
+            server.wait()
+
+
+exe, *tests = (Path(arg).resolve() for arg in sys.argv[1:])
+with tempfile.TemporaryDirectory(prefix="qt-embedded-terminal-") as work:
+    root = Path(work)
+    launcher = root / "serialctl.exe"
+    shutil.copyfile(exe, launcher)
+    for name in ("plink.exe", "psftp.exe"):
+        shutil.copyfile(exe.with_name(name), root / name)
+    env = dict(os.environ, TEMP=work, TMP=work, LOCALAPPDATA=work, APPDATA=work,
+               QML_DISABLE_DISK_CACHE="1", QT_FORCE_STDERR_LOGGING="1")
+    for test in tests:
+        program = root / test.name
+        shutil.copyfile(test, program)
+        subprocess.run([str(program), str(launcher)], cwd=root, env=env, check=True, timeout=55)
+    check_tftp(launcher, root, env)

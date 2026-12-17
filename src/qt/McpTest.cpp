@@ -28,6 +28,7 @@ static bool waitUntil(Condition condition) {
 #define CHECK(condition) do { if (!(condition)) { qCritical() << __LINE__ << #condition << mcp.status(); return 1; } } while(false)
 int main(int argc,char** argv) {
     QCoreApplication app(argc,argv);
+    if (app.arguments().size()==2) app.setProperty("serialctlEmbeddedTerminal",app.arguments().at(1));
     QTemporaryDir tmp;
     if (!tmp.isValid()) return 1;
     using namespace serialctl::qt;

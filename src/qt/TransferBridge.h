@@ -20,7 +20,7 @@ class TransferBridge {
             const auto path = request.value("path", "");
             xfer::TransferController::Request task;
             task.connection = connection;
-            // Qt ships the native worker inside the session helper, not serialctl.exe.
+            // The executable hosting this session also contains its transfer worker.
             task.enginePath = ModuleFilePath();
             task.session = 1; // Each helper owns exactly one session.
             task.source = L"Serial";

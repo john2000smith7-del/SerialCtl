@@ -6,6 +6,7 @@
 #include "AiDirectories.h"
 #include <QUuid>
 #include "SessionProtocol.h"
+#include "TerminalHostEntry.h"
 #include <QCoreApplication>
 #include <QDataStream>
 #include <QFileInfo>
@@ -36,7 +37,13 @@ void TerminalSession::setSidebarTab(int tab) {
     emit sidebarTabChanged();
 }
 
+static QString embeddedTerminal() {
+    const auto* app=QCoreApplication::instance();
+    return app ? app->property("serialctlEmbeddedTerminal").toString() : QString{};
+}
+
 static QString helperPath() {
+    if (const auto path=embeddedTerminal(); !path.isEmpty()) return path;
     return QCoreApplication::applicationDirPath() + "/serialctl-telnet.exe";
 }
 
@@ -317,7 +324,7 @@ void TerminalSession::start(const QString& password) {
 
 void TerminalSession::launch(QProcess& process, const QStringList& args) {
 #ifdef _WIN32
-    process.start(helperPath(), args);
+    process.start(helperPath(),embeddedTerminal().isEmpty() ? args : QStringList{QString::fromWCharArray(TerminalWorkerArgument)}+args);
 #else
     process.start(qEnvironmentVariable("SERIALCTL_WINE"), QStringList{helperPath()} + args);
 #endif

@@ -21,6 +21,7 @@ static bool ready(TftpController& panel) {
 #define CHECK(expr) do { if (!(expr)) { qCritical()<<__LINE__<<#expr<<panel.directory()["error"]; return 1; } } while(false)
 int main(int argc,char** argv) {
     QCoreApplication app(argc,argv);
+    if (app.arguments().size()==2) app.setProperty("serialctlEmbeddedTerminal",app.arguments().at(1));
     TftpController panel;
     QTemporaryDir dir;
     CHECK(dir.isValid() && panel.interfaces().contains("127.0.0.1"));

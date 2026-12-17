@@ -40,6 +40,10 @@
 #include "PowerHostEntry.h"
 #include "NetworkConnect.h"
 #endif
+#ifdef SERIALCTL_QT_EMBEDDED_TERMINAL_HOST
+#include "TerminalHostEntry.h"
+#include "XferEngine.h"
+#endif
 #ifdef SERIALCTL_QT_OFFLINE_VOICE
 #include "VoiceController.h"
 #include <shellapi.h>
@@ -132,6 +136,20 @@ int main(int argc, char** argv) {
     {
         int count=0;
         auto* args=CommandLineToArgvW(GetCommandLineW(),&count);
+#ifdef SERIALCTL_QT_EMBEDDED_TERMINAL_HOST
+        if (args && count>=2) {
+            const std::wstring_view mode(args[1]);
+            const bool terminal=mode==serialctl::qt::TerminalWorkerArgument;
+            if (terminal || mode==serialctl::qt::CmdBridgeArgument || mode==serialctl::xfer::XferEngineArgument) {
+                const bool pipes=GetFileType(GetStdHandle(STD_INPUT_HANDLE))==FILE_TYPE_PIPE &&
+                                 GetFileType(GetStdHandle(STD_OUTPUT_HANDLE))==FILE_TYPE_PIPE;
+                const int result=pipes && (terminal || count==2)
+                    ? serialctl::qt::RunTerminalWorker(count-terminal,args+terminal) : 2;
+                LocalFree(args);
+                return result;
+            }
+        }
+#endif
 #ifdef SERIALCTL_QT_EMBEDDED_POWER_HOST
         if (args && count>=2 && std::wstring_view(args[1])==serialctl::qt::PowerWorkerArgument) {
             const bool pipes=GetFileType(GetStdHandle(STD_INPUT_HANDLE))==FILE_TYPE_PIPE &&
@@ -158,6 +176,9 @@ int main(int argc, char** argv) {
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
     QQuickWindow::setSceneGraphBackend(QStringLiteral("software"));
     QApplication app(argc, argv);
+#ifdef SERIALCTL_QT_EMBEDDED_TERMINAL_HOST
+    app.setProperty("serialctlEmbeddedTerminal",app.applicationFilePath());
+#endif
     qmlRegisterUncreatableType<serialctl::qt::TerminalSession>("SerialCtl", 1, 0, "TerminalSession", "Owned by main");
     qmlRegisterType<serialctl::qt::TerminalView>("SerialCtl", 1, 0, "TerminalView");
 

@@ -200,9 +200,9 @@ Windows MSVC 构建的三个原生助手使用 /MT、PE 子系统 6.01 和与 Wi
 
 静态 Windows 实验包含原有离线语音录制和固定 Whisper 模型。录制期间在所属会话的输入框顶部显示转写预览，不修改草稿；结束录制时清除预览，最终转写插入当前可编辑草稿，不会发送给 AI。切换会话、离开页面、提交草稿或转写时再次点击麦克风可取消。动态构建不包含这个模型。合成的 16 kHz 单声道 WAV 已验证静态工作者实际转写；尚未运行物理麦克风或 Win7 语音验收。Whisper 和模型许可须随正式部署审查。
 
-`qt_check_static_layout` 先运行上述 PE 门槛，再在构建目录内建立独立临时目录，只复制四个运行 EXE，添加测试专用 `qt.conf` 和资源清单，隔离 SDK 搜索路径并核验资源、QML 首帧。静态主程序通过私有管道启动自身的 AI 和电源工作者模式，保持独立进程和原授权，不再部署单独的 `serialctl-ai.exe` 或 `serialctl-power.exe`；动态版和独立测试仍使用原助手。回归覆盖无外置 AI 助手时的附件、项目经验、Git 状态及工作区权限，以及无外置电源助手时的默认锁定、拒绝连接和 localhost 解析。Windows 本机桌面此前已使用离线 ACP 夹具验证连接。此检查不生成发行包，不等同于干净 Windows 或 Win7 实测。静态普通传输面板此前在本机账号和隔离数据目录验证了 65539 字节回环下载、切页不中断、拒绝上传和覆盖，真实板卡未运行。
+`qt_check_static_layout` 验证静态主程序按旧版根名称运行。临时目录只放 serialctl.exe、原版 plink.exe 与 psftp.exe、VERSION，再加入测试用资源清单及 qt.conf。AI、电源和终端继续以独立子进程运行，但不需要额外部署三个助手。动态构建仍用外置助手。此检查不生成发行包，不等同于干净 Windows 或 Win7 实测。
 
-`python src/qt/QtPackage.py --check-legacy-runtime <Release目录>` 读取实际静态运行文件，并复用正式 feed 工具的允许列表和大小限制。它只输出布局报告，不创建签名、feed 或升级包。当前六个运行程序合计约 48 MiB，单文件和总大小均未超限；即使把主程序名和 VERSION 投影为旧客户端要求的布局，三个 Qt 助手仍不在允许列表内。旧版实际升级及健康重启仍须另测；此命令仅用来提前识别格式障碍。
+`python src/qt/QtPackage.py --check-legacy-runtime <Release目录> --static-layout` 用实际运行文件大小核对旧 feed 的目录允许列表和大小限制。只核对文件布局，不创建签名、feed 或升级包；实际升级、健康重启、数据保留、回退和本版继续接收更新另测。
 
 实验记录：Qt 官方 5.15.2 子模块源码归档的 SHA-256 如下。先在独立工作区使用 MSVC v143 配置并安装 QtBase，再用该安装的 `qmake` 依次构建和安装 QtDeclarative、Qt Quick Controls 2。QtBase 实验另外禁用 OpenGL、ANGLE、OpenSSL 和 ICU，不构建示例及测试。Windows 解包时可省略不参与实验的测试和示例树，避免测试文件长路径。
 

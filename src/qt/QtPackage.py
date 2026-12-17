@@ -15,7 +15,7 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 PROGRAMS = ("serialctl-qt.exe", "serialctl-telnet.exe", "serialctl-power.exe", "serialctl-ai.exe")
-STATIC_PROGRAMS = PROGRAMS[:2]
+STATIC_PROGRAMS = PROGRAMS[:1]
 PUTTY = ("plink.exe", "psftp.exe")
 REQUIRED = ("Qt5Core.dll", "Qt5Gui.dll", "Qt5Widgets.dll", "Qt5Network.dll", "Qt5Qml.dll",
             "Qt5Quick.dll", "Qt5QuickControls2.dll", "platforms/qwindows.dll", "QtQuick.2/qmldir",
@@ -85,13 +85,19 @@ def check_static_layout(build, scratch):
     scratch.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="static-layout-", dir=scratch) as work:
         stage = Path(work)
-        for name in STATIC_PROGRAMS + PUTTY:
+        exe = stage / "serialctl.exe"
+        shutil.copyfile(build / STATIC_PROGRAMS[0], exe)
+        shutil.copyfile(ROOT / "VERSION", stage / "VERSION")
+        for name in PUTTY:
             shutil.copyfile(build / name, stage / name)
+        policy = runpy.run_path(str(ROOT / "tools/new_update_feed.py"))
+        findings = legacy_layout_findings({path.name: path.stat().st_size for path in stage.iterdir()}, policy)
+        if not valid_legacy_layout(findings):
+            raise ValueError(findings)
         # A colocated qt.conf overrides the SDK prefix compiled into the static Qt library.
         (stage / "qt.conf").write_text("[Paths]\nPrefix=.\nPlugins=.\nQml2Imports=.\n", encoding="ascii")
         manifest = stage / "embedded.json"
         write_json(manifest, inventory())
-        exe = stage / PROGRAMS[0]
         probe(exe, manifest, packaged=True)
         probe_startup(exe, stage / "data", "offscreen")
         print("PASS static resource inventory and first frame without an SDK on PATH or a deployed QML/plugin tree")
@@ -110,6 +116,11 @@ def legacy_layout_findings(files, policy):
     }
 
 
+def valid_legacy_layout(findings):
+    return not (findings["missing_required"] or findings["not_in_update_allowlist"] or
+                findings["invalid_file_sizes"] or findings["total_bytes"] > findings["total_limit_bytes"])
+
+
 def check_legacy_runtime(build, static_layout=False):
     """Inspect the actual runtime files; do not construct a feed or modify a binary."""
     policy = runpy.run_path(str(ROOT / "tools/new_update_feed.py"))
@@ -123,8 +134,7 @@ def check_legacy_runtime(build, static_layout=False):
     renamed = legacy_layout_findings(projected, policy)
     print(json.dumps({"scope": "unsigned runtime file inventory only", "static_layout": static_layout,
                       "actual": findings, "with_legacy_root_name_and_version": renamed}, indent=2))
-    return not (findings["missing_required"] or findings["not_in_update_allowlist"] or
-                findings["invalid_file_sizes"] or findings["total_bytes"] > findings["total_limit_bytes"])
+    return valid_legacy_layout(renamed if static_layout else findings)
 
 
 def architecture(path):
@@ -245,7 +255,7 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path)
     parser.add_argument("--check-static-layout", type=Path, metavar="BUILD_DIR")
     parser.add_argument("--check-legacy-runtime", type=Path, metavar="BUILD_DIR")
-    parser.add_argument("--static-layout", action="store_true", help="inspect the static runtime layout without standalone AI and power workers")
+    parser.add_argument("--static-layout", action="store_true", help="check the static runtime projected onto the legacy root name and VERSION")
     parser.add_argument("--check-deployed-startup", type=Path, metavar="DEPLOYED_DIR")
     parser.add_argument("--scratch", type=Path)
     args = parser.parse_args()

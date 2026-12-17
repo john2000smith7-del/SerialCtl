@@ -16,6 +16,7 @@
 #include "SerialPorts.h"
 #include "CmdConnection.h"
 #include "CmdConsoleBridge.h"
+#include "TerminalHostEntry.h"
 #include "QueuedConnection.h"
 #include "PlinkConnection.h"
 #include "TerminalDecoder.h"
@@ -356,12 +357,10 @@ static int openSsh(wchar_t** args) {
 }
 
 #include "McpHost.h"
-int main() {
-    int count = 0;
-    auto args = CommandLineToArgvW(GetCommandLineW(), &count);
-    if (!args) return 2;
+int serialctl::qt::RunTerminalWorker(int count, wchar_t** args) {
+    if (count<2) return 2;
     if (count == 2 && std::wstring(args[1]) == xfer::XferEngineArgument) return xfer::RunXferEngineWorker();
-    if (count == 2 && std::wstring(args[1]) == L"--serialctl-cmd-bridge")
+    if (count == 2 && std::wstring(args[1]) == CmdBridgeArgument)
         return RunCmdConsoleBridge();
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
@@ -408,7 +407,6 @@ int main() {
     if (count == 2 && std::wstring(args[1]) == L"--ports") return listPorts();
     if (count == 8 && std::wstring(args[1]) == L"--serial") return openSerial(args);
     if (count == 2 && std::wstring(args[1]) == L"--cmd") {
-        LocalFree(args);
         return run(std::make_unique<CmdConnection>(), true);
     }
     if (count != 5) return 2;
@@ -421,7 +419,17 @@ int main() {
     if (WSAStartup(MAKEWORD(2, 2), &startup)) return 1;
     const int result = run(std::make_unique<PlinkConnection>(args[1], static_cast<unsigned short>(port),
                                                               cols, rows, PlinkConnection::Protocol::Telnet));
-    LocalFree(args);
     WSACleanup();
     return result;
 }
+
+#ifndef SERIALCTL_QT_EMBEDDED_TERMINAL_HOST
+int main() {
+    int count=0;
+    auto args=CommandLineToArgvW(GetCommandLineW(),&count);
+    if (!args) return 2;
+    const int result=serialctl::qt::RunTerminalWorker(count,args);
+    LocalFree(args);
+    return result;
+}
+#endif
