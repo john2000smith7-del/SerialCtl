@@ -132,7 +132,9 @@ int main(int argc, char** argv) {
     QApplication::setFont(uiFont);
     QCoreApplication::setApplicationName("SerialCtl");
     const auto args=app.arguments();
+    const bool smoke=args.contains("--verify-qt-startup");
     const int dataOption=args.indexOf("--data-dir");
+    if (smoke && dataOption<0) return 2;
     if (dataOption>=0) {
         const QFileInfo root(args.value(dataOption+1));
         if (!root.isAbsolute() || QDir(root.filePath()).isRoot() || !QDir().mkpath(root.filePath())) return 2;
@@ -214,6 +216,14 @@ int main(int argc, char** argv) {
     if (engine.rootObjects().isEmpty())
         return 1;
     auto* root = engine.rootObjects().first();
+    if (smoke) {
+        auto* window=qobject_cast<QQuickWindow*>(root);
+        if (!window || !window->isVisible()) return 3;
+        QObject::connect(window,&QQuickWindow::frameSwapped,&app,[&app]{ app.exit(0); },Qt::QueuedConnection);
+        QTimer::singleShot(10000,&app,[&app]{ app.exit(4); });
+        window->update();
+        return app.exec();
+    }
     QObject::connect(&app, &QCoreApplication::aboutToQuit, root, [&settings,root,initial] {
         for (auto it = initial.cbegin(); it != initial.cend(); ++it)
             settings.setValue(it.key(), root->property(it.key().toLatin1().constData()));

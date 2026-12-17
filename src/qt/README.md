@@ -12,7 +12,7 @@
 - 命令笔记支持编辑、Ctrl+S 保存、Ctrl+O 导入、拖放单个文件及导出。Windows 使用原 %APPDATA%/SerialCtl/command-notebook.txt，首次读取兼容 commands.txt。文件读写调用原 CommandDocument。测试时在隔离账号下运行，Linux 可指定独立 XDG_DATA_HOME。
 - Ctrl+Enter 或运行按钮提交当前行或选区覆盖的完整行。右键运行按钮持续发送，再次点击可停止后续提交。持续发送仅对本次计划有效，切换会话或断线即停止。双击命令正文只运行所在行，双击行尾空白不发送。右上角的更多菜单可关闭双击运行，也可选择四档间隔，默认 500 ms。这两项保存在命令笔记同目录的 qt-notebook.ini。提交只表示写入队列，设备执行情况以终端回显为准。每个辅助进程绑定一个会话，调用原 CommandSelection、CommandMacroController 和 QueuedConnection。Qt 计时器接到下一步请求后才开始计时，断开后清除定时器。沿用 Telnet 默认 UTF-8 和 CR。
 - [功能差距及验收清单](MIGRATION.md) 区分已接入功能、待迁移页面和实机验证。
-- 本机账号做界面冒烟可用 `serialctl-qt.exe --data-dir <工作区内绝对路径>`。这只重定向 Qt 的应用数据、设置、审计和命令笔记，不隔离注册表、SSH 凭据、主机信任或真实设备。测试时再将 `TEMP` / `TMP` 指向工作区并设置 `QML_DISABLE_DISK_CACHE=1`。涉及真实账号设置或设备状态的测试仍按原有隔离要求执行。
+- 本机账号做界面冒烟可用 `serialctl-qt.exe --data-dir <工作区内绝对路径>`。这只重定向 Qt 的应用数据、设置、审计和命令笔记，不隔离注册表、SSH 凭据、主机信任或真实设备。测试时再将 `TEMP` / `TMP` 指向工作区并设置 `QML_DISABLE_DISK_CACHE=1`。涉及真实账号设置或设备状态的测试仍按原有隔离要求执行。`qt_startup_frame` 使用独立数据目录和离屏平台，从 QML 主窗口等到首帧；不代替桌面实拍。
 
 ## 终端快捷键
 
@@ -185,6 +185,20 @@ cmake --build build/qt --config Release --target qt_candidate
 qt_candidate 在空目录收集 serialctl-qt.exe、serialctl-telnet.exe、serialctl-power.exe、serialctl-ai.exe 和同架构 plink.exe、psftp.exe，校验 PuTTY 及随包许可文件。调用所选 Qt 套件的 windeployqt 部署运行库和 QML 模块。测试助手与本地用户数据不从构建目录复制。内置图集随主程序编译，用户另行安装的外置动画包不在候选包内。
 
 Windows MSVC 构建的三个原生助手使用 /MT、PE 子系统 6.01 和与 Win32 主程序相同的固定 YY-Thunks 包。打包前 `qt_check_native_hosts` 使用仓库原有检查器核对 x64、PE 头、精确 DLL 导入和禁止项。该检查不覆盖 Qt GUI 和 Qt DLL，更不等同于 Win7 实机或升级验收。
+
+### Windows 静态 Qt 实验
+
+`-DSERIALCTL_QT_STATIC_EXPERIMENT=ON` 仅接受 Windows MSVC 静态 Qt SDK。SDK 应使用匹配工具集以 `-static -static-runtime` 构建 Release 版，提供 QtBase、QtDeclarative 和 Qt Quick Controls 2。实验为主程序启用 /MT、YY-Thunks 和 GUI 子系统 6.01，扫描并链接当前 QML 的静态插件。静态 SDK 与动态候选使用不同构建目录；实验模式不生成 `qt_candidate`，也不替换原版更新入口。编译选项不是兼容性证据：最终程序仍须检查完整 PE 导入、实际加载 QML、运行 Win7 SP1，并解决依赖许可和旧版签名迁移，再进入交付流程。
+
+对静态主程序可执行 `cmake --build <静态构建目录> --config Release --target qt_check_static_gui`。它使用现有仓库检查器核对 GUI 和助手的精确 DLL 导入、动态 CRT、API-set 和 PE 头。静态构建禁用自动导入的硬件场景图插件，否则即使应用使用 CPU 渲染，也可能直接导入 D3D12。验证失败不能作为 Win7 兼容证据。
+
+实验记录：Qt 官方 5.15.2 子模块源码归档的 SHA-256 如下。先在独立工作区使用 MSVC v143 配置并安装 QtBase，再用该安装的 `qmake` 依次构建和安装 QtDeclarative、Qt Quick Controls 2。QtBase 实验另外禁用 OpenGL、ANGLE、OpenSSL 和 ICU，不构建示例及测试。Windows 解包时可省略不参与实验的测试和示例树，避免测试文件长路径。
+
+| 源码归档 | SHA-256 |
+| --- | --- |
+| `qtbase-everywhere-src-5.15.2.tar.xz` | `909fad2591ee367993a75d7e2ea50ad4db332f05e1c38dd7a5a274e156a4e0f8` |
+| `qtdeclarative-everywhere-src-5.15.2.tar.xz` | `c600d09716940f75d684f61c5bdaced797f623a86db1627da599027f6c635651` |
+| `qtquickcontrols2-everywhere-src-5.15.2.tar.xz` | `671b6ce5f4b8ecc94db622d5d5fb29ef4ff92819be08e5ea55bfcab579de8919` |
 
 打包时使用隔离的 Qt 搜索路径启动候选程序，按 embedded.json 检查内嵌源文件的 SHA-256、解码图片、编译主 QML 组件。该检查不会创建业务窗口。生成 build/qt/candidates 下的 unsigned.zip 后逐项回读核对 sha256.json。解压后可执行 `./serialctl-qt.exe --verify-qt-resources ./embedded.json`，返回 0 表示资源核验通过。哈希清单用于检查内容一致性，不能验证发布者身份。
 

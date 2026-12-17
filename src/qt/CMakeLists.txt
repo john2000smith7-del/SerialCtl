@@ -2,6 +2,15 @@ cmake_minimum_required(VERSION 3.20)
 project(SerialCtlQt LANGUAGES CXX)
 
 find_package(Qt5 5.15 REQUIRED COMPONENTS Core Gui Qml Quick Widgets Network)
+option(SERIALCTL_QT_STATIC_EXPERIMENT "Build the Windows Qt application with a static Qt 5.15 SDK" OFF)
+if(SERIALCTL_QT_STATIC_EXPERIMENT)
+    get_target_property(qt_core_kind Qt5::Core TYPE)
+    if(NOT WIN32 OR NOT MSVC OR NOT qt_core_kind STREQUAL "STATIC_LIBRARY")
+        message(FATAL_ERROR "The Qt static experiment requires Windows MSVC and a static Qt SDK")
+    endif()
+    find_package(Qt5QmlImportScanner REQUIRED)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -68,6 +77,13 @@ if(WIN32)
     endfunction()
     set_target_properties(serialctl-qt PROPERTIES WIN32_EXECUTABLE ON)
     target_compile_definitions(serialctl-qt PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0601)
+    if(SERIALCTL_QT_STATIC_EXPERIMENT)
+        target_sources(serialctl-qt PRIVATE "${qt_thunks_object}")
+        target_link_options(serialctl-qt PRIVATE "/SUBSYSTEM:WINDOWS,6.01")
+        qt5_import_plugins(serialctl-qt INCLUDE Qt5::QWindowsIntegrationPlugin Qt5::QOffscreenIntegrationPlugin
+            EXCLUDE_BY_TYPE scenegraph)
+        qt5_import_qml_plugins(serialctl-qt PATH_TO_SCAN "${CMAKE_CURRENT_SOURCE_DIR}/qml")
+    endif()
     enable_language(RC)
     set(SERIALCTL_TFTP32_BIN "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/tftpd32/tftp32.exe")
     if(NOT EXISTS "${SERIALCTL_TFTP32_BIN}")
@@ -155,9 +171,17 @@ if(WIN32)
                 -Directory "$<TARGET_FILE_DIR:serialctl-telnet>" -Verifier "${qt_native_verifier}"
             DEPENDS serialctl-telnet serialctl-power serialctl-ai
             VERBATIM)
+        if(SERIALCTL_QT_STATIC_EXPERIMENT)
+            add_custom_target(qt_check_static_gui
+                COMMAND "${qt_powershell}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File
+                    "${CMAKE_CURRENT_SOURCE_DIR}/VerifyNativeHosts.ps1"
+                    -Directory "$<TARGET_FILE_DIR:serialctl-qt>" -Verifier "${qt_native_verifier}" -StaticGui
+                DEPENDS serialctl-qt qt_check_native_hosts
+                VERBATIM)
+        endif()
     endif()
     find_package(Python3 3.8 QUIET COMPONENTS Interpreter)
-    if(Python3_Interpreter_FOUND)
+    if(Python3_Interpreter_FOUND AND NOT SERIALCTL_QT_STATIC_EXPERIMENT)
         get_target_property(qt_qmake Qt5::qmake IMPORTED_LOCATION)
         get_filename_component(qt_bin "${qt_qmake}" DIRECTORY)
         add_custom_target(qt_candidate
@@ -179,6 +203,9 @@ endif()
 option(SERIALCTL_QT_TESTS "Build Qt integration tests" OFF)
 if(SERIALCTL_QT_TESTS)
     enable_testing()
+    add_test(NAME qt_startup_frame COMMAND serialctl-qt --verify-qt-startup --data-dir "${CMAKE_CURRENT_BINARY_DIR}/startup-smoke-data")
+    set_tests_properties(qt_startup_frame PROPERTIES TIMEOUT 25
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QML_DISABLE_DISK_CACHE=1")
     if(WIN32)
         add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
     endif()
