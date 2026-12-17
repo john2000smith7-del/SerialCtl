@@ -72,7 +72,8 @@ Item {
             }
             MenuSeparator {}
             Repeater {
-                model: [100, 500, 1500, 5000]
+                model: [100, 500, 1500, 5000].indexOf(notebook.interval) >= 0 ? [100, 500, 1500, 5000] :
+                       [notebook.interval, 100, 500, 1500, 5000].sort(function(a, b) { return a-b })
                 MenuItem {
                     text: "发送间隔 " + modelData + " ms"
                     checkable: true

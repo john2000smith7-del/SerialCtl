@@ -1,5 +1,6 @@
 #include "PackageCheck.h"
 #include "AppData.h"
+#include "LegacyUiPreferences.h"
 #include "GitChanges.h"
 #include "McpController.h"
 #include "AuditStore.h"
@@ -313,13 +314,17 @@ int main(int argc, char** argv) {
     engine.rootContext()->setContextProperty(QStringLiteral("uiFontFamily"), family);
     engine.rootContext()->setContextProperty("terminalKeys", &keys);
     QVariantMap initial;
+    const auto legacy=serialctl::qt::legacyUiPreferences(data);
+    const auto preference=[&](const QString& key,const QVariant& fallback) {
+        return settings.value(key,legacy.value(key,fallback));
+    };
     for (auto key : {"timestamps", "rightPaste", "collapsed", "leftCollapsed", "aiCollapsed", "powerCollapsed"})
-        initial.insert(key, settings.value(key, key == QStringLiteral("timestamps") || key == QStringLiteral("rightPaste")).toBool());
-    initial.insert("themeMode", qBound(0, settings.value("themeMode", 0).toInt(), 2));
-    initial.insert("preferredLeft", qBound(178, settings.value("preferredLeft", 178).toInt(), 360));
-    initial.insert("preferredWidth", qBound(260, settings.value("preferredWidth", 348).toInt(), 650));
-    initial.insert("aiRatio", qBound(0.2, settings.value("aiRatio", 0.5).toDouble(), 0.8));
-    initial.insert("powerRatio", qBound(0.2, settings.value("powerRatio", 0.5).toDouble(), 0.8));
+        initial.insert(key, preference(key, key == QStringLiteral("timestamps") || key == QStringLiteral("rightPaste")).toBool());
+    initial.insert("themeMode", qBound(0, preference("themeMode", 0).toInt(), 2));
+    initial.insert("preferredLeft", qBound(178, preference("preferredLeft", 178).toInt(), 360));
+    initial.insert("preferredWidth", qBound(260, preference("preferredWidth", 348).toInt(), 650));
+    initial.insert("aiRatio", qBound(0.2, preference("aiRatio", 0.5).toDouble(), 0.8));
+    initial.insert("powerRatio", qBound(0.2, preference("powerRatio", 0.5).toDouble(), 0.8));
     for (auto key : {"petEnabled","petFollow","petOpening","petTopmost"})
         initial.insert(key, settings.value(key,true).toBool());
     for (auto key : {"petDesktop","petRoam"}) initial.insert(key,settings.value(key,false).toBool());

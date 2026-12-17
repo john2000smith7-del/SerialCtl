@@ -7,12 +7,13 @@
 #include <QUuid>
 #ifdef Q_OS_WIN
 #include "CommandDocument.h"
+#include <windows.h>
 #endif
 
 namespace serialctl::qt {
 
 static bool validInterval(int value) {
-    return value == 100 || value == 500 || value == 1500 || value == 5000;
+    return value >= 1 && value <= 60000;
 }
 
 void Notebook::setDoubleClickRun(bool enabled) {
@@ -39,8 +40,16 @@ void Notebook::saveOptions() {
 Notebook::Notebook(const QString& directory) : directory_(directory) {
     QDir dir(directory);
     QSettings settings(dir.filePath("qt-notebook.ini"), QSettings::IniFormat);
-    doubleClickRun_ = settings.value("DoubleClickRun", true).toBool();
-    const int interval = settings.value("IntervalMs").toInt();
+    bool legacyDoubleClick = true;
+    int legacyInterval = 500;
+#ifdef Q_OS_WIN
+    const auto legacyPath = QDir::toNativeSeparators(dir.absoluteFilePath("settings.ini")).toStdWString();
+    legacyDoubleClick = GetPrivateProfileIntW(L"Commands", L"DoubleClickRun", 1, legacyPath.c_str()) != 0;
+    legacyInterval = int(qBound(1u, static_cast<unsigned>(GetPrivateProfileIntW(
+        L"Commands", L"IntervalMs", 500, legacyPath.c_str())), 60000u));
+#endif
+    doubleClickRun_ = settings.value("DoubleClickRun", legacyDoubleClick).toBool();
+    const int interval = settings.value("IntervalMs", legacyInterval).toInt();
     if (validInterval(interval)) interval_ = interval;
     path_ = dir.filePath("command-notebook.txt");
     QString source = dir.exists("command-notebook.txt") ? path_ : dir.filePath("commands.txt");

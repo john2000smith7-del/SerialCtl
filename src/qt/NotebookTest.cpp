@@ -1,4 +1,5 @@
 #include "Notebook.h"
+#include "LegacyUiPreferences.h"
 #include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
@@ -63,5 +64,29 @@ int main(int argc, char** argv) {
     auto backups = QDir(dir.path()).entryList({"*.bak"}, QDir::Files);
     CHECK(backups.size() == 1 && read(dir.filePath(backups.first())) == "\xff");
     CHECK(read(path) == read(output.toLocalFile()));
+#ifdef Q_OS_WIN
+    QTemporaryDir profile;
+    CHECK(profile.isValid());
+    const auto win32 = profile.filePath("settings.ini");
+    const QByteArray preferences("[Commands]\r\nDoubleClickRun=0\r\nIntervalMs=2375\r\n"
+        "[Theme]\r\nMode=0\r\n[Terminal]\r\nTimestamp=0\r\n"
+        "[Layout]\r\nSavedDpi=120\r\nRightPanelWidth=500\r\nLeftPanelCollapsed=1\r\n"
+        "AiMonitorRatio=650\r\nAiMonitorCollapsed=1\r\n");
+    CHECK(write(win32, preferences));
+    CHECK(write(profile.filePath("command-notebook.txt"), "echo old notebook\r\n"));
+    Notebook migrated(profile.path());
+    CHECK(!migrated.doubleClickRun() && migrated.interval()==2375 && !migrated.dirty());
+    CHECK(migrated.text()=="echo old notebook\n");
+    CHECK(!QFile::exists(profile.filePath("qt-notebook.ini")));
+    const auto ui=serialctl::qt::legacyUiPreferences(profile.path());
+    CHECK(ui["themeMode"].toInt()==2 && !ui["timestamps"].toBool());
+    CHECK(ui["preferredWidth"].toInt()==400 && ui["leftCollapsed"].toBool());
+    CHECK(ui["aiRatio"].toDouble()==0.65 && ui["aiCollapsed"].toBool());
+    migrated.setInterval(1500);
+    migrated.setDoubleClickRun(true);
+    Notebook preferred(profile.path());
+    CHECK(preferred.interval()==1500 && preferred.doubleClickRun());
+    CHECK(read(win32)==preferences && read(profile.filePath("command-notebook.txt"))=="echo old notebook\r\n");
+#endif
     return 0;
 }
