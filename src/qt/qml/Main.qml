@@ -5,6 +5,11 @@ import SerialCtl 1.0
 
 ApplicationWindow {
     id: root
+    readonly property bool updateReady: !!startupUpdate && startupUpdate.ready
+    Connections {
+        target: startupUpdate
+        function onNotice(message) { statusPopup.show(message) }
+    }
     property bool discardOnClose: false
     onClosing: {
         if (boardTest.fullRun) {
@@ -174,7 +179,7 @@ ApplicationWindow {
         }
     }
     property bool busy: terminalSession.connected || terminalSession.connecting
-    readonly property bool narrow: width < 840
+    readonly property bool narrow: width < (updateReady ? 1000 : 840)
     readonly property int expanded: boardVisible || liveMonitor ? Math.max(260,Math.min(width-left.width-308,
         Math.round((width-left.width-48)*(boardVisible ? boardRatio : aiVisible ? aiRatio : powerRatio)))) :
         Math.max(260, Math.min(preferredWidth, width-left.width-448))
@@ -308,7 +313,7 @@ ApplicationWindow {
     Image {
         x: toolbar.x + toolbar.width + 12
         y: 17
-        width: Math.min(246, Math.max(0, root.width - x - 156))
+        width: Math.min(246, Math.max(0, root.width - x - (root.updateReady ? 276 : 156)))
         height: 38
         visible: theme.christmas && width >= 84
         source: "qrc:/art/garland.png"
@@ -320,9 +325,16 @@ ApplicationWindow {
         y: 26
         width: 39
         height: 20
-        visible: theme.christmas && x > toolbar.x + toolbar.width + 30
+        visible: theme.christmas && !root.updateReady && x > toolbar.x + toolbar.width + 30
         source: "qrc:/art/holly.png"
         mipmap: true
+    }
+    Tool {
+        x: root.width - width - 92; y: 18; height: 36
+        width: root.narrow ? 36 : 118
+        visible: root.updateReady && x > toolbar.x + toolbar.width + 8
+        primary: true; label: "更新并重启"; compact: root.narrow; glyph: 24
+        onClicked: startupUpdate.install()
     }
     Tool {
         x: root.width - 84

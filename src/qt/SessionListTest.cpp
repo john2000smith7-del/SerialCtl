@@ -121,7 +121,7 @@ int main(int argc, char** argv) {
     }
     QTcpServer server;
     CHECK(server.listen(QHostAddress::LocalHost));
-    CHECK(!sessions.busy() && sessions.selected() == -1);
+    CHECK(!sessions.busy() && sessions.updateIdle() && sessions.selected() == -1);
     {
         TerminalSession detached, other;
         CHECK(detached.sidebarTab()==TerminalSession::Commands && !detached.sftpAvailable());
@@ -350,6 +350,7 @@ int main(int argc, char** argv) {
     sessions.openCmd();
     auto* cmd = sessions.current();
     CHECK(waitFor([&]{ return cmd->connected(); }));
+    CHECK(!sessions.updateIdle());
     CHECK(!act(cmd,"rename","name").isEmpty());
     CHECK(cmd->encoding() == 3 && cmd->ending() == 2);
     CHECK(!cmd->setTextOptions(0, 1, false));

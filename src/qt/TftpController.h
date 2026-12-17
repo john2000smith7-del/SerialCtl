@@ -123,6 +123,7 @@ public:
     void reserveBoard(bool value) { reserved_=value; }
     bool busy() const { return busy_; }
     bool listening() const { return listening_; }
+    bool updateIdle() const { return worker_.state()==QProcess::NotRunning && listing_.state()==QProcess::NotRunning; }
     QString status() const { return status_; }
     Q_INVOKABLE QString browse() {
         return QFileDialog::getExistingDirectory(nullptr, tr("选择 TFTP 下载目录"));

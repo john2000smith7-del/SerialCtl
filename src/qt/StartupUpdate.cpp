@@ -1,0 +1,103 @@
+#include "StartupUpdate.h"
+#include "UpdateClient.h"
+#include "UpdateInstaller.h"
+#include <QApplication>
+#include <QMessageBox>
+#include <QMetaObject>
+#include <QFileInfo>
+#include <chrono>
+#include <memory>
+
+namespace serialctl::qt {
+namespace {
+void removeStage(const std::filesystem::path& path) {
+    if (path.empty()) return;
+    std::error_code ignored;
+    std::filesystem::remove_all(path,ignored);
+}
+struct PendingStage {
+    std::filesystem::path path;
+    ~PendingStage() { removeStage(path); }
+};
+}
+
+StartupUpdate::~StartupUpdate() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cancel_=true;
+    }
+    condition_.notify_all();
+    if (worker_.joinable()) worker_.join();
+    discard();
+}
+
+void StartupUpdate::discard() {
+    removeStage(stage_);
+    stage_.clear();
+}
+
+void StartupUpdate::start(std::filesystem::path executable,std::string version) {
+    if (worker_.joinable() || _wcsicmp(executable.filename().c_str(),L"serialctl.exe")!=0 ||
+        !QFileInfo(QString::fromStdWString((executable.parent_path()/L"update.ini").wstring())).isFile()) return;
+    version_=std::move(version);
+    try {
+        worker_=std::thread([this, executable=std::move(executable)] {
+            const auto delay=std::chrono::milliseconds(GetTickCount64()%15001);
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                if (condition_.wait_for(lock,delay,[this]{return cancel_.load();})) return;
+            }
+            update::UpdateCallbacks callbacks;
+            callbacks.confirm=[this](const std::string& next) {
+                QMetaObject::invokeMethod(this,[this, next=QString::fromStdString(next)] {
+                    auto* prompt=new QMessageBox(QMessageBox::Question,tr("SerialCtl 更新"),
+                        tr("发现新版本 %1。是否下载？").arg(next),QMessageBox::Yes | QMessageBox::No);
+                    prompt->setTextFormat(Qt::PlainText);
+                    prompt->setDefaultButton(QMessageBox::No);
+                    prompt->setAttribute(Qt::WA_DeleteOnClose);
+                    connect(this,&QObject::destroyed,prompt,&QWidget::close);
+                    connect(prompt,&QDialog::finished,this,[this](int result){
+                        {
+                            std::lock_guard<std::mutex> lock(mutex_);
+                            answer_=result==QMessageBox::Yes;
+                        }
+                        condition_.notify_all();
+                    });
+                    prompt->open();
+                },Qt::QueuedConnection);
+                std::unique_lock<std::mutex> lock(mutex_);
+                condition_.wait(lock,[this]{return cancel_.load() || answer_.has_value();});
+                return !cancel_.load() && answer_.value_or(false);
+            };
+            auto result=update::CheckAndStage(executable,version_,cancel_,callbacks);
+            auto pending=std::make_shared<PendingStage>();
+            pending->path.swap(result.stagingDirectory);
+            QMetaObject::invokeMethod(this,[this,pending,status=result.status,message=std::move(result.message)] {
+                if (status==update::UpdateStatus::Ready) {
+                    stage_.swap(pending->path);
+                    emit changed();
+                } else if (status==update::UpdateStatus::Failed) emit notice(QString::fromStdWString(message));
+            },Qt::QueuedConnection);
+        });
+    } catch (const std::exception&) {
+        emit notice(tr("无法启动自动更新检查"));
+    }
+}
+
+void StartupUpdate::install() {
+    if (!ready()) return;
+    if (!idle || !idle()) {
+        emit notice(tr("请先保存命令笔记，并关闭活动连接、服务和任务，再更新重启。"));
+        return;
+    }
+    std::wstring error;
+    if (update::LaunchUpdateWorker(stage_,version_,error)) {
+        stage_.clear();
+        QCoreApplication::quit();
+        return;
+    }
+    discard();
+    emit changed();
+    emit notice(tr("更新安装未启动：%1").arg(QString::fromStdWString(error)));
+}
+}

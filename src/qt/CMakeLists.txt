@@ -171,7 +171,8 @@ if(WIN32)
         set(qt_embedded_host_sources ${qt_ai_host_sources} ${power_sources} ${qt_terminal_host_sources})
         list(REMOVE_DUPLICATES qt_embedded_host_sources)
         list(REMOVE_ITEM qt_embedded_host_sources ../terminal/TerminalModel.cpp ../app/CommandDocument.cpp)
-        list(APPEND qt_embedded_host_sources ../update/UpdateInstaller.cpp)
+        list(APPEND qt_embedded_host_sources StartupUpdate.cpp StartupUpdate.h ../update/UpdateInstaller.cpp
+            ../update/UpdateClient.cpp ../update/UpdateArchive.cpp ../update/UpdateInflate.cpp)
         target_sources(serialctl-qt PRIVATE ${qt_embedded_host_sources})
         target_include_directories(serialctl-qt PRIVATE ../ai ../mcp ../sftp ../tftp ../update ../power ../logging
             ../network ../platform ../connections ../terminal ../app ../xfer ../../third_party/json)
@@ -465,5 +466,11 @@ if(SERIALCTL_QT_TESTS)
             "$<TARGET_FILE:serialctl-qt>" "${qt_version}")
         set_tests_properties(qt_update_health PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE
             LABELS "tier:desktop_full;mod:update")
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME qt_update_startup_check COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/StartupUpdateProbe.py" "$<TARGET_FILE:serialctl-qt>")
+            set_tests_properties(qt_update_startup_check PROPERTIES TIMEOUT 40 RUN_SERIAL TRUE
+                LABELS "tier:desktop_full;mod:update")
+        endif()
     endif()
 endif()

@@ -45,6 +45,7 @@
 #include "TerminalHostEntry.h"
 #include "XferEngine.h"
 #include "UpdateInstaller.h"
+#include "StartupUpdate.h"
 #include "Win32Helpers.h"
 #endif
 #ifdef SERIALCTL_QT_OFFLINE_VOICE
@@ -289,7 +290,21 @@ int main(int argc, char** argv) {
 #ifdef SERIALCTL_QT_OFFLINE_VOICE
     serialctl::qt::VoiceController voice;
 #endif
+#ifdef SERIALCTL_QT_EMBEDDED_TERMINAL_HOST
+    serialctl::qt::StartupUpdate updates;
+    updates.idle=[&] {
+        return !QApplication::activeModalWidget() && !QWidget::mouseGrabber() && !GetCapture() &&
+            sessions.updateIdle() && !ai.count() && !gitChanges.busy() && power.updateIdle() &&
+            !board.fullRun() && !board.pending() && !board.state()["running"].toBool() &&
+            !mcp.active() && tftp.updateIdle() && !notebook.dirty() && !voice.busy();
+    };
+#endif
     QQmlApplicationEngine engine;
+#ifdef SERIALCTL_QT_EMBEDDED_TERMINAL_HOST
+    engine.rootContext()->setContextProperty("startupUpdate",&updates);
+#else
+    engine.rootContext()->setContextProperty("startupUpdate",QVariant::fromValue(static_cast<QObject*>(nullptr)));
+#endif
 #ifdef SERIALCTL_QT_OFFLINE_VOICE
     engine.rootContext()->setContextProperty("offlineVoice", &voice);
 #else
@@ -343,7 +358,9 @@ int main(int argc, char** argv) {
     QObject::connect(mainWindow,&QQuickWindow::frameSwapped,&app,[&]{
         if (acknowledged) return;
         acknowledged=true;
-        if (!startup.Confirm(startupError,SERIALCTL_APP_VERSION)) app.exit(1);
+        if (!startup.Confirm(startupError,SERIALCTL_APP_VERSION)) { app.exit(1); return; }
+        if (startup.ShouldCheckForUpdate() && !smoke && !qEnvironmentVariableIsSet("SERIALCTL_QT_DATA_DIR"))
+            updates.start(QCoreApplication::applicationFilePath().toStdWString(),SERIALCTL_APP_VERSION);
     },Qt::QueuedConnection);
 #endif
 #ifdef Q_OS_WIN

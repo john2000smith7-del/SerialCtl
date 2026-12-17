@@ -53,6 +53,7 @@ public:
     TerminalSession* current() { return items_.value(selected_, &empty_); }
     int selected() const { return selected_; }
     bool busy() const;
+    bool updateIdle() const;
     QVariantList monitorTargets() const {
         QVariantList result{QVariantMap{{"label",tr("选择实时终端…")},{"target",QVariant::fromValue(static_cast<QObject*>(nullptr))}}};
         for (auto* item:items_) if (item->connected())

@@ -202,6 +202,15 @@ bool SessionList::busy() const {
     return false;
 }
 
+bool SessionList::updateIdle() const {
+    if (scanning_ || discovery_ || historyProcess_.state()!=QProcess::NotRunning ||
+        sharing.active() || sharing.pending() || sharing.exporting()) return false;
+    for (auto* item:findChildren<TerminalSession*>(QString(),Qt::FindDirectChildrenOnly))
+        if (!item->canReconnect() || item->running() || item->transferring() || item->logging() ||
+            item->tracing() || item->exporting()) return false;
+    return !empty_.exporting();
+}
+
 TerminalSession* SessionList::append() {
     auto* item = new TerminalSession(this);
     item->resize(current()->model().Columns(), current()->model().Rows());

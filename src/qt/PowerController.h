@@ -213,6 +213,8 @@ public:
     }
     QVariantMap state() const { return reply_["state"].toObject().toVariantMap(); }
     bool authorized() const { return reply_["authorized"].toBool(); }
+    bool updateIdle() const { return worker_.state()==QProcess::NotRunning && !pending() && !cardLive() &&
+        !card()["warning"].toBool(); }
     bool remote() const { return reply_["remote"].toBool(); }
     QVariantMap selfTest() const { return reply_["selfTest"].toObject().toVariantMap(); }
     bool pending() const { return reply_["selfTest"].toObject()["running"].toBool() || (bound_ && !started_) || submitting_ || reply_["pending"].toBool(); }
