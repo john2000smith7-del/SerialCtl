@@ -42,13 +42,19 @@ int main(int argc,char** argv) {
     manager.setProxy(QNetworkProxy::NoProxy);
     QNetworkRequest request(QUrl(mcp.endpoint()));
     request.setHeader(QNetworkRequest::ContentTypeHeader,"application/json");
+    int httpStatus=0;
+    auto post = [&](const QJsonDocument& payload) {
+        httpStatus=0;
+        auto* reply = manager.post(request,payload.toJson(QJsonDocument::Compact));
+        if (!waitUntil([&]{ return reply->isFinished(); })) return QJsonDocument{};
+        httpStatus=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        reply->deleteLater();
+        return QJsonDocument::fromJson(reply->readAll());
+    };
     auto rpc = [&](QString method,QString name={}, QJsonObject args={}) {
         QJsonObject message{{"jsonrpc","2.0"},{"method",method},{"id",1}};
         if (!name.isEmpty()) message["params"]=QJsonObject{{"name",name},{"arguments",args}};
-        auto* reply = manager.post(request,QJsonDocument(message).toJson(QJsonDocument::Compact));
-        if (!waitUntil([&]{ return reply->isFinished(); })) return QJsonObject{};
-        reply->deleteLater();
-        return QJsonDocument::fromJson(reply->readAll()).object();
+        return post(QJsonDocument(message)).object();
     };
     auto call = [&](QString name) {
         const auto content = rpc("tools/call",name)["result"].toObject()["content"].toArray();
@@ -62,6 +68,13 @@ int main(int argc,char** argv) {
     names.sort();
     const QStringList expected{"app.health","app.service_status","app.status","session.list","session.ports"};
     CHECK(names==expected);
+    const QJsonObject listEntry{{"jsonrpc","2.0"},{"method","tools/list"},{"id",10}};
+    const QJsonObject denied{{"jsonrpc","2.0"},{"method","tools/call"},{"id",11},
+                             {"params",QJsonObject{{"name","session.switch"}}}};
+    const QJsonArray batch{listEntry,denied,QJsonObject{{"jsonrpc","2.0"},{"method","notifications/initialized"}},42};
+    CHECK(post(QJsonDocument(batch)).object().contains("error") && httpStatus==400);
+    CHECK(post(QJsonDocument(QJsonArray{})).object().contains("error"));
+    CHECK(rpc("fixture.unsupported")["error"].toObject()["code"]==-32601);
     auto checkStatus = [&] {
         const auto status = call("app.service_status");
         return status["serviceRunning"]==true && status["autoStart"]==false && status["readOnly"]==true &&

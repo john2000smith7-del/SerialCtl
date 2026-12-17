@@ -61,6 +61,8 @@ inline int runMcp(unsigned short port) {
                 return McpProtocol::MakeErrorResponse(id,ErrPermissionDenied,"Qt read-only listener").dump();
             if (params->contains("arguments") && (!params->at("arguments").is_object() || !params->at("arguments").empty()))
                 return McpProtocol::MakeErrorResponse(id,ErrInvalidParams,"No arguments accepted").dump();
+        } else if (method==req.end() || (*method!="initialize" && *method!="ping" && *method!="notifications/initialized")) {
+            return McpProtocol::MakeErrorResponse(id,ErrMethodNotFound,"Unsupported Qt MCP method").dump();
         }
         return dispatcher.Dispatch(ip,body);
     };
