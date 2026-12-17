@@ -25,6 +25,10 @@
 #include <QPainter>
 #include <QFileInfo>
 #include <QDir>
+#ifdef Q_OS_WIN
+#include "../app/resource.h"
+#include <windows.h>
+#endif
 #ifdef SERIALCTL_QT_OFFLINE_VOICE
 #include "VoiceController.h"
 #include <shellapi.h>
@@ -240,6 +244,23 @@ int main(int argc, char** argv) {
     if (engine.rootObjects().isEmpty())
         return 1;
     auto* root = engine.rootObjects().first();
+#ifdef Q_OS_WIN
+    if (auto* window=qobject_cast<QQuickWindow*>(root); window && app.platformName()==QStringLiteral("windows")) {
+        auto updateIcon=[window] {
+            const auto hwnd=reinterpret_cast<HWND>(window->winId());
+            const auto resource=MAKEINTRESOURCEW(window->color().lightness()<128 ? IDI_APP_ICON : IDI_APP_ICON_LIGHT);
+            const auto module=GetModuleHandleW(nullptr);
+            for (const bool small : {false,true}) {
+                const auto icon=LoadImageW(module,resource,IMAGE_ICON,
+                    GetSystemMetrics(small ? SM_CXSMICON : SM_CXICON),
+                    GetSystemMetrics(small ? SM_CYSMICON : SM_CYICON),LR_SHARED);
+                if (icon) SendMessageW(hwnd,WM_SETICON,small ? ICON_SMALL : ICON_BIG,reinterpret_cast<LPARAM>(icon));
+            }
+        };
+        QObject::connect(window,&QQuickWindow::colorChanged,window,updateIcon);
+        updateIcon();
+    }
+#endif
     if (smoke) {
         auto* window=qobject_cast<QQuickWindow*>(root);
         if (!window || !window->isVisible()) return 3;

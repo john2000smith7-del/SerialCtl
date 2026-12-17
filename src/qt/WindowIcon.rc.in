@@ -1,0 +1,4 @@
+#include "@SERIALCTL_SOURCE_DIR@/app/resource.h"
+
+IDI_APP_ICON ICON "@SERIALCTL_SOURCE_DIR@/app/assets/serialctl.ico"
+IDI_APP_ICON_LIGHT ICON "@SERIALCTL_SOURCE_DIR@/app/assets/serialctl-light.ico"
