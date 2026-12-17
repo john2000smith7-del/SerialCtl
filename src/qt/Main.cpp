@@ -119,6 +119,7 @@ int main(int argc, char** argv) {
     }
 #endif
     QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
+    QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
     QQuickWindow::setSceneGraphBackend(QStringLiteral("software"));
     QApplication app(argc, argv);
     qmlRegisterUncreatableType<serialctl::qt::TerminalSession>("SerialCtl", 1, 0, "TerminalSession", "Owned by main");

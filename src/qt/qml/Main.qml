@@ -809,6 +809,7 @@ ApplicationWindow {
                         label: modelData
                         selected: sidePanel.tab === index
                         enabled: index!==1 || sftpPane.online
+                        opacity: enabled ? 1 : 0.5
                         onClicked: {
                             root.terminalSession.sidebarTab = index
                             if (index === 0) notes.focusEditor()

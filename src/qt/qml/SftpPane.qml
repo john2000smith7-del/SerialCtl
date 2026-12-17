@@ -133,12 +133,6 @@ Item {
         if (n < 1048576) return (n / 1024).toFixed(1) + " KB"
         return (n / 1048576).toFixed(1) + " MB"
     }
-    Text {
-        anchors.centerIn: parent
-        visible: !online
-        text: "请先连接 SSH 会话"
-        color: theme.muted
-    }
     Item {
         anchors.fill: parent
         visible: online && !transfers

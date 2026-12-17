@@ -383,9 +383,17 @@ Item {
     }
     Rectangle {
         id: editor; width: Math.min(820,parent.width-30); anchors.horizontalCenter: parent.horizontalCenter
-        height: Math.max(48,Math.min(144,prompt.contentHeight+24))
+        height: Math.max(48,Math.min(144,prompt.contentHeight+24)) + voicePreview.height
         anchors.bottom: parent.bottom; anchors.bottomMargin: 23
         radius: height>48 ? 18 : 24; color: theme.panel; border.color: theme.border
+        Text {
+            id: voicePreview
+            x: 16; y: 6; width: parent.width-32; height: text.length ? 24 : 0
+            visible: height>0
+            text: page.voiceOwned && offlineVoice.recording ? offlineVoice.preview : ""
+            verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; textFormat: Text.PlainText
+            font.family: uiFontFamily; font.pixelSize: 13; color: theme.muted
+        }
         DropArea {
             anchors.fill: parent; enabled: page.acceptsFiles
             onDropped: if (drop.hasUrls) { assistantChat.addImages(drop.urls); drop.acceptProposedAction() }
@@ -430,7 +438,7 @@ Item {
         ScrollView {
             id: inputScroll
             anchors.fill: parent; anchors.leftMargin: 43; anchors.rightMargin: 74
-            anchors.topMargin: 8; anchors.bottomMargin: 8; clip: true
+            anchors.topMargin: 8+voicePreview.height; anchors.bottomMargin: 8; clip: true
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
             TextArea {
                 id: prompt; width: inputScroll.availableWidth; padding: 6
