@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import struct
 import subprocess
@@ -91,6 +92,36 @@ def check_static_layout(build, scratch):
         print("PASS static resource inventory and first frame without an SDK on PATH or a deployed QML/plugin tree")
 
 
+def legacy_layout_findings(files, policy):
+    allowed = set(policy["ALLOWED_FILES"])
+    required = set(policy["REQUIRED_FILES"])
+    return {
+        "missing_required": sorted(required - files.keys()),
+        "not_in_update_allowlist": sorted(files.keys() - allowed),
+        "invalid_file_sizes": sorted(name for name, size in files.items()
+                                     if not 0 < size <= policy["MAX_FILE_BYTES"]),
+        "total_bytes": sum(files.values()),
+        "total_limit_bytes": policy["MAX_TOTAL_BYTES"],
+    }
+
+
+def check_legacy_runtime(build):
+    """Inspect the actual runtime files; do not construct a feed or modify a binary."""
+    policy = runpy.run_path(str(ROOT / "tools/new_update_feed.py"))
+    runtime = {name: (build / name).stat().st_size for name in PROGRAMS + PUTTY}
+    findings = legacy_layout_findings(runtime, policy)
+    # Even if a later packaging design adopts the legacy launcher name and
+    # includes VERSION, the separately launched Qt workers remain required.
+    projected = dict(runtime)
+    projected["serialctl.exe"] = projected.pop("serialctl-qt.exe")
+    projected["VERSION"] = (ROOT / "VERSION").stat().st_size
+    renamed = legacy_layout_findings(projected, policy)
+    print(json.dumps({"scope": "unsigned static runtime file inventory only",
+                      "actual": findings, "with_legacy_root_name_and_version": renamed}, indent=2))
+    return not (findings["missing_required"] or findings["not_in_update_allowlist"] or
+                findings["invalid_file_sizes"] or findings["total_bytes"] > findings["total_limit_bytes"])
+
+
 def architecture(path):
     with path.open("rb") as stream:
         if stream.read(2) != b"MZ":
@@ -165,6 +196,13 @@ def package(build, deploy, output):
 
 
 def check(exe):
+    policy = runpy.run_path(str(ROOT / "tools/new_update_feed.py"))
+    baseline = {name: 1 for name in policy["REQUIRED_FILES"]}
+    assert not legacy_layout_findings(baseline, policy)["missing_required"]
+    invalid = legacy_layout_findings({"serialctl-qt.exe": 1, "serialctl-ai.exe": 0}, policy)
+    assert "serialctl.exe" in invalid["missing_required"]
+    assert invalid["not_in_update_allowlist"] == ["serialctl-ai.exe", "serialctl-qt.exe"]
+    assert invalid["invalid_file_sizes"] == ["serialctl-ai.exe"]
     with tempfile.TemporaryDirectory() as work:
         manifest = Path(work) / "embedded.json"
         data = inventory()
@@ -200,13 +238,17 @@ if __name__ == "__main__":
     parser.add_argument("--deploy", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--check-static-layout", type=Path, metavar="BUILD_DIR")
+    parser.add_argument("--check-legacy-runtime", type=Path, metavar="BUILD_DIR")
     parser.add_argument("--scratch", type=Path)
     args = parser.parse_args()
     if args.check:
         check(args.check.resolve())
+    elif args.check_legacy_runtime:
+        raise SystemExit(0 if check_legacy_runtime(args.check_legacy_runtime.resolve()) else 1)
     elif args.check_static_layout and args.scratch:
         check_static_layout(args.check_static_layout.resolve(), args.scratch.resolve())
     elif args.build and args.deploy and args.output:
         package(args.build.resolve(), args.deploy.resolve(), args.output.resolve())
     else:
-        parser.error("Supply --check EXE, --check-static-layout DIR --scratch DIR, or --build DIR --deploy WINDEPLOYQT --output DIR")
+        parser.error("Supply --check EXE, --check-legacy-runtime DIR, --check-static-layout DIR --scratch DIR, "
+                     "or --build DIR --deploy WINDEPLOYQT --output DIR")
