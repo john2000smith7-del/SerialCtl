@@ -31,6 +31,7 @@
         <file>qml/SftpPane.qml</file>
         <file>qml/SerialTransferPane.qml</file>
         <file>qml/TftpPane.qml</file>
+        <file>qml/TransferProgress.qml</file>
         <file>qml/PowerPane.qml</file>
         <file>qml/PowerRules.qml</file>
         <file>qml/Icon.qml</file>

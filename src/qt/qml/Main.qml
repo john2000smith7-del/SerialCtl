@@ -762,6 +762,25 @@ ApplicationWindow {
             function onTerminalSessionChanged() { sidePanel.sftpQueue=false }
         }
         readonly property int tab: root.boardVisible ? 5 : root.liveMonitor ? -1 : terminalTab
+        readonly property var transferJobs: {
+            const jobs=[]
+            if (tab===1) {
+                const rows=root.terminalSession.sftp.tasks || []
+                const row=rows.find(function(item){ return item.state===1 }) || rows[rows.length-1]
+                if (row) jobs.push({title:(row.upload ? "上传 · " : "下载 · ")+row.name,
+                    done:row.state===2 ? Math.max(1,row.total) : row.bytes,
+                    total:row.state===2 ? Math.max(1,row.total) : row.total, failed:row.state===3})
+            } else if (tab===2) {
+                const rows=tftp.progress.transfers || []
+                for (const row of rows) jobs.push({title:"TFTP · "+(row.name || "下载"), done:row.sent, total:row.total})
+                const serial=root.terminalSession.transfer
+                if (serial.busy || serial.success) jobs.push({title:"串口传输",
+                    done:serial.success ? Math.max(1,serial.bytes) : serial.bytes,
+                    total:serial.success ? Math.max(1,serial.bytes) : serial.total})
+                if (!jobs.length && tftp.progress.unknown) jobs.push({title:"TFTP · 传输状态未知"})
+            }
+            return jobs
+        }
         x: root.width - width - 12
         y: left.y
         width: Math.round(root.expanded + (48 - root.expanded) * root.progress)
@@ -812,7 +831,7 @@ ApplicationWindow {
                 y: 38
                 visible: sidePanel.tab === 2
                 width: parent.width
-                height: parent.height - y
+                height: Math.max(0,progressBar.y-y-8)
                 Rectangle {
                     id: tftpFrame
                     width: parent.width; height: Math.min(328, Math.floor((parent.height-8)*0.54))
@@ -839,7 +858,17 @@ ApplicationWindow {
                 visible: sidePanel.tab === 1 && online
                 transfers: sidePanel.sftpQueue
                 width: parent.width
-                height: parent.height - y
+                height: Math.max(0,progressBar.y-y-8)
+            }
+            TransferProgress {
+                id: progressBar
+                anchors.bottom: parent.bottom; width: parent.width
+                visible: sidePanel.tab===2 || (sidePanel.tab===1 && sftpPane.online)
+                jobs: sidePanel.transferJobs
+                queueMode: sidePanel.tab===1
+                onQueueRequested: sidePanel.sftpQueue=!sidePanel.sftpQueue
+                Connections { target: root; function onTerminalSessionChanged() { progressBar.cursor=0 } }
+                Connections { target: sidePanel; function onTabChanged() { progressBar.cursor=0 } }
             }
         }
         Tool {
