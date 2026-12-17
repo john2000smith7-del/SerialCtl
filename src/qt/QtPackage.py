@@ -47,7 +47,7 @@ def write_json(path, data):
     path.write_bytes(json.dumps(data, sort_keys=True, indent=2).encode() + b"\n")
 
 
-def probe(exe, manifest, *, packaged=False, expected=0):
+def probe_environment(exe, packaged):
     env = os.environ.copy()
     env.pop("SERIALCTL_PET_PACKS_DIR", None)
     env["QML_DISABLE_DISK_CACHE"] = "1"
@@ -59,10 +59,36 @@ def probe(exe, manifest, *, packaged=False, expected=0):
                                        os.environ["SystemRoot"]])
     elif os.name != "nt":
         env["QT_QPA_PLATFORM"] = "offscreen"
+    return env
+
+
+def probe(exe, manifest, *, packaged=False, expected=0):
     result = subprocess.run([str(exe), "--verify-qt-resources", str(manifest)],
-                            env=env, cwd=manifest.parent, timeout=45)
+                            env=probe_environment(exe, packaged), cwd=manifest.parent, timeout=45)
     if result.returncode != expected:
         raise RuntimeError(f"Resource check returned {result.returncode}, expected {expected}")
+
+
+def check_static_layout(build, scratch):
+    if os.name != "nt":
+        raise RuntimeError("Windows is required for the static layout probe")
+    scratch.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="static-layout-", dir=scratch) as work:
+        stage = Path(work)
+        for name in PROGRAMS + PUTTY:
+            shutil.copyfile(build / name, stage / name)
+        # A colocated qt.conf overrides the SDK prefix compiled into the static Qt library.
+        (stage / "qt.conf").write_text("[Paths]\nPrefix=.\nPlugins=.\nQml2Imports=.\n", encoding="ascii")
+        manifest = stage / "embedded.json"
+        write_json(manifest, inventory())
+        exe = stage / PROGRAMS[0]
+        probe(exe, manifest, packaged=True)
+        env = probe_environment(exe, True)
+        env["QT_QPA_PLATFORM"] = "offscreen"
+        env["QT_FORCE_STDERR_LOGGING"] = "1"
+        subprocess.run([str(exe), "--verify-qt-startup", "--data-dir", str(stage / "data")],
+                       env=env, cwd=stage, timeout=25, check=True)
+        print("PASS static resource inventory and first frame without an SDK on PATH or a deployed QML/plugin tree")
 
 
 def architecture(path):
@@ -173,10 +199,14 @@ if __name__ == "__main__":
     parser.add_argument("--build", type=Path)
     parser.add_argument("--deploy", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--check-static-layout", type=Path, metavar="BUILD_DIR")
+    parser.add_argument("--scratch", type=Path)
     args = parser.parse_args()
     if args.check:
         check(args.check.resolve())
+    elif args.check_static_layout and args.scratch:
+        check_static_layout(args.check_static_layout.resolve(), args.scratch.resolve())
     elif args.build and args.deploy and args.output:
         package(args.build.resolve(), args.deploy.resolve(), args.output.resolve())
     else:
-        parser.error("Supply --check EXE or --build DIR --deploy WINDEPLOYQT --output DIR")
+        parser.error("Supply --check EXE, --check-static-layout DIR --scratch DIR, or --build DIR --deploy WINDEPLOYQT --output DIR")

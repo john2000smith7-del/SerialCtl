@@ -194,6 +194,12 @@ if(WIN32)
         if(TARGET qt_check_native_hosts)
             add_dependencies(qt_candidate qt_check_native_hosts)
         endif()
+    elseif(Python3_Interpreter_FOUND AND SERIALCTL_QT_STATIC_EXPERIMENT)
+        add_custom_target(qt_check_static_layout
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/QtPackage.py"
+                --check-static-layout "$<TARGET_FILE_DIR:serialctl-qt>" --scratch "${CMAKE_CURRENT_BINARY_DIR}/layout-probe"
+            DEPENDS qt_check_static_gui
+            VERBATIM)
     endif()
 endif()
 if(MSVC)
@@ -324,6 +330,9 @@ if(SERIALCTL_QT_TESTS)
     add_test(NAME qt_terminal_shortcuts COMMAND qt_shortcuts_test)
     add_executable(qt_terminal_view_test TerminalViewTest.cpp TerminalView.cpp TerminalView.h TerminalShortcuts.h RegisterCard.h)
     target_link_libraries(qt_terminal_view_test PRIVATE qt_sessions Qt5::Quick Qt5::Widgets)
+    if(SERIALCTL_QT_STATIC_EXPERIMENT)
+        qt5_import_plugins(qt_terminal_view_test INCLUDE Qt5::QOffscreenIntegrationPlugin EXCLUDE_BY_TYPE scenegraph)
+    endif()
     if(MSVC)
         target_compile_options(qt_terminal_view_test PRIVATE /utf-8)
     endif()

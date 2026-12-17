@@ -192,6 +192,8 @@ Windows MSVC 构建的三个原生助手使用 /MT、PE 子系统 6.01 和与 Wi
 
 对静态主程序可执行 `cmake --build <静态构建目录> --config Release --target qt_check_static_gui`。它使用现有仓库检查器核对 GUI 和助手的精确 DLL 导入、动态 CRT、API-set 和 PE 头。静态构建禁用自动导入的硬件场景图插件，否则即使应用使用 CPU 渲染，也可能直接导入 D3D12。验证失败不能作为 Win7 兼容证据。
 
+`qt_check_static_layout` 先运行上述 PE 门槛，再在构建目录内建立独立临时目录，只复制六个运行 EXE，添加测试专用 `qt.conf` 和资源清单，隔离 SDK 搜索路径并核验资源、QML 首帧。它不生成发行包，也不等同于干净 Windows 或 Win7 实测。Windows v143 静态构建的 23 项已注册用例均通过；首次终端视图用例超时是静态测试目标未带其指定的离屏插件，显式链接后在相同超时设置下复测通过。静态应用普通传输面板已用本机账号和隔离数据目录验证 65539 字节回环下载、切页不中断、拒绝上传和覆盖，真实板卡未运行。
+
 实验记录：Qt 官方 5.15.2 子模块源码归档的 SHA-256 如下。先在独立工作区使用 MSVC v143 配置并安装 QtBase，再用该安装的 `qmake` 依次构建和安装 QtDeclarative、Qt Quick Controls 2。QtBase 实验另外禁用 OpenGL、ANGLE、OpenSSL 和 ICU，不构建示例及测试。Windows 解包时可省略不参与实验的测试和示例树，避免测试文件长路径。
 
 | 源码归档 | SHA-256 |
