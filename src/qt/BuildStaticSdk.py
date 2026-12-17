@@ -83,7 +83,9 @@ def main():
         log = work / (module + ".log")
         with log.open("wb") as output:
             for step in (command, [str(jom), "-j", str(args.jobs)], [str(jom), "install"]):
-                subprocess.run(step, cwd=build, env=env, stdout=output, stderr=subprocess.STDOUT, check=True)
+                result = subprocess.run(step, cwd=build, env=env, stdout=output, stderr=subprocess.STDOUT)
+                if result.returncode:
+                    raise SystemExit(f"{module} failed with exit {result.returncode}; see {log}")
         print(f"Installed {module}; see {log}", flush=True)
     print(f"Qt SDK prefix: {install}")
 
