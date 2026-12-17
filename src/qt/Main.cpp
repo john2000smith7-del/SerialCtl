@@ -27,11 +27,18 @@
 #include <QDir>
 #ifdef Q_OS_WIN
 #include "../app/resource.h"
+#ifdef SERIALCTL_QT_EMBEDDED_POWER_HOST
+#include <winsock2.h>
+#endif
 #include <windows.h>
 #endif
 #ifdef SERIALCTL_QT_EMBEDDED_AI_HOST
 #include "AiHostEntry.h"
 #include <string_view>
+#endif
+#ifdef SERIALCTL_QT_EMBEDDED_POWER_HOST
+#include "PowerHostEntry.h"
+#include "NetworkConnect.h"
 #endif
 #ifdef SERIALCTL_QT_OFFLINE_VOICE
 #include "VoiceController.h"
@@ -125,6 +132,20 @@ int main(int argc, char** argv) {
     {
         int count=0;
         auto* args=CommandLineToArgvW(GetCommandLineW(),&count);
+#ifdef SERIALCTL_QT_EMBEDDED_POWER_HOST
+        if (args && count>=2 && std::wstring_view(args[1])==serialctl::qt::PowerWorkerArgument) {
+            const bool pipes=GetFileType(GetStdHandle(STD_INPUT_HANDLE))==FILE_TYPE_PIPE &&
+                             GetFileType(GetStdHandle(STD_OUTPUT_HANDLE))==FILE_TYPE_PIPE;
+            LocalFree(args);
+            return count==2 && pipes ? serialctl::qt::RunPowerWorker() : 2;
+        }
+        if (args && count>=2 && std::wstring_view(args[1])==serialctl::NetworkResolverArgument) {
+            const int result=count==3 && GetFileType(GetStdHandle(STD_OUTPUT_HANDLE))==FILE_TYPE_PIPE
+                ? serialctl::qt::ResolveWorkerHost(args[2]) : 2;
+            LocalFree(args);
+            return result;
+        }
+#endif
         if (args && count>=2 && std::wstring_view(args[1])==serialctl::ai::VoiceWorkerArgument) {
             const int result=count==4 ? serialctl::ai::RunVoiceWorker(args[2],args[3]) : 1;
             LocalFree(args);

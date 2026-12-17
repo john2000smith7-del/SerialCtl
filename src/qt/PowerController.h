@@ -1,4 +1,5 @@
 #pragma once
+#include "PowerHostEntry.h"
 #include "AuditStore.h"
 #include <QCoreApplication>
 #include <QFileDialog>
@@ -126,6 +127,8 @@ class PowerController : public QObject {
             const auto exe = QCoreApplication::applicationDirPath() + "/serialctl-board-fixture.exe";
 #elif defined(SERIALCTL_QT_POWER_SIM)
             const auto exe = QCoreApplication::applicationDirPath() + "/serialctl-power-sim.exe";
+#elif defined(SERIALCTL_QT_EMBEDDED_POWER_HOST)
+            const auto exe = QCoreApplication::applicationFilePath();
 #else
             const auto exe = QCoreApplication::applicationDirPath() + "/serialctl-power.exe";
 #endif
@@ -133,7 +136,11 @@ class PowerController : public QObject {
             AuditStore::attach(worker_,env,true);
             worker_.setProcessEnvironment(env);
 #ifdef Q_OS_WIN
-            worker_.start(exe, QStringList{});
+            QStringList arguments;
+#ifdef SERIALCTL_QT_EMBEDDED_POWER_HOST
+            arguments << QString::fromWCharArray(PowerWorkerArgument);
+#endif
+            worker_.start(exe, arguments);
 #else
             worker_.start(qEnvironmentVariable("SERIALCTL_WINE"), {exe});
 #endif

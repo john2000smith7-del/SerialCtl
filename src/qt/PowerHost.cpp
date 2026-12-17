@@ -1,5 +1,6 @@
 // One power service per GUI lifetime. Only the existing service decides authorization.
 #include "PowerService.h"
+#include "PowerHostEntry.h"
 #include "BoardBridge.h"
 #include "PowerCycleBridge.h"
 #include "PowerSelfTest.h"
@@ -10,6 +11,7 @@
 #include "Win32Helpers.h"
 #include <iostream>
 #include <set>
+#include <string_view>
 
 namespace serialctl::qt {
 namespace {
@@ -223,12 +225,9 @@ public:
 }
 
 #include "AuditHost.h"
-int main() {
-    int argc = 0;
-    auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    if (argc == 3 && std::wstring(argv[1]) == serialctl::NetworkResolverArgument)
-        return serialctl::RunNetworkResolver(argv[2]);
-    LocalFree(argv);
+int serialctl::qt::ResolveWorkerHost(const wchar_t* host) { return serialctl::RunNetworkResolver(host); }
+
+int serialctl::qt::RunPowerWorker() {
     WSADATA wsa{};
     if (WSAStartup(MAKEWORD(2,2), &wsa)) return 1;
     {
@@ -247,4 +246,19 @@ int main() {
         }
     }
     WSACleanup();
+    return 0;
 }
+
+#ifndef SERIALCTL_QT_EMBEDDED_POWER_HOST
+int main() {
+    int argc = 0;
+    auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv && argc == 3 && std::wstring_view(argv[1]) == serialctl::NetworkResolverArgument) {
+        const int result = serialctl::qt::ResolveWorkerHost(argv[2]);
+        LocalFree(argv);
+        return result;
+    }
+    if (argv) LocalFree(argv);
+    return serialctl::qt::RunPowerWorker();
+}
+#endif

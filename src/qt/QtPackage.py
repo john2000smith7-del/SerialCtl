@@ -15,7 +15,7 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 PROGRAMS = ("serialctl-qt.exe", "serialctl-telnet.exe", "serialctl-power.exe", "serialctl-ai.exe")
-STATIC_PROGRAMS = PROGRAMS[:-1]
+STATIC_PROGRAMS = PROGRAMS[:2]
 PUTTY = ("plink.exe", "psftp.exe")
 REQUIRED = ("Qt5Core.dll", "Qt5Gui.dll", "Qt5Widgets.dll", "Qt5Network.dll", "Qt5Qml.dll",
             "Qt5Quick.dll", "Qt5QuickControls2.dll", "platforms/qwindows.dll", "QtQuick.2/qmldir",
@@ -110,10 +110,10 @@ def legacy_layout_findings(files, policy):
     }
 
 
-def check_legacy_runtime(build, embedded_ai=False):
+def check_legacy_runtime(build, static_layout=False):
     """Inspect the actual runtime files; do not construct a feed or modify a binary."""
     policy = runpy.run_path(str(ROOT / "tools/new_update_feed.py"))
-    programs = STATIC_PROGRAMS if embedded_ai else PROGRAMS
+    programs = STATIC_PROGRAMS if static_layout else PROGRAMS
     runtime = {name: (build / name).stat().st_size for name in programs + PUTTY}
     findings = legacy_layout_findings(runtime, policy)
     # Measure the remaining layout differences without changing the old policy.
@@ -121,7 +121,7 @@ def check_legacy_runtime(build, embedded_ai=False):
     projected["serialctl.exe"] = projected.pop("serialctl-qt.exe")
     projected["VERSION"] = (ROOT / "VERSION").stat().st_size
     renamed = legacy_layout_findings(projected, policy)
-    print(json.dumps({"scope": "unsigned runtime file inventory only", "embedded_ai_layout": embedded_ai,
+    print(json.dumps({"scope": "unsigned runtime file inventory only", "static_layout": static_layout,
                       "actual": findings, "with_legacy_root_name_and_version": renamed}, indent=2))
     return not (findings["missing_required"] or findings["not_in_update_allowlist"] or
                 findings["invalid_file_sizes"] or findings["total_bytes"] > findings["total_limit_bytes"])
@@ -245,14 +245,14 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path)
     parser.add_argument("--check-static-layout", type=Path, metavar="BUILD_DIR")
     parser.add_argument("--check-legacy-runtime", type=Path, metavar="BUILD_DIR")
-    parser.add_argument("--embedded-ai", action="store_true", help="inspect the static runtime layout without the standalone AI fixture")
+    parser.add_argument("--static-layout", action="store_true", help="inspect the static runtime layout without standalone AI and power workers")
     parser.add_argument("--check-deployed-startup", type=Path, metavar="DEPLOYED_DIR")
     parser.add_argument("--scratch", type=Path)
     args = parser.parse_args()
     if args.check:
         check(args.check.resolve())
     elif args.check_legacy_runtime:
-        raise SystemExit(0 if check_legacy_runtime(args.check_legacy_runtime.resolve(), args.embedded_ai) else 1)
+        raise SystemExit(0 if check_legacy_runtime(args.check_legacy_runtime.resolve(), args.static_layout) else 1)
     elif args.check_static_layout and args.scratch:
         check_static_layout(args.check_static_layout.resolve(), args.scratch.resolve())
     elif args.check_deployed_startup and args.scratch:
