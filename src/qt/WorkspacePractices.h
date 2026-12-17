@@ -1,4 +1,5 @@
 #pragma once
+#include "AiHostProcess.h"
 #include <QCoreApplication>
 #include <QFileDialog>
 #include <QJsonDocument>
@@ -136,13 +137,10 @@ public:
         connect(p,&QProcess::readyReadStandardOutput,this,&WorkspacePractices::receive);
         connect(p,&QProcess::errorOccurred,this,[this](QProcess::ProcessError){ fail(); });
         connect(p,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this]{ fail(); });
-        const auto helper=QCoreApplication::applicationDirPath()+"/serialctl-ai.exe";
-#ifdef Q_OS_WIN
-        p->start(helper,{"--practices"});
-#else
+#ifndef Q_OS_WIN
         if (folder.startsWith('/')) folder="Z:"+folder.replace('/','\\');
-        p->start(qEnvironmentVariable("SERIALCTL_WINE"),{helper,"--practices"});
 #endif
+        startAiHost(*p,{"--practices"});
         if (job_) request({{"op","load"},{"root",folder}});
     }
     Q_INVOKABLE void append(QString entry) {

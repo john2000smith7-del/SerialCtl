@@ -1,4 +1,5 @@
 #pragma once
+#include "AiHostProcess.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QJsonArray>
@@ -82,13 +83,10 @@ public:
             notice_=tr("Git 查询超时，请重试");
             emit updated();
         });
-        const auto helper=QCoreApplication::applicationDirPath()+"/serialctl-ai.exe";
-#ifdef Q_OS_WIN
-        process->start(helper,{"--git-changes"});
-#else
+#ifndef Q_OS_WIN
         if (root.startsWith('/')) root="Z:"+root.replace('/','\\');
-        process->start(qEnvironmentVariable("SERIALCTL_WINE"),{helper,"--git-changes"});
 #endif
+        startAiHost(*process,{"--git-changes"});
         const QJsonObject request{{"root",root},{"history",history},{"preview",preview}};
         process->write(QJsonDocument(request).toJson(QJsonDocument::Compact)+'\n');
         process->closeWriteChannel();

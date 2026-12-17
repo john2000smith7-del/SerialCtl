@@ -29,6 +29,10 @@
 #include "../app/resource.h"
 #include <windows.h>
 #endif
+#ifdef SERIALCTL_QT_EMBEDDED_AI_HOST
+#include "AiHostEntry.h"
+#include <string_view>
+#endif
 #ifdef SERIALCTL_QT_OFFLINE_VOICE
 #include "VoiceController.h"
 #include <shellapi.h>
@@ -110,6 +114,13 @@ private:
 };
 
 int main(int argc, char** argv) {
+#ifdef SERIALCTL_QT_EMBEDDED_AI_HOST
+    if (argc>=2 && std::string_view(argv[1])==serialctl::qt::AiWorkerArgument) {
+        if (GetFileType(GetStdHandle(STD_INPUT_HANDLE))!=FILE_TYPE_PIPE ||
+            GetFileType(GetStdHandle(STD_OUTPUT_HANDLE))!=FILE_TYPE_PIPE) return 2;
+        return serialctl::qt::RunAiWorker(argc-2,argv+2);
+    }
+#endif
 #ifdef SERIALCTL_QT_OFFLINE_VOICE
     {
         int count=0;

@@ -12,6 +12,7 @@
 #include "AiRecent.h"
 #include "AiDirectories.h"
 #include "AiWorkspace.h"
+#include "AiHostProcess.h"
 #include "WorkspacePractices.h"
 #include <QFileDialog>
 #include <QThread>
@@ -728,13 +729,8 @@ public:
             if (profile.contains(key)) profile_.insert(key,profile.value(key));
         cwd_=profile.value("cwd").toString();
         requestedModel_=profile.value("model").toString();
-        auto path=QCoreApplication::applicationDirPath()+"/serialctl-ai.exe";
         active_=true;
-#ifdef Q_OS_WIN
-        worker_.start(path,QStringList{});
-#else
-        worker_.start(qEnvironmentVariable("SERIALCTL_WINE"),{path});
-#endif
+        startAiHost(worker_);
         auto msg=QJsonObject::fromVariantMap(profile_);
         if (buildServer && profile_["mode"].toInt()==1) joiningSecret_=secret.toUtf8();
         msg["secret"]=secret;

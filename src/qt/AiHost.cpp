@@ -6,10 +6,12 @@
 #include "RemoteAttachments.h"
 #include "Win32Helpers.h"
 #include "AiLegacyHistory.h"
+#include "AiHostEntry.h"
 #include <condition_variable>
 #include <iostream>
 #include <mutex>
 #include <set>
+#include <string_view>
 
 namespace {
 using namespace serialctl;
@@ -387,10 +389,14 @@ public:
 };
 }
 
-int main(int argc,char** argv) {
-    if (argc==2 && std::string(argv[1])=="--practices") return practicesMain();
-    if (argc==2 && std::string(argv[1])=="--git-changes") return gitMain();
-    if (argc==2 && std::string(argv[1])=="--workspace") return workspaceMain();
+int serialctl::qt::RunAiWorker(int modeCount,char** modes) {
+    if (modeCount==1) {
+        const std::string_view mode(modes[0]);
+        if (mode=="--practices") return practicesMain();
+        if (mode=="--git-changes") return gitMain();
+        if (mode=="--workspace") return workspaceMain();
+    }
+    if (modeCount!=0) return 2;
     Host host;
     std::string line;
     while (std::getline(std::cin,line)) {
@@ -406,4 +412,9 @@ int main(int argc,char** argv) {
             SecureZeroMemory(secret.data(),secret.size());
         }
     }
+    return 0;
 }
+
+#ifndef SERIALCTL_QT_EMBEDDED_AI_HOST
+int main(int argc,char** argv) { return serialctl::qt::RunAiWorker(argc-1,argv+1); }
+#endif

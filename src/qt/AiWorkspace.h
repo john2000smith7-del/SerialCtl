@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QTimer>
+#include "AiHostProcess.h"
 
 namespace serialctl::qt {
 // Isolate filesystem operations from the native chat client's input loop.
@@ -60,12 +61,7 @@ class AiWorkspace : public QObject {
         connect(worker_,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this]{
             fail(tr("工作区组件已退出，操作结果未知，请核对文件"));
         });
-        auto path=QCoreApplication::applicationDirPath()+"/serialctl-ai.exe";
-#ifdef Q_OS_WIN
-        worker_->start(path,QStringList{"--workspace"});
-#else
-        worker_->start(qEnvironmentVariable("SERIALCTL_WINE"),{path,"--workspace"});
-#endif
+        startAiHost(*worker_,{"--workspace"});
         const QJsonObject config{{"root",root_},{"readOnly",level_==1},{"allowExec",level_==3}};
         if (worker_) worker_->write(QJsonDocument(config).toJson(QJsonDocument::Compact)+'\n');
     }

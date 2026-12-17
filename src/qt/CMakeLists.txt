@@ -163,13 +163,22 @@ if(WIN32)
         target_link_libraries(${target} PRIVATE ws2_32 shell32 advapi32 ole32 crypt32)
     endfunction()
     add_power_host(serialctl-power)
-    add_executable(serialctl-ai AiHost.cpp RemoteAttachments.h LocalAttachments.h ../ai/AiAttachment.cpp ../ai/LocalWorkspace.cpp ../ai/CodexClient.cpp ../ai/GatewayAiClient.cpp
+    set(qt_ai_host_sources AiHost.cpp RemoteAttachments.h LocalAttachments.h ../ai/AiAttachment.cpp ../ai/LocalWorkspace.cpp ../ai/CodexClient.cpp ../ai/GatewayAiClient.cpp
         ../mcp/McpProtocol.cpp ../connections/PasswordPipe.cpp ../connections/PuttyHostKey.cpp ../connections/ChildProcess.cpp)
+    add_executable(serialctl-ai ${qt_ai_host_sources})
     set_target_properties(serialctl-ai PROPERTIES AUTOMOC OFF)
     target_include_directories(serialctl-ai PRIVATE ../ai ../mcp ../platform ../connections ../app ../../third_party/json)
     qt_configure_native_host(serialctl-ai)
     target_link_libraries(serialctl-ai PRIVATE gdiplus winhttp ws2_32 advapi32 ole32 crypt32 shell32)
-    add_dependencies(serialctl-qt serialctl-telnet serialctl-power serialctl-ai)
+    if(SERIALCTL_QT_STATIC_EXPERIMENT)
+        target_sources(serialctl-qt PRIVATE ${qt_ai_host_sources})
+        target_include_directories(serialctl-qt PRIVATE ../ai ../mcp ../platform ../connections ../app ../../third_party/json)
+        target_compile_definitions(serialctl-qt PRIVATE SERIALCTL_QT_EMBEDDED_AI_HOST=1)
+        target_link_libraries(serialctl-qt PRIVATE gdiplus winhttp ws2_32 advapi32 ole32 crypt32 shell32)
+    else()
+        add_dependencies(serialctl-qt serialctl-ai)
+    endif()
+    add_dependencies(serialctl-qt serialctl-telnet serialctl-power)
     if(MSVC)
         find_program(qt_powershell NAMES powershell.exe pwsh.exe REQUIRED)
         set(qt_native_verifier "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/verify_win7_binary.ps1")
@@ -263,6 +272,12 @@ if(SERIALCTL_QT_TESTS)
             add_test(NAME qt_local_attachments COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/AttachmentLoopback.py" "$<TARGET_FILE:serialctl-ai>" "$<TARGET_FILE:qt_attachment_fixture>")
             set_tests_properties(qt_local_attachments PROPERTIES TIMEOUT 45)
+            if(SERIALCTL_QT_STATIC_EXPERIMENT)
+                add_test(NAME qt_embedded_ai_worker COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/AttachmentLoopback.py" "$<TARGET_FILE:serialctl-qt>"
+                    "$<TARGET_FILE:qt_attachment_fixture>" --embedded)
+                set_tests_properties(qt_embedded_ai_worker PROPERTIES TIMEOUT 55 LABELS "tier:integration;mod:ai")
+            endif()
             add_test(NAME qt_acp_loopback COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/AcpLoopback.py" "$<TARGET_FILE:qt_ai_test>"
                 "$<TARGET_FILE:serialctl-ai>" "$<TARGET_FILE:qt_attachment_fixture>")
