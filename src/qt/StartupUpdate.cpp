@@ -5,11 +5,25 @@
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QFileInfo>
+#include <QLoggingCategory>
 #include <chrono>
 #include <memory>
 
 namespace serialctl::qt {
 namespace {
+Q_LOGGING_CATEGORY(updateLog, "serialctl.update", QtWarningMsg)
+
+const char* statusName(update::UpdateStatus status) {
+    switch (status) {
+    case update::UpdateStatus::Disabled: return "disabled";
+    case update::UpdateStatus::NoUpdate: return "no-update";
+    case update::UpdateStatus::Ready: return "ready";
+    case update::UpdateStatus::Failed: return "failed";
+    case update::UpdateStatus::Cancelled: return "cancelled";
+    }
+    return "unknown";
+}
+
 void removeStage(const std::filesystem::path& path) {
     if (path.empty()) return;
     std::error_code ignored;
@@ -70,6 +84,7 @@ void StartupUpdate::start(std::filesystem::path executable,std::string version) 
                 return !cancel_.load() && answer_.value_or(false);
             };
             auto result=update::CheckAndStage(executable,version_,cancel_,callbacks);
+            qCInfo(updateLog) << "Update check:" << statusName(result.status);
             auto pending=std::make_shared<PendingStage>();
             pending->path.swap(result.stagingDirectory);
             QMetaObject::invokeMethod(this,[this,pending,status=result.status,message=std::move(result.message)] {
