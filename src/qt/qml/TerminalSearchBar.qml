@@ -60,8 +60,8 @@ Rectangle {
     }
     Row {
         x: parent.width - 102; y: 7
-        Tool { label: "↑"; onClicked: bar.target.stepSearch(-1) }
-        Tool { label: "↓"; onClicked: bar.target.stepSearch(1) }
+        Tool { glyph: 18; hint: "上一个匹配结果"; onClicked: bar.target.stepSearch(-1) }
+        Tool { glyph: 12; hint: "下一个匹配结果"; onClicked: bar.target.stepSearch(1) }
         Tool { glyph: 29; hint: "关闭查找"; onClicked: bar.close() }
     }
 }

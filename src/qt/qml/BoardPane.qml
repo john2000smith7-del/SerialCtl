@@ -84,8 +84,9 @@ Item {
         Row {
             width: parent.width; spacing: 8
             Tool {
-                width: 104; glyph: page.state.running ? 27 : 8
-                label: page.state.running ? (page.state.control===1 || page.state.control===2 ? "继续测试" : "暂停测试") : "选择工序"
+                width: 104; glyph: label === "暂停测试" ? 27 : 8
+                label: !page.state.running ? "选择工序" : page.state.control===1 ? "撤回暂停" :
+                       page.state.control===2 ? "继续测试" : "暂停测试"
                 primary: enabled; enabled: page.state.running ? page.state.control<3 : !page.locked
                 onClicked: page.state.running ? boardTest.togglePause() : stagesMenu.open()
                 Menu {
@@ -124,7 +125,10 @@ Item {
             border.color: step.code===1 ? theme.accent : theme.raised
             Rectangle {
                 x: 8; y: 11; width: 22; height: 22; radius: 11; color: step.code===1 ? theme.accent : theme.raised; border.color: theme.border
-                Text { anchors.centerIn: parent; color: step.code===1 ? "white" : theme.muted; text: String(index+1); font.family: uiFontFamily }
+                Icon { anchors.centerIn: parent; width: 16; height: width; glyph: 15;
+                       tint: theme.dark ? "#30d158" : "#1c893d"; visible: step.code===2 }
+                Text { anchors.centerIn: parent; color: step.code===1 ? "white" : theme.muted; text: String(index+1);
+                       font.family: uiFontFamily; visible: step.code!==2 }
             }
             Text { x: 38; y: step.detail ? 5 : 11; width: parent.width-x-12; elide: Text.ElideRight; color: theme.ink;
                    text: modelData+"  "+(step.state||"待执行"); font.family: uiFontFamily; font.pixelSize: 15 }

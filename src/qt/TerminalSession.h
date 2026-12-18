@@ -35,6 +35,7 @@ class TerminalSession : public QObject {
     Q_PROPERTY(bool available READ available CONSTANT)
     Q_PROPERTY(bool ssh READ ssh NOTIFY stateChanged)
     Q_PROPERTY(bool serial READ serial NOTIFY stateChanged)
+    Q_PROPERTY(bool localSerial READ localSerial NOTIFY stateChanged)
     Q_PROPERTY(bool cmd READ cmd NOTIFY stateChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY stateChanged)
     Q_PROPERTY(bool connecting READ connecting NOTIFY stateChanged)

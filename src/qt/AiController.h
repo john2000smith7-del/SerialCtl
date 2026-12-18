@@ -1,5 +1,6 @@
 #pragma once
 #include <QAbstractListModel>
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -15,6 +16,7 @@
 #include "AiHostProcess.h"
 #include "WorkspacePractices.h"
 #include <QFileDialog>
+#include <QGuiApplication>
 #include <QThread>
 #include <QTimer>
 #include <memory>
@@ -770,6 +772,13 @@ public:
     }
     QVariantList changes() const { return current_<0 ? QVariantList{} : chats_[current_].changes; }
     QVariantList executions() const { return current_<0 ? QVariantList{} : chats_[current_].executions; }
+    Q_INVOKABLE void copyExecutionOutput(int index) const {
+        if (current_<0 || index<0 || index>=chats_[current_].executions.size()) return;
+        const auto record=chats_[current_].executions[index].toMap();
+        auto output=record.value("output").toString();
+        output.replace("\r\n","\n").replace('\r','\n').replace("\n","\r\n");
+        QGuiApplication::clipboard()->setText("$ "+record.value("command").toString()+"\r\n"+output);
+    }
     QString directory() const { return current_<0 ? cwd_ : chats_[current_].directory; }
     Q_INVOKABLE void cancelBrowse() {
         if (browseToken_) requests_.remove(browseToken_);

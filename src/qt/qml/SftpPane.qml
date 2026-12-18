@@ -186,7 +186,7 @@ Item {
                 model: ["上级","刷新","上传","下载"]
                 Tool {
                     width: pane.width / 4
-                    glyph: [33,14,24,23][index]
+                    glyph: [18,14,24,23][index]
                     hint: modelData
                     enabled: index === 1 ? !pane.info.busy : index === 3 ?
                              pane.usable && pane.entries.every(function(e) { return !e.folder }) : pane.ready
@@ -240,9 +240,14 @@ Item {
                 color: highlighted ? theme.accent : hover.containsMouse ? theme.raised : "transparent"
                 property color ink: highlighted ? "white" : theme.ink
                 opacity: entry.safe ? 1 : 0.5
+                Icon {
+                    x: 5; width: 18; height: width; anchors.verticalCenter: parent.verticalCenter
+                    glyph: entry.symlink ? 17 : entry.folder ? 16 : 2
+                    tint: parent.highlighted ? "white" : entry.folder ? theme.accent : theme.muted
+                }
                 Text {
-                    x: 5; width: parent.width * 0.43 - 8; anchors.verticalCenter: parent.verticalCenter
-                    text: entry.name + (entry.folder ? "/" : "")
+                    x: 28; width: Math.max(0, parent.width * 0.43 - x - 3); anchors.verticalCenter: parent.verticalCenter
+                    text: entry.name
                     textFormat: Text.PlainText; elide: Text.ElideMiddle; color: parent.ink
                     font.bold: entry.folder
                 }
@@ -547,7 +552,7 @@ Item {
             color: theme.ink; textFormat: Text.PlainText; text: pane.session.address
         }
         Tool {
-            anchors.right: parent.right; width: 62; label: "清理"
+            anchors.right: parent.right; glyph: 3
             hint: "清理已结束记录"
             enabled: pane.hasFinished; opacity: enabled ? 1 : 0.4
             onClicked: pane.session.fileAction({op:"clear"})

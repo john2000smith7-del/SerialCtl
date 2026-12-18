@@ -162,8 +162,9 @@ Item {
                 ConnectionChoice { id: backend; label: "连接方式"; model: ["本地串口", "远程电源"] }
                 Row {
                     spacing: 6; visible: backend.index === 0
-                    ConnectionChoice { id: port; label: "串口"; model: sessions.ports; width: Math.min(connectionForm.width - 93, 300) }
-                    Tool { y: 22; width: 86; label: "重新查找"; enabled: !sessions.scanning; onClicked: sessions.refreshPorts() }
+                    ConnectionChoice { id: port; label: "串口"; model: sessions.ports; width: Math.min(connectionForm.width - 38, 300) }
+                    Tool { y: port.height-port.input.height; height: port.input.height; glyph: 14; hint: "刷新串口列表"
+                           enabled: !sessions.scanning; onClicked: sessions.refreshPorts() }
                 }
                 Flow {
                     width: parent.width; spacing: 8; visible: backend.index === 0

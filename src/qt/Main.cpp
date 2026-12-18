@@ -85,7 +85,11 @@ public:
             painter.setRenderHint(QPainter::Antialiasing);
             painter.scale(4,4);
             painter.setPen(QPen(color,1.6,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
-            if (index==30) {
+            if (index==28) {
+                painter.setPen(QPen(color,2.4,Qt::SolidLine,Qt::RoundCap));
+                painter.drawLine(6,6,18,18);
+                painter.drawLine(6,18,18,6);
+            } else if (index==30) {
                 painter.drawLine(12,19,12,5);
                 painter.drawPolyline(QPolygonF() << QPointF(6,11) << QPointF(12,5) << QPointF(18,11));
             } else if (index==31) {
@@ -93,6 +97,10 @@ public:
                 painter.drawArc(QRectF(6,6,12,12),0,-180*16);
                 painter.drawLine(12,18,12,21);
                 painter.drawLine(9,21,15,21);
+            } else if (index==32) {
+                painter.setPen(QPen(color,3.1,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+                painter.drawArc(QRectF(4.5,4.5,15,15),-24*16,-298*16);
+                painter.drawPolyline(QPolygonF() << QPointF(19.5,4.2) << QPointF(19.5,9.2) << QPointF(14.5,9.2));
             } else if (index==34) {
                 painter.setPen(Qt::NoPen);
                 painter.setBrush(color);

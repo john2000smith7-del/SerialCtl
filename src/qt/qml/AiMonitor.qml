@@ -28,9 +28,15 @@ Item {
             }
         }
         Tool {
-            visible: sidebar.tab===0 && parent.width>=352
-            width: 88; height: 32; y: sidebar.power ? 2 : 6; anchors.right: parent.right; anchors.rightMargin: 38
+            id: wrapTool
+            readonly property bool wide: parent.width>=352
+            visible: sidebar.tab===0
+            width: wide ? 88 : 32; height: 32
+            y: sidebar.power ? 2 : wide ? 6 : 51
+            anchors.right: parent.right; anchors.rightMargin: sidebar.power || wide ? 38 : 8
+            glyph: wide ? -1 : 20; compact: !wide
             label: pane && pane.longLines ? "自动折行" : "长行查看"
+            selected: !!pane && pane.longLines
             enabled: !!sidebar.selected
             onClicked: pane.longLines=!pane.longLines
         }
@@ -38,7 +44,7 @@ Item {
                     width: parent.width-2*x; height: 1; color: theme.border }
         ConnectionChoice {
             id: targetChoice; x: sidebar.power && parent.width>=410 ? 96 : 8; y: sidebar.power ? 2 : 51
-            width: parent.width-x-(sidebar.power ? (parent.width>=352 ? 156 : 42) : 8)
+            width: sidebar.power || !wrapTool.wide ? Math.max(0,wrapTool.x-x-6) : parent.width-x-8
             visible: sidebar.tab===0; showLabel: false; label: "实时终端"
             model: sessions.monitorTargets; input.textRole: "label"; input.height: 32
             function sync() {
@@ -51,11 +57,21 @@ Item {
             input.onActivated: if (pane) { pane.monitorTarget=model[index].target; pane.longLines=false }
         }
         ConnectionChoice {
-            id: commands; x: 8; y: 51; width: parent.width-16
+            id: commands; x: 8; y: 51; width: copyOutput.x-x-6
             visible: sidebar.tab===2; showLabel: false; label: "命令执行"
             model: sidebar.executions.length ? sidebar.executions : [{command:"暂无命令执行记录"}]
             input.textRole: "command"; input.height: 32; enabled: sidebar.executions.length>0
             onModelChanged: if(index<0) index=0
+        }
+        Tool {
+            id: copyOutput
+            anchors.right: parent.right; anchors.rightMargin: 8; y: 51
+            visible: sidebar.tab===2; glyph: 4; hint: "复制全部输出"
+            enabled: !!sidebar.executions[commands.index]
+            onClicked: {
+                if (execText.selectedText.length) execText.copy()
+                else pane.assistantChat.copyExecutionOutput(commands.index)
+            }
         }
     }
     onPaneChanged: Qt.callLater(targetChoice.sync)
@@ -97,6 +113,7 @@ Item {
             anchors.fill: parent; anchors.margins: 8; clip: true
             visible: sidebar.executions.length>0
             TextArea {
+                id: execText
                 readonly property var record: sidebar.executions[commands.index] || ({})
                 text: (record.command || "") + "\n" + (record.state || "") + "\n\n" + (record.output || "")
                 readOnly: true; selectByMouse: true; wrapMode: TextEdit.NoWrap; textFormat: TextEdit.PlainText

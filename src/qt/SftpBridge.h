@@ -189,7 +189,8 @@ class SftpBridge {
             auto& files = out["files"] = Json::array();
             for (const auto& e : controller_.Entries())
                 files.push_back({{"name",utf(e.name)},{"folder",e.directory},{"size",e.size},
-                    {"permissions",utf(e.permissions)},{"modified",utf(e.modifiedText)},{"safe",e.pathSafe && !e.symlink}});
+                    {"permissions",utf(e.permissions)},{"modified",utf(e.modifiedText)},
+                    {"symlink",e.symlink},{"safe",e.pathSafe && !e.symlink}});
             changed_ = false;
         }
         auto& tasks = out["tasks"] = Json::array();

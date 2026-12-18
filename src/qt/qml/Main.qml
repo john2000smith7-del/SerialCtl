@@ -395,7 +395,7 @@ ApplicationWindow {
             Tool {
                 x: 90
                 y: 16
-                label: "✕"
+                glyph: live ? 28 : 29
                 readonly property bool live: root.aiVisible ? !!aiCards.current && aiCards.current.active :
                                              root.powerVisible ? root.powerCard.live : root.busy
                 ink: live ? theme.danger : theme.muted
@@ -409,7 +409,8 @@ ApplicationWindow {
             Tool {
                 x: 130
                 y: 16
-                glyph: 14
+                glyph: 32
+                ink: theme.dark ? "#30d158" : "#1c893d"
                 hint: "重新连接"
                 enabled: !root.powerVisible && !root.aiVisible && sessions.selected >= 0 && !root.busy
                 onClicked: sessionMenu.header(terminalSession,"reconnect")
@@ -579,7 +580,7 @@ ApplicationWindow {
                     Icon {
                         x: 10
                         y: 12
-                        glyph: channel.ssh ? 0 : channel.cmd ? 4 : channel.serial ? 1 : 2
+                        glyph: channel.ssh ? 0 : channel.cmd ? 4 : channel.serial ? (channel.localSerial ? 1 : 3) : 2
                         toolbar: true
                         white: chosen || theme.dark
                         width: 24
