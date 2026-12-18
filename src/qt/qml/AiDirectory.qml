@@ -92,15 +92,15 @@ Popup {
     }
     Row {
         id: actions; y: folder.y+62; spacing: 6
-        Tool { width: 90; label: "主目录"; enabled: !browser.loading; onClicked: browser.browse("") }
+        Tool { width: 90; glyph: 16; label: "主目录"; enabled: !browser.loading; onClicked: browser.browse("") }
         Tool {
-            width: 90; label: "上一级"; enabled: !browser.loading && folder.text.length>1
+            width: 90; glyph: 33; label: "上一级"; enabled: !browser.loading && folder.text.length>1
             onClicked: {
                 var path=folder.text.replace(/\/+$/, "")
                 browser.browse(path.slice(0,path.lastIndexOf("/")) || "/")
             }
         }
-        Tool { width: 80; label: "浏览"; enabled: !browser.loading; onClicked: browser.browse(folder.text) }
+        Tool { width: 80; glyph: 14; label: "浏览"; enabled: !browser.loading; onClicked: browser.browse(folder.text) }
     }
     Text {
         id: note; y: actions.y+42; width: parent.width; wrapMode: Text.WrapAnywhere; maximumLineCount: 2; elide: Text.ElideRight

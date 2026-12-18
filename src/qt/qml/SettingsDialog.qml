@@ -60,7 +60,7 @@ Popup {
         keys.recording = -1
     }
     Text { text: "设置"; color: theme.ink; font.family: uiFontFamily; font.pixelSize: 14 }
-    Tool { anchors.right: parent.right; y: -6; width: 32; label: "×"; hint: "关闭设置"; onClicked: box.close() }
+    Tool { anchors.right: parent.right; y: -6; width: 32; glyph: 29; hint: "关闭设置"; onClicked: box.close() }
     Row {
         y: 27; spacing: 8
         Repeater {

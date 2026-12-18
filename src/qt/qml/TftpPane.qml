@@ -23,7 +23,7 @@ Flickable {
             enabled: !tftp.busy
             ConnectionField {
                 id: folder
-                width: parent.width - 68
+                width: parent.width - 34
                 label: "下载目录"
                 onTextChanged: {
                     tftp.inspect("")
@@ -32,7 +32,7 @@ Flickable {
                 input.placeholderText: "选择专用目录"
             }
             Tool {
-                y: 22; width: 62; selected: true; label: "浏览"
+                y: 24; width: 28; height: 28; glyph: 16; hint: "选择本地 TFTP 目录"
                 onClicked: {
                     var path = tftp.browse()
                     if (path.length) folder.text = path
@@ -43,32 +43,18 @@ Flickable {
             width: parent.width
             spacing: 8
             enabled: !tftp.busy
-            ConnectionField {
+            ConnectionChoice {
                 id: ip
-                width: parent.width - 124
+                width: parent.width - 88
                 label: "本机 IPv4"
-                text: "127.0.0.1"
-                input.leftPadding: 8
-                input.rightPadding: 4
-            }
-            Tool {
-                width: 28; y: 22; glyph: 12; hint: "选择本机 IPv4"; selected: true
-                onClicked: {
-                    choices.model=tftp.interfaces()
-                    interfaces.open()
-                }
-                Popup {
-                    id: interfaces; x: -128; y: parent.height; width: 184
-                    height: Math.min(198,choices.contentHeight+12); padding: 6; modal: true; focus: true
-                    background: Rectangle { color: theme.panel; radius: 9; border.color: theme.border }
-                    ListView {
-                        id: choices; anchors.fill: parent; clip: true
-                        ScrollBar.vertical: ScrollBar {}
-                        delegate: Tool {
-                            width: choices.width; label: modelData; selected: ip.text===modelData
-                            onClicked: { ip.text=modelData; interfaces.close() }
-                        }
-                    }
+                model: ["127.0.0.1"]
+                input.editable: true
+                input.inputMethodHints: Qt.ImhFormattedNumbersOnly
+                onAboutToOpen: {
+                    const typed = input.editText
+                    model = tftp.interfaces()
+                    index = model.indexOf(typed)
+                    input.editText = typed
                 }
             }
             ConnectionField {
@@ -89,8 +75,8 @@ Flickable {
             label: tftp.busy ? "停止服务" : "启动只读服务"
             onClicked: {
                 if (tftp.listening) tftp.stop()
-                else if (ip.text.trim()==="127.0.0.1" || sftpDialogs.confirm("启动只读 TFTP？", "TFTP 无认证，请确认网卡和下载目录仅用于可信网络。"))
-                    tftp.start(folder.text, ip.text, Number(port.text))
+                else if (ip.input.editText.trim()==="127.0.0.1" || sftpDialogs.confirm("启动只读 TFTP？", "TFTP 无认证，请确认网卡和下载目录仅用于可信网络。"))
+                    tftp.start(folder.text, ip.input.editText, Number(port.text))
             }
         }
         Text {
@@ -129,12 +115,12 @@ Flickable {
         Row {
             width: parent.width
             Text {
-                width: parent.width-62; height: 32; verticalAlignment: Text.AlignVCenter
+                width: parent.width-32; height: 32; verticalAlignment: Text.AlignVCenter
                 color: theme.ink; font.bold: true
                 text: tftp.directory.loading ? "正在读取目录…" : "目录文件"+(tftp.directory.count!==undefined ? " · "+tftp.directory.count : "")
             }
             Tool {
-                width: 62; selected: true; label: "刷新"; enabled: !!folder.text && !tftp.directory.loading
+                glyph: 14; hint: "刷新目录文件列表"; enabled: !!folder.text && !tftp.directory.loading
                 onClicked: tftp.inspect(folder.text)
             }
         }

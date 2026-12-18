@@ -66,12 +66,14 @@ public:
 
 class UtilityIcons : public QQuickImageProvider {
 public:
-    UtilityIcons() : QQuickImageProvider(Image), atlas_(":/art/utilities.png") {}
+    UtilityIcons() : QQuickImageProvider(Image), atlas_(":/art/utilities.png"), supplement_(":/art/utility-supplement.png") {}
     QImage requestImage(const QString& id, QSize* size, const QSize&) override {
         const int index = id.section('/', 0, 0).toInt();
         const auto color=QColor("#"+id.section('/',1));
-        const bool inAtlas=index>=0 && index<atlas_.width()/96;
-        QImage glyph = inAtlas ? atlas_.copy(index * 96, 0, 96, 96).convertToFormat(QImage::Format_ARGB32_Premultiplied) :
+        const int extra=index==27 ? 0 : index==29 ? 1 : index==33 ? 2 : index==35 ? 3 : -1;
+        const bool inAtlas=(index>=0 && index<atlas_.width()/96) || extra>=0;
+        QImage glyph = inAtlas ? (extra>=0 ? supplement_.copy(extra*96,0,96,96) : atlas_.copy(index*96,0,96,96))
+                                    .convertToFormat(QImage::Format_ARGB32_Premultiplied) :
                                 QImage(96,96,QImage::Format_ARGB32_Premultiplied);
         if (!inAtlas) glyph.fill(Qt::transparent);
         QPainter painter(&glyph);
@@ -83,13 +85,7 @@ public:
             painter.setRenderHint(QPainter::Antialiasing);
             painter.scale(4,4);
             painter.setPen(QPen(color,1.6,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
-            if (index==27) {
-                painter.drawLine(8,5,8,19);
-                painter.drawLine(16,5,16,19);
-            } else if (index==29) {
-                painter.drawLine(6,6,18,18);
-                painter.drawLine(6,18,18,6);
-            } else if (index==30) {
+            if (index==30) {
                 painter.drawLine(12,19,12,5);
                 painter.drawPolyline(QPolygonF() << QPointF(6,11) << QPointF(12,5) << QPointF(18,11));
             } else if (index==31) {
@@ -109,7 +105,7 @@ public:
         return glyph;
     }
 private:
-    QImage atlas_;
+    QImage atlas_, supplement_;
 };
 
 class ToolbarImages : public QQuickImageProvider {

@@ -56,11 +56,11 @@ Item {
         font.pixelSize: 13
         color: theme.ink
     }
-    Text { anchors.right: parent.right; y: 4; text: "···"; font.letterSpacing: 8; color: theme.ink }
-    MouseArea {
+    Tool {
         anchors.right: parent.right
         width: 44
         height: 32
+        glyph: 35; hint: "更多选项"
         onClicked: options.popup()
         Menu {
             id: options
@@ -90,8 +90,7 @@ Item {
             Tool {
                 width: pane.width / 4
                 readonly property bool stopping: index === 0 && terminalSession.running
-                glyph: stopping ? -1 : modelData
-                label: stopping ? "■" : ""
+                glyph: stopping ? 27 : modelData
                 ink: stopping ? theme.danger : theme.ink
                 opacity: enabled ? 1 : 0.55
                 hint: [stopping ? "停止后续提交" : "运行当前行或选中行  Ctrl+Enter · 右键持续发送", "保存命令笔记  Ctrl+S", "导入  Ctrl+O", "导出"][index]

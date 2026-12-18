@@ -169,7 +169,7 @@ Item {
                 }
             }
         }
-        Tool { x: crumbs.width; width: 34; label: "…"; hint: "编辑远端路径"
+        Tool { x: crumbs.width; width: 34; glyph: 35; hint: "编辑远端路径"
             enabled: pane.ready; onClicked: pathEditor.begin() }
         Tool {
             anchors.right: parent.right
@@ -186,7 +186,8 @@ Item {
                 model: ["上级","刷新","上传","下载"]
                 Tool {
                     width: pane.width / 4
-                    label: modelData
+                    glyph: [33,14,24,23][index]
+                    hint: modelData
                     enabled: index === 1 ? !pane.info.busy : index === 3 ?
                              pane.usable && pane.entries.every(function(e) { return !e.folder }) : pane.ready
                     opacity: enabled ? 1 : 0.45

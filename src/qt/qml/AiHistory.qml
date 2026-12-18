@@ -66,7 +66,7 @@ Popup {
             dialog.notice=dialog.importing ? "" : "当前无法导入，请稍后再试"
         }
     }
-    Tool { anchors.right: parent.right; y: -4; label: "×"; onClicked: dialog.close() }
+    Tool { anchors.right: parent.right; y: -4; glyph: 29; hint: "关闭历史记录"; onClicked: dialog.close() }
     Text {
         id: help; y: 38; width: parent.width; wrapMode: Text.Wrap
         color: theme.muted; font.pixelSize: 13

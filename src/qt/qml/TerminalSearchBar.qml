@@ -62,6 +62,6 @@ Rectangle {
         x: parent.width - 102; y: 7
         Tool { label: "↑"; onClicked: bar.target.stepSearch(-1) }
         Tool { label: "↓"; onClicked: bar.target.stepSearch(1) }
-        Tool { label: "×"; onClicked: bar.close() }
+        Tool { glyph: 29; hint: "关闭查找"; onClicked: bar.close() }
     }
 }

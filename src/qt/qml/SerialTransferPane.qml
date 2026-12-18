@@ -61,7 +61,7 @@ Flickable {
             enabled: pane.configurable
             ConnectionField {
                 id: file
-                width: parent.width - 52
+                width: parent.width - 32
                 label: pane.receiving ? "接收文件" : "发送文件"
                 input.readOnly: true
                 input.placeholderText: pane.receiving ? "选择新文件名" : "选择本地文件"
@@ -69,9 +69,8 @@ Flickable {
                 ToolTip.text: file.text
             }
             Tool {
-                y: 22; width: 48
-                label: "浏览"
-                selected: true
+                y: 24; width: 28; height: 28
+                glyph: 16; hint: "选择文件"
                 onClicked: {
                     const owner = pane.session
                     const path = sftpDialogs.serialFile(pane.receiving)
@@ -102,6 +101,7 @@ Flickable {
             Tool {
                 width: (parent.width - 8) / 2
                 label: pane.canFinish ? "结束接收" : pane.busy ? "传输中" : pane.receiving ? "开始接收" : "开始发送"
+                glyph: pane.canFinish ? 7 : pane.receiving ? 23 : 24
                 enabled: pane.canFinish || (pane.ready && !pane.busy && !!file.text && pane.lengthValid)
                 primary: enabled
                 selected: !enabled
@@ -115,6 +115,7 @@ Flickable {
             Tool {
                 width: (parent.width - 8) / 2
                 label: "取消传输"
+                glyph: 7
                 enabled: pane.busy && !pane.info.stopping
                 ink: enabled ? theme.danger : theme.muted
                 onClicked: pane.session.transferAction("cancel")

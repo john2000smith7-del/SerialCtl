@@ -35,7 +35,8 @@ Rectangle {
             glyph: Math.max(0, tool.glyph)
             toolbar: tool.toolbar
             white: theme.dark || area.pressed || tool.primary
-            tint: area.pressed || tool.primary ? "white" : tool.ink
+            tint: !tool.enabled ? theme.muted : area.pressed || tool.primary ? "white" : tool.ink
+            opacity: !tool.enabled && tool.toolbar ? 0.55 : 1
             width: tool.iconSize
             height: width
             rotation: tool.turn

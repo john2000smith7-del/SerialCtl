@@ -5,6 +5,7 @@ Column {
     id: field
     property string label
     property bool showLabel: true
+    signal aboutToOpen()
     property alias input: box
     property alias model: box.model
     property alias index: box.currentIndex
@@ -28,10 +29,21 @@ Column {
         palette.window: theme.panel
         palette.windowText: theme.ink
         palette.highlight: theme.accent
-        contentItem: Text {
-            text: box.displayText; textFormat: Text.PlainText
-            font: box.font; elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter
-            color: box.enabled ? theme.ink : theme.muted
+        contentItem: TextField {
+            text: box.editable ? box.editText : box.displayText
+            enabled: box.editable; readOnly: box.down
+            validator: box.validator; inputMethodHints: box.inputMethodHints
+            selectByMouse: box.editable; autoScroll: box.editable
+            padding: 0; background: null
+            font: box.font; verticalAlignment: TextInput.AlignVCenter
+            selectionColor: theme.accent; selectedTextColor: "white"
+            color: box.editable ? (box.enabled ? theme.ink : theme.muted) : "transparent"
+            Text {
+                anchors.fill: parent; visible: !box.editable
+                text: box.displayText; textFormat: Text.PlainText
+                font: box.font; elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter
+                color: box.enabled ? theme.ink : theme.muted
+            }
         }
         indicator: Icon {
             x: box.width-25; y: Math.round((box.height-height)/2)
@@ -46,18 +58,21 @@ Column {
             width: choices.width-(scrollbar.visible ? 11 : 0); height: 28
             leftPadding: 8; rightPadding: 8; topPadding: 0; bottomPadding: 0
             highlighted: index===box.highlightedIndex
+            readonly property bool selected: index===box.currentIndex
             text: box.textAt(index)
             contentItem: Text {
                 text: parent.text; textFormat: Text.PlainText; font: box.font
-                color: parent.highlighted ? "white" : theme.ink
+                color: parent.highlighted || (parent.selected && box.highlightedIndex<0) ? "white" : theme.ink
                 elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter
             }
             background: Rectangle {
                 anchors.fill: parent; anchors.margins: 1; radius: 6
-                color: parent.highlighted ? theme.accent : parent.hovered ? theme.raised : "transparent"
+                color: parent.highlighted || (parent.selected && box.highlightedIndex<0) ? theme.accent :
+                       parent.hovered ? theme.raised : "transparent"
             }
         }
         popup: Popup {
+            onAboutToShow: field.aboutToOpen()
             y: box.height+2; width: box.width; padding: 3
             implicitHeight: choices.implicitHeight+2*padding
             background: Rectangle { radius: 8; color: theme.field; border.color: theme.border }

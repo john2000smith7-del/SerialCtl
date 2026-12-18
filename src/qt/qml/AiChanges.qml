@@ -61,13 +61,13 @@ Item {
     Row {
         id: controls; anchors.top: scopes.bottom; visible: pane.git
         height: visible ? 34 : 0; width: parent.width
-        Tool { width: parent.width*0.4; label: "选择目录"; ink: theme.accent
+        Tool { width: parent.width*0.4; glyph: 16; hint: "选择目录"; ink: theme.accent
             onClicked: {
                 var path=sftpDialogs.gitDirectory()
                 if (path) { pane.folder=path; pane.refresh("") }
             }
         }
-        Tool { width: parent.width*0.3; label: "刷新"; enabled: !!pane.folder && !gitChanges.busy
+        Tool { width: parent.width*0.3; glyph: 14; hint: "刷新"; enabled: !!pane.folder && !gitChanges.busy
             onClicked: pane.refresh("") }
         Tool { width: parent.width*0.3; label: "清除"; enabled: !!pane.folder
             onClicked: { pane.folder=""; gitChanges.clear() } }
@@ -131,7 +131,7 @@ Item {
             wrapMode: Text.WrapAnywhere; maximumLineCount: 3; elide: Text.ElideMiddle
             text: pane.current.path || ""; font.pixelSize: 16
         }
-        Tool { anchors.right: parent.right; label: "×"; onClicked: viewer.close() }
+        Tool { anchors.right: parent.right; glyph: 29; hint: "关闭修改预览"; onClicked: viewer.close() }
         Text {
             id: subtitle; anchors.top: name.bottom; anchors.topMargin: 10; color: theme.accent
             text: (pane.current.source||"")+" · "+pane.action(pane.current.action)+"   +"+(pane.current.addedLines||0)+

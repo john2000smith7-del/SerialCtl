@@ -360,7 +360,7 @@ Item {
             width: parent.width-212; height: 32; verticalAlignment: Text.AlignVCenter
             textFormat: Text.PlainText; color: theme.muted; elide: Text.ElideRight; text: page.logSource
         }
-        Tool { label: "×"; hint: "移除终端附件"; onClicked: page.removeQuote() }
+        Tool { glyph: 29; hint: "移除终端附件"; onClicked: page.removeQuote() }
     }
     Popup {
         id: preview; parent: Overlay.overlay; anchors.centerIn: parent
@@ -402,7 +402,7 @@ Item {
         delegate: Tool {
             width: 154; selected: true
             enabled: !assistantChat.busy && !assistantChat.loadingImages
-            label: (modelData.length > 10 ? modelData.slice(0,9)+"…" : modelData)+"  ×"
+            glyph: 29; label: modelData.length > 10 ? modelData.slice(0,9)+"…" : modelData
             hint: "移除附件 " + modelData
             onClicked: assistantChat.removeImage(index)
         }

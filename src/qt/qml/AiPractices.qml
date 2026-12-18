@@ -28,7 +28,7 @@ Popup {
     readonly property bool ssh: assistantChat.connected && assistantChat.profile.mode===1 &&
                                 !assistantChat.profile.provider && assistantChat.directory.startsWith("/")
     Text { text: workspacePractices.remote ? "SSH 项目经验" : "本地项目经验"; color: theme.ink; font.pixelSize: 19 }
-    Tool { anchors.right: parent.right; y: -4; label: "×"; enabled: dialog.idle; onClicked: dialog.close() }
+    Tool { anchors.right: parent.right; y: -4; glyph: 29; hint: "关闭项目经验"; enabled: dialog.idle; onClicked: dialog.close() }
     Tool {
         visible: dialog.ssh; width: 130; y: -4; anchors.right: parent.right; anchors.rightMargin: 38
         enabled: dialog.idle && !assistantChat.busy; opacity: enabled ? 1 : 0.45
