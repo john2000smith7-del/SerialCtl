@@ -1,4 +1,33 @@
+#include <windows.h>
 #include "@SERIALCTL_SOURCE_DIR@/app/resource.h"
+#pragma code_page(65001)
 
+1 RT_MANIFEST "@SERIALCTL_MANIFEST_PATH@"
 IDI_APP_ICON ICON "@SERIALCTL_SOURCE_DIR@/app/assets/serialctl.ico"
 IDI_APP_ICON_LIGHT ICON "@SERIALCTL_SOURCE_DIR@/app/assets/serialctl-light.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION @SERIALCTL_FILE_VERSION_COMMA@
+ PRODUCTVERSION @SERIALCTL_FILE_VERSION_COMMA@
+ FILEFLAGSMASK 0x3fL
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404b0"
+        BEGIN
+            VALUE "CompanyName", "SerialCtl\0"
+            VALUE "FileDescription", "SerialCtl Qt Quick for Windows 7\0"
+            VALUE "FileVersion", "@SERIALCTL_SEMVER@\0"
+            VALUE "InternalName", "serialctl.exe\0"
+            VALUE "OriginalFilename", "serialctl.exe\0"
+            VALUE "ProductName", "SerialCtl\0"
+            VALUE "ProductVersion", "@SERIALCTL_SEMVER@\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END

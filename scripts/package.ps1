@@ -109,6 +109,7 @@ foreach ($sourceRelative in $copyMap.Keys) {
         -Destination (Join-Path $bundleRoot ($destinationRelative.Replace('/', '\')))
 }
 
+$useQtStatic = Test-SerialCtlUsesQtStatic -RepositoryRoot $repositoryRoot
 $sourceState = Get-SerialCtlSourceState -RepositoryRoot $repositoryRoot
 $payloadRecords = @()
 foreach ($architecture in @('x64')) {
@@ -126,7 +127,7 @@ foreach ($architecture in @('x64')) {
     $payloadRecords += [ordered]@{
         os = 'windows'
         architecture = $architecture
-        implementation = 'native-cpp17-win32'
+        implementation = if ($useQtStatic) { 'qt5-quick-static-cpp17-win32' } else { 'native-cpp17-win32' }
         minimum_os = 'Windows 7 SP1'
         directory = "."
         files = $payloadFiles
@@ -264,7 +265,11 @@ foreach ($relativePath in $checksumActual) {
     }
 }
 
-$serialCtlDlls = @('ADVAPI32.dll', 'COMCTL32.dll', 'COMDLG32.dll', 'GDI32.dll', 'gdiplus.dll', 'KERNEL32.dll', 'MSIMG32.dll', 'ole32.dll', 'SETUPAPI.dll', 'SHELL32.dll', 'USER32.dll', 'WINHTTP.dll', 'WS2_32.dll')
+$serialCtlDlls = if ($useQtStatic) {
+    Get-SerialCtlQtStaticDlls
+} else {
+    @('ADVAPI32.dll', 'COMCTL32.dll', 'COMDLG32.dll', 'GDI32.dll', 'gdiplus.dll', 'KERNEL32.dll', 'MSIMG32.dll', 'ole32.dll', 'SETUPAPI.dll', 'SHELL32.dll', 'USER32.dll', 'WINHTTP.dll', 'WS2_32.dll')
+}
 $puttyDlls = @('ADVAPI32.dll', 'KERNEL32.dll', 'USER32.dll')
 foreach ($architecture in @('x64')) {
     $runtimeRoot = Join-Path $verifiedBundleRoot "."

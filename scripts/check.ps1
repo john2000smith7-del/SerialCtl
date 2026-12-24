@@ -121,29 +121,35 @@ if ($SourceOnly) {
 }
 
 $binaryVerifier = Join-Path $repositoryRoot 'tools\verify_win7_binary.ps1'
-$serialCtlDlls = @(
-    'ADVAPI32.dll',
-    'COMCTL32.dll',
-    'COMDLG32.dll',
-    'GDI32.dll',
-    'gdiplus.dll',
-    'KERNEL32.dll',
-    'MSIMG32.dll',
-    'ole32.dll',
-    'SETUPAPI.dll',
-    'SHELL32.dll',
-    'USER32.dll',
-    'WINHTTP.dll',
-    'WS2_32.dll'
-)
+$useQtStatic = Test-SerialCtlUsesQtStatic -RepositoryRoot $repositoryRoot
+$serialCtlDlls = if ($useQtStatic) {
+    Get-SerialCtlQtStaticDlls
+} else {
+    @(
+        'ADVAPI32.dll',
+        'COMCTL32.dll',
+        'COMDLG32.dll',
+        'GDI32.dll',
+        'gdiplus.dll',
+        'KERNEL32.dll',
+        'MSIMG32.dll',
+        'ole32.dll',
+        'SETUPAPI.dll',
+        'SHELL32.dll',
+        'USER32.dll',
+        'WINHTTP.dll',
+        'WS2_32.dll'
+    )
+}
 $puttyDlls = @('ADVAPI32.dll', 'KERNEL32.dll', 'USER32.dll')
 
 foreach ($item in @(Resolve-SerialCtlArchitectures -Architecture $Architecture)) {
     $outputDirectory = Get-SerialCtlBuildOutputDirectory -Architecture $item `
         -Configuration $Configuration -RepositoryRoot $repositoryRoot
-    $serialCtlPath = Join-Path $outputDirectory 'serialctl.exe'
+    $mainBinaryName = if ($useQtStatic) { 'serialctl-qt.exe' } else { 'serialctl.exe' }
+    $serialCtlPath = Join-Path $outputDirectory $mainBinaryName
     Assert-SerialCtlCondition -Condition ((Get-Item -LiteralPath $serialCtlPath).Length -le 128MB) `
-        -Message 'serialctl.exe exceeds the 128 MiB per-file limit supported by V2.0.30'
+        -Message "$mainBinaryName exceeds the 128 MiB per-file limit supported by V2.0.30"
     & $binaryVerifier -Path $serialCtlPath -Architecture $item -Subsystem GUI `
         -ExpectedProductVersion $version.FileVersion -AllowedDll $serialCtlDlls
 
@@ -155,6 +161,19 @@ foreach ($item in @(Resolve-SerialCtlArchitectures -Architecture $Architecture))
         $vendorHash = (Get-FileHash -LiteralPath $vendorPath -Algorithm SHA256).Hash
         Assert-SerialCtlCondition -Condition ($outputHash -eq $vendorHash) `
             -Message "Built $item $program does not match the pinned runtime input"
+    }
+
+    if ($useQtStatic) {
+        $qtPackageScript = Join-Path $repositoryRoot 'src\qt\QtPackage.py'
+        $buildDirectory = Get-SerialCtlBuildDirectory -Architecture $item -RepositoryRoot $repositoryRoot
+        $scratchDir = Join-Path $buildDirectory 'layout-probe'
+        Invoke-SerialCtlExternalCommand -FilePath 'python' -Description "Qt static layout and resource check" -Arguments @(
+            $qtPackageScript, '--check-static-layout', $outputDirectory, '--scratch', $scratchDir
+        )
+        Invoke-SerialCtlExternalCommand -FilePath 'python' -Description "Qt static legacy allowlist check" -Arguments @(
+            $qtPackageScript, '--check-legacy-runtime', $outputDirectory, '--static-layout'
+        )
+        continue
     }
 
     if ($ProductionOnly) { continue }

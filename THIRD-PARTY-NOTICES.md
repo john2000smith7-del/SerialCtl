@@ -1,5 +1,15 @@
 # Third-party notices
 
+## Qt 5.15.2 (qtbase, qtdeclarative, qtquickcontrols2)
+
+SerialCtl V3.0.0 图形界面使用开源版 Qt 5.15.2（`qtbase`、`qtdeclarative`、`qtquickcontrols2` 三个官方源码模块，以 `-opensource -confirm-license -static -static-runtime -no-opengl` 从固定源码包构建，见仓库 `scripts/ensure-qt-static.ps1`）。Qt 5.15 开源版遵循 GNU LGPL v3 / GNU GPL v3 许可协议（<https://www.gnu.org/licenses/lgpl-3.0.html>）。
+
+官方源码来源及校验摘要（SHA-256）：
+
+- `qtbase-everywhere-src-5.15.2.tar.xz` (`909fad2591ee367993a75d7e2ea50ad4db332f05e1c38dd7a5a274e156a4e0f8`): https://download.qt.io/archive/qt/5.15/5.15.2/submodules/qtbase-everywhere-src-5.15.2.tar.xz
+- `qtdeclarative-everywhere-src-5.15.2.tar.xz` (`c600d09716940f75d684f61c5bdaced797f623a86db1627da599027f6c635651`): https://download.qt.io/archive/qt/5.15/5.15.2/submodules/qtdeclarative-everywhere-src-5.15.2.tar.xz
+- `qtquickcontrols2-everywhere-src-5.15.2.tar.xz` (`671b6ce5f4b8ecc94db622d5d5fb29ef4ff92819be08e5ea55bfcab579de8919`): https://download.qt.io/archive/qt/5.15/5.15.2/submodules/qtquickcontrols2-everywhere-src-5.15.2.tar.xz
+
 ## PuTTY / Plink / PSFTP 0.85
 
 SSH 和 SFTP 功能使用 PuTTY 项目的 `plink.exe` 与 `psftp.exe`。其中 `plink.exe` 应用了项目内保存的终端尺寸同步补丁，`psftp.exe` 应用了精确文件名列表、安全重命名和 UTF-8 本地路径补丁；补丁及可复现构建说明位于 `third_party/putty`。许可证全文随交付包保存为 `PUTTY-LICENCE.txt`。

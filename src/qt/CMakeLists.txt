@@ -20,6 +20,9 @@ set(SERIALCTL_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/..")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../../VERSION")
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../../VERSION" qt_version REGEX "^CPP_VERSION=")
 string(REPLACE "CPP_VERSION=" "" qt_version "${qt_version}")
+string(REGEX REPLACE "^V" "" SERIALCTL_SEMVER "${qt_version}")
+set(SERIALCTL_FILE_VERSION_DOTTED "${SERIALCTL_SEMVER}.0")
+string(REPLACE "." "," SERIALCTL_FILE_VERSION_COMMA "${SERIALCTL_FILE_VERSION_DOTTED}")
 add_library(qt_notebook STATIC Notebook.cpp Notebook.h)
 target_link_libraries(qt_notebook PUBLIC Qt5::Widgets)
 if(WIN32)
@@ -97,10 +100,15 @@ if(WIN32)
         endif()
     endif()
     enable_language(RC)
+    set(SERIALCTL_MANIFEST_PATH "${CMAKE_CURRENT_BINARY_DIR}/app.manifest")
+    configure_file("${SERIALCTL_SOURCE_DIR}/app/app.manifest.in" "${SERIALCTL_MANIFEST_PATH}" @ONLY)
     configure_file(WindowIcon.rc.in "${CMAKE_CURRENT_BINARY_DIR}/WindowIcon.rc" @ONLY)
     target_sources(serialctl-qt PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/WindowIcon.rc")
     set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/WindowIcon.rc" APPEND PROPERTY OBJECT_DEPENDS
-        "${SERIALCTL_SOURCE_DIR}/app/assets/serialctl.ico;${SERIALCTL_SOURCE_DIR}/app/assets/serialctl-light.ico")
+        "${SERIALCTL_MANIFEST_PATH};${SERIALCTL_SOURCE_DIR}/app/assets/serialctl.ico;${SERIALCTL_SOURCE_DIR}/app/assets/serialctl-light.ico")
+    if(MSVC)
+        target_link_options(serialctl-qt PRIVATE /MANIFEST:NO)
+    endif()
     set(SERIALCTL_TFTP32_BIN "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/tftpd32/tftp32.exe")
     if(NOT EXISTS "${SERIALCTL_TFTP32_BIN}")
         message(FATAL_ERROR "Bundled Tftpd32 binary is missing: ${SERIALCTL_TFTP32_BIN}")
@@ -208,8 +216,14 @@ if(WIN32)
                 COMMAND "${qt_powershell}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File
                     "${CMAKE_CURRENT_SOURCE_DIR}/VerifyNativeHosts.ps1"
                     -Directory "$<TARGET_FILE_DIR:serialctl-qt>" -Verifier "${qt_native_verifier}" -StaticGui
+                    -ExpectedProductVersion "${SERIALCTL_FILE_VERSION_DOTTED}"
                 DEPENDS serialctl-qt qt_check_native_hosts
                 VERBATIM)
+            install(FILES "$<TARGET_FILE:serialctl-qt>" DESTINATION . RENAME serialctl.exe COMPONENT Runtime)
+            install(FILES
+                "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/putty/prebuilt/x64/plink.exe"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/putty/prebuilt/x64/psftp.exe"
+                DESTINATION . COMPONENT Runtime)
         endif()
     endif()
     find_package(Python3 3.8 QUIET COMPONENTS Interpreter)

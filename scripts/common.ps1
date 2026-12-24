@@ -79,6 +79,39 @@ function Get-SerialCtlBuildRoot {
     return (Join-Path $RepositoryRoot 'build')
 }
 
+function Test-SerialCtlUsesQtStatic {
+    param(
+        [string]$RepositoryRoot = (Get-SerialCtlRepositoryRoot)
+    )
+
+    $version = Get-SerialCtlVersion -RepositoryRoot $RepositoryRoot
+    return ($version.Display -match '^V[3-9]\.')
+}
+
+function Get-SerialCtlQtStaticPrefix {
+    param(
+        [string]$RepositoryRoot = (Get-SerialCtlRepositoryRoot)
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($env:SERIALCTL_QT_STATIC_PREFIX)) {
+        return [System.IO.Path]::GetFullPath($env:SERIALCTL_QT_STATIC_PREFIX)
+    }
+    $localSibling = [System.IO.Path]::GetFullPath((Join-Path $RepositoryRoot '..\Qt5.15.2-static\work\install'))
+    if (Test-Path -LiteralPath (Join-Path $localSibling 'lib\cmake\Qt5\Qt5Config.cmake') -PathType Leaf) {
+        return $localSibling
+    }
+    return 'C:\qt-static-5.15.2'
+}
+
+function Get-SerialCtlQtStaticDlls {
+    return @(
+        'ADVAPI32.dll', 'CRYPT32.dll', 'dwmapi.dll', 'GDI32.dll', 'IMM32.dll',
+        'IPHLPAPI.dll', 'KERNEL32.dll', 'NETAPI32.dll', 'OLE32.dll', 'OLEAUT32.dll',
+        'SETUPAPI.dll', 'SHELL32.dll', 'USER32.dll', 'USERENV.dll', 'UxTheme.dll',
+        'VERSION.dll', 'WINHTTP.dll', 'WINMM.dll', 'WS2_32.dll', 'WTSAPI32.dll'
+    )
+}
+
 function Get-SerialCtlBuildDirectory {
     param(
         [Parameter(Mandatory = $true)]
@@ -88,6 +121,9 @@ function Get-SerialCtlBuildDirectory {
         [string]$RepositoryRoot = (Get-SerialCtlRepositoryRoot)
     )
 
+    if (Test-SerialCtlUsesQtStatic -RepositoryRoot $RepositoryRoot) {
+        return (Join-Path (Get-SerialCtlBuildRoot -RepositoryRoot $RepositoryRoot) 'qt-static')
+    }
     $platformRoot = Join-Path (Get-SerialCtlBuildRoot -RepositoryRoot $RepositoryRoot) (Join-Path 'windows' $Architecture)
     return (Join-Path $platformRoot 'cmake')
 }
@@ -139,6 +175,18 @@ function Get-RequiredCommandPath {
     )
 
     $command = Get-Command $Name -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $command -and ($Name -ieq 'cmake.exe' -or $Name -ieq 'ctest.exe')) {
+        $vswherePath = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+        if (Test-Path -LiteralPath $vswherePath -PathType Leaf) {
+            $vsInstall = (& $vswherePath -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null | Select-Object -First 1)
+            if ($vsInstall) {
+                $candidate = Join-Path $vsInstall.Trim() "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\$Name"
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                    return $candidate
+                }
+            }
+        }
+    }
     if ($null -eq $command) {
         throw "Required command is not available: $Name"
     }

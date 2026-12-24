@@ -10,11 +10,19 @@ jobs:
   package:
     if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/feat/') || startsWith(github.ref, 'refs/heads/feature/') }}
     runs-on: windows-2022
-    timeout-minutes: 35
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Cache pinned static Qt 5.15.2 SDK
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: C:\qt-static-5.15.2
+          key: qt5152-static-win2022-msvc-v1-${{ hashFiles('scripts/ensure-qt-static.ps1') }}
+      - name: Prepare static Qt 5.15.2 SDK
+        shell: powershell
+        run: ./scripts/ensure-qt-static.ps1 -Prefix C:\qt-static-5.15.2
       - name: Cache pinned official VISA offline installer
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -24,6 +32,7 @@ jobs:
         shell: powershell
         env:
           SERIALCTL_VISA_CACHE: ${{ runner.temp }}/SerialCtl-NIVISA1800runtime.zip
+          SERIALCTL_QT_STATIC_PREFIX: C:\qt-static-5.15.2
         run: ./scripts/release.ps1 -ProductionOnly
       - name: Preserve the exact package for upgrade verification
         uses: ./.github/actions/ci-evidence
