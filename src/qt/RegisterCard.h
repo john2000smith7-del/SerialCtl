@@ -1,4 +1,5 @@
 #pragma once
+#include <QCoreApplication>
 #include <QPainter>
 #include <algorithm>
 #include <cstdint>
@@ -51,7 +52,8 @@ struct RegisterCard {
         p.setPen(QColor(dark ? "#505054" : "#d6dcd6"));
         p.setBrush(QColor(dark ? "#202023" : "#ffffff"));
         p.drawRoundedRect(bounds,10,10);
-        QFont font("Consolas");
+        const QString mono = QCoreApplication::instance() ? QCoreApplication::instance()->property("serialctlMonoFont").toString() : QString();
+        QFont font(!mono.isEmpty() ? mono : QStringLiteral("Consolas"));
         font.setStyleHint(QFont::Monospace);
         font.setPixelSize(13);
         const auto summary=QStringLiteral("0x%1 = %2").arg(QString::number(value,16).toUpper().rightJustified(8,'0')).arg(value);

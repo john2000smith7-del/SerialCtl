@@ -26,6 +26,8 @@ public:
     Q_INVOKABLE QUrl chooseFile(bool exporting);
     Q_INVOKABLE bool loadFile(const QUrl& file);
     Q_INVOKABLE bool exportFile(const QUrl& file);
+    Q_INVOKABLE int remarkColumn(const QString& line) const;
+    Q_INVOKABLE bool lineRunnable(const QString& line) const;
 signals:
     void optionsChanged();
     void changed();

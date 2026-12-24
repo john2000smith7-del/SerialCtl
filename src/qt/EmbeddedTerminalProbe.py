@@ -36,19 +36,32 @@ def check_tftp(launcher, root, env):
             packet, peer = client.recvfrom(1024)
             assert packet == b"\x00\x03\x00\x01" + fixture, packet
             client.sendto(b"\x00\x04\x00\x01", peer)
-            for filename in (b"test.bin", b"new.bin"):
-                client.sendto(b"\x00\x02" + filename + b"\x00octet\x00", address)
-                packet, _ = client.recvfrom(1024)
-                assert struct.unpack("!HH", packet[:4]) == (5, 2), packet
+            # Standard read/write mode (SecurityLevel=1) allows upload inside the configured directory
+            uploaded = b"uploaded via tftp\x00\xab"
+            client.sendto(b"\x00\x02new.bin\x00octet\x00", address)
+            ack0, upload_peer = client.recvfrom(1024)
+            assert ack0 == b"\x00\x04\x00\x00", ack0
+            client.sendto(b"\x00\x03\x00\x01" + uploaded, upload_peer)
+            ack1, _ = client.recvfrom(1024)
+            assert ack1 == b"\x00\x04\x00\x01", ack1
+            # Path traversal outside BaseDirectory must still be rejected with TFTP ERROR (opcode 5)
+            client.sendto(b"\x00\x02../escape.bin\x00octet\x00", address)
+            err_pkt, _ = client.recvfrom(1024)
+            assert struct.unpack("!H", err_pkt[:2])[0] == 5, err_pkt
         assert (directory / "test.bin").read_bytes() == fixture
-        assert not (directory / "new.bin").exists()
+        assert (directory / "new.bin").read_bytes() == uploaded
+        assert not (root / "escape.bin").exists()
         server.stdin.close()
         assert server.wait(timeout=8) == 0
-        print("PASS embedded TFTP downloads original data and rejects upload and overwrite")
+        print("PASS embedded TFTP downloads, uploads inside directory, and rejects path traversal")
     finally:
         if server.poll() is None:
-            server.kill()
-            server.wait()
+            try:
+                server.stdin.close()
+                server.wait(timeout=5)
+            except Exception:
+                server.kill()
+                server.wait()
 
 
 exe, *tests = (Path(arg).resolve() for arg in sys.argv[1:])

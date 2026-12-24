@@ -39,21 +39,25 @@ ApplicationWindow {
                 root.close()
             }
         }
-        anchors.centerIn: parent
+        x: parent ? theme.snap((parent.width - width) / 2) : 0
+        y: parent ? theme.snap((parent.height - height) / 2) : 0
         modal: true
         focus: true
         width: 388
-        height: 126
-        padding: 20
-        background: Rectangle { color: theme.panel; radius: 12; border.color: theme.border }
+        height: confirmCol.implicitHeight + theme.dialogPadding * 2
+        padding: theme.dialogPadding
+        background: RoundedBox { color: theme.panel; radius: theme.cardRadius; borderWidth: theme.hairline; borderColor: theme.border }
         Column {
-            spacing: 22
+            id: confirmCol
+            width: parent.width
+            spacing: 20
             Text { text: "命令笔记尚未保存，" + (confirm.pending.length ? "导入" : "退出") + "前是否保存？"; color: theme.ink }
             Row {
-                spacing: 12
-                Tool { label: "取消"; width: 108; onClicked: confirm.close() }
-                Tool { label: "不保存"; width: 108; onClicked: confirm.proceed(false) }
-                Tool { label: "保存"; primary: true; width: 108; onClicked: confirm.proceed(true) }
+                anchors.right: parent.right
+                spacing: theme.rowGap
+                Tool { label: "取消"; selected: true; onClicked: confirm.close() }
+                Tool { label: "不保存"; selected: true; onClicked: confirm.proceed(false) }
+                Tool { label: "保存"; primary: true; onClicked: confirm.proceed(true) }
             }
         }
     }
@@ -63,7 +67,7 @@ ApplicationWindow {
         y: root.height - height - 26
         padding: 12
         closePolicy: Popup.NoAutoClose
-        background: Rectangle { color: theme.ink; radius: 10 }
+        background: RoundedBox { color: theme.ink; radius: theme.cardRadius; borderWidth: 0 }
         property string message
         contentItem: Text { text: statusPopup.message; color: theme.field; textFormat: Text.PlainText }
         Timer { id: hideNotice; interval: 2800; onTriggered: statusPopup.close() }
@@ -87,6 +91,10 @@ ApplicationWindow {
     property int themeMode: 0
     property bool timestamps: true
     property bool rightPaste: true
+    property bool terminalLongLines: false
+    property int terminalFontSize: 16
+    property int terminalCursorStyle: 0
+    property bool sftpFollowTerminal: true
     Palette { id: theme; mode: root.themeMode }
     TerminalMenu { id: terminalMenu }
     SessionMenu { id: sessionMenu }
@@ -118,6 +126,7 @@ ApplicationWindow {
     readonly property TerminalSession terminalSession: sessions.current
     property bool boardVisible: false
     property bool boardVisited: false
+    property string boardAlias: ""
     function showBoard() {
         boardVisited=true
         powerVisible=aiVisible=false
@@ -130,6 +139,18 @@ ApplicationWindow {
         target: aiCards
         function onChanged() {
             if (root.aiVisible && !aiCards.count) { root.aiVisible=false; Qt.callLater(root.focusTerminal) }
+        }
+        function onLiveMonitorRequested() {
+            if (root.aiVisible) root.aiCollapsed = false
+        }
+        function onAuthFailed(chat, message) {
+            const row = aiCards.indexOf(chat)
+            if (row < 0) return
+            root.activateAi(row, false)
+            Qt.callLater(function() {
+                if (root.aiVisible && assistantPane && aiCards.current === chat)
+                    assistantPane.openAuthRetry(message)
+            })
         }
     }
     function openAi(forBoard) {
@@ -264,7 +285,7 @@ ApplicationWindow {
             sessionList.positionViewAtIndex(index,ListView.Contain)
         } else root.focusTerminal()
     }
-    Rectangle {
+    RoundedBox {
         id: toolbar
         x: 12
         y: 14
@@ -272,7 +293,8 @@ ApplicationWindow {
         width: nav.width + 8
         radius: 22
         color: theme.panel
-        border.color: theme.border
+        borderWidth: theme.hairline
+        borderColor: theme.border
         Row {
             id: nav
             anchors.centerIn: parent
@@ -284,7 +306,7 @@ ApplicationWindow {
                     label: modelData
                     glyph: [0,1,2,4,5,9,4][index]
                     compact: root.narrow
-                    width: compact ? 48 : [96,94,108,100,94,84,94][index]
+                    width: compact ? 48 : implicitWidth
                     height: 36
                     selected: index === 6 ? root.boardVisible : index === 5 ? root.aiVisible : index === 4 && (root.powerVisible || !!powerController.state.connected)
                     onClicked: {
@@ -316,9 +338,10 @@ ApplicationWindow {
         width: Math.min(246, Math.max(0, root.width - x - (root.updateReady ? 276 : 156)))
         height: 38
         visible: theme.christmas && width >= 84
-        source: "qrc:/art/garland.png"
+        source: "image://art/garland"
+        sourceSize: Qt.size(Math.max(1, Math.round(width)), Math.max(1, Math.round(height)))
         fillMode: Image.PreserveAspectFit
-        mipmap: true
+        smooth: true
     }
     Image {
         x: root.width - 132
@@ -326,12 +349,13 @@ ApplicationWindow {
         width: 39
         height: 20
         visible: theme.christmas && !root.updateReady && x > toolbar.x + toolbar.width + 30
-        source: "qrc:/art/holly.png"
-        mipmap: true
+        source: "image://art/holly"
+        sourceSize: Qt.size(39, 20)
+        smooth: true
     }
     Tool {
         x: root.width - width - 92; y: 18; height: 36
-        width: root.narrow ? 36 : 118
+        width: root.narrow ? 36 : implicitWidth
         visible: root.updateReady && x > toolbar.x + toolbar.width + 8
         primary: true; label: "更新并重启"; compact: root.narrow; glyph: 24
         onClicked: startupUpdate.install()
@@ -342,7 +366,7 @@ ApplicationWindow {
         width: 36
         height: 36
         glyph: 8
-        iconSize: 18
+        iconSize: 20
         toolbar: true
         hint: serialSharing.active ? "终端设置 · 串口共享中\n" + serialSharing.status : "终端设置"
         Rectangle {
@@ -365,23 +389,26 @@ ApplicationWindow {
         hint: "切换主题"
         onClicked: root.themeMode = (root.themeMode + 1) % 3
         Image {
-            anchors.centerIn: parent
+            x: theme.snap((parent.width - width) / 2)
+            y: theme.snap((parent.height - height) / 2)
             visible: theme.christmas
-            source: "qrc:/art/tree.png"
-            width: 16
-            height: 19
-            mipmap: true
+            source: "image://art/tree-mini"
+            sourceSize: Qt.size(20, 20)
+            width: 20
+            height: 20
+            smooth: true
         }
     }
-    Rectangle {
+    RoundedBox {
         id: left
         x: 12
         y: 70
         width: root.leftCollapsed ? 48 : Math.min(root.preferredLeft, root.width - 508)
         height: root.height - 82
         color: theme.panel
-        border.color: theme.border
-        radius: 12
+        borderWidth: theme.hairline
+        borderColor: theme.border
+        radius: theme.cardRadius
         Tool {
             x: root.leftCollapsed ? 8 : 10
             y: 16
@@ -412,8 +439,9 @@ ApplicationWindow {
                 glyph: 32
                 ink: theme.dark ? "#30d158" : "#1c893d"
                 hint: "重新连接"
-                enabled: !root.powerVisible && !root.aiVisible && sessions.selected >= 0 && !root.busy
-                onClicked: sessionMenu.header(terminalSession,"reconnect")
+                enabled: root.aiVisible ? (!!aiCards.current && aiCards.current.canReconnect) :
+                         (!root.powerVisible && sessions.selected >= 0 && !root.busy)
+                onClicked: sessionMenu.header(root.aiVisible ? aiCards.current : terminalSession, "reconnect", false, root.aiVisible)
             }
             ListView {
                 id: sessionList
@@ -465,21 +493,22 @@ ApplicationWindow {
                 model: sessions
                 currentIndex: sessions.selected
                 boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar {}
+                ScrollBar.vertical: AppScrollBar { id: sessionScroll }
+                readonly property real cardWidth: Math.max(0, width - (sessionScroll.shown ? 12 : 0))
                 footer: Column {
                     property alias powerItem: powerRail
                     property alias boardItem: boardRail
                     function railAt(row) { return aiRail.itemAt(row) }
-                    width: sessionList.width; spacing: 6
+                    width: sessionList.cardWidth; spacing: 6
                     topPadding: sessionList.count && (root.powerCard.open || aiCards.count || root.boardVisited) ? 6 : 0
-                    Rectangle {
+                    RoundedBox {
                         id: powerRail
                         objectName: "powerConnectionCard"
                         visible: root.powerCard.open
-                        width: parent.width; height: 48; radius: 12
+                        width: parent.width; height: 48; radius: theme.cardRadius
                         color: root.powerVisible ? theme.accent : theme.raised
-                        border.width: sessionList.activeFocus && root.powerVisible ? 2 : 0
-                        border.color: theme.danger
+                        borderWidth: sessionList.activeFocus && root.powerVisible ? 2 : 0
+                        borderColor: theme.danger
                         Icon {
                             x: 10; y: 12; width: 24; height: width
                             glyph: 5; toolbar: true; white: root.powerVisible || theme.dark
@@ -495,24 +524,28 @@ ApplicationWindow {
                                 width: parent.width; spacing: 5
                                 Rectangle {
                                     anchors.verticalCenter: parent.verticalCenter
-                                    width: 6; height: 6; radius: 3
-                                    color: root.powerCard.connected ? (root.powerVisible ? "white" : theme.accent) :
-                                           root.powerVisible ? "#f48f91" : theme.danger
+                                    width: 7; height: 7; radius: 3.5
+                                    color: root.powerCard.connected
+                                           ? (root.powerVisible ? theme.statusOnlineOnAccent : theme.statusOnline)
+                                           : root.powerCard.live
+                                             ? (root.powerVisible ? theme.statusPendingOnAccent : theme.statusPending)
+                                             : (root.powerVisible ? theme.statusOfflineOnAccent : theme.statusOffline)
                                 }
                                 Text {
-                                    width: parent.width-11; elide: Text.ElideRight; textFormat: Text.PlainText
+                                    width: parent.width-12; elide: Text.ElideRight; textFormat: Text.PlainText
                                     text: root.powerCard.label || ""; font.pixelSize: 12
                                     color: root.powerVisible ? "white" : root.powerCard.warning ? theme.danger : theme.muted
                                 }
                             }
                         }
                         MouseArea {
+                            id: powerCardHover
                             anchors.fill: parent; hoverEnabled: true
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
-                            ToolTip.visible: containsMouse && !sessionMenu.visible
-                            ToolTip.delay: 450
-                            ToolTip.text: ((root.powerCard.alias || root.powerCard.address || "") + "\n" +
-                                (root.powerCard.label || "")).replace(/&/g,"&amp;").replace(/</g,"&lt;")
+                            AppToolTip {
+                                visible: powerCardHover.containsMouse && !sessionMenu.visible
+                                text: (root.powerCard.alias || root.powerCard.address || "") + "\n" + (root.powerCard.label || "")
+                            }
                             onClicked: {
                                 if (mouse.button===Qt.RightButton) sessionMenu.present(null,mapToItem(root.contentItem,mouse.x,mouse.y))
                                 else root.activateSession(sessionList.count,false)
@@ -522,34 +555,37 @@ ApplicationWindow {
                     Repeater {
                         id: aiRail
                         model: aiCards
-                        Rectangle {
+                        RoundedBox {
                             objectName: "aiConnectionCard"
-                            width: sessionList.width; height: 48; radius: 12
+                            width: sessionList.cardWidth; height: 48; radius: theme.cardRadius
                             readonly property bool chosen: root.aiVisible && index===aiCards.selected
                             color: chosen ? theme.accent : theme.raised
-                            border.width: chosen && sessionList.activeFocus ? 2 : 0
-                            border.color: theme.danger
+                            borderWidth: chosen && sessionList.activeFocus ? 2 : 0
+                            borderColor: theme.danger
                             Icon { x: 10; y: 12; width: 24; height: width; glyph: 9; toolbar: true; white: chosen || theme.dark }
                             Column {
                                 x: 40; y: 4; width: parent.width-44
                                 Text { width: parent.width; text: cardTitle; textFormat: Text.PlainText; elide: Text.ElideRight;
                                        font.family: uiFontFamily; font.pixelSize: 13; color: chosen ? "white" : theme.ink }
                                 Row {
-                                    width: parent.width; spacing: 6
+                                    width: parent.width; spacing: 5
                                     Rectangle {
-                                        anchors.verticalCenter: parent.verticalCenter; width: 6; height: 6; radius: 3
-                                        color: cardAlert===2 || !cardChat.active ? (chosen ? "#f48f91" : theme.danger) :
-                                               chosen ? "white" : theme.accent
+                                        anchors.verticalCenter: parent.verticalCenter; width: 7; height: 7; radius: 3.5
+                                        color: cardChat.active
+                                               ? (chosen ? theme.statusOnlineOnAccent : theme.statusOnline)
+                                               : (chosen ? theme.statusOfflineOnAccent : theme.statusOffline)
                                     }
                                     Text { width: parent.width-12; text: cardCaption; textFormat: Text.PlainText; elide: Text.ElideRight;
                                            font.family: uiFontFamily; font.pixelSize: 12; color: chosen ? "white" : cardAlert===2 ? theme.danger : cardAlert===1 ? theme.accent : theme.muted }
                                 }
                             }
                             MouseArea {
+                                id: aiCardHover
                                 anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                ToolTip.visible: containsMouse && !sessionMenu.visible
-                                ToolTip.delay: 450
-                                ToolTip.text: (cardTitle+"\n"+cardChat.status).replace(/&/g,"&amp;").replace(/</g,"&lt;")
+                                AppToolTip {
+                                    visible: aiCardHover.containsMouse && !sessionMenu.visible
+                                    text: cardTitle + "\n" + cardChat.status
+                                }
                                 onClicked: {
                                     if (mouse.button===Qt.RightButton) sessionMenu.present(cardChat,mapToItem(root.contentItem,mouse.x,mouse.y),true)
                                     else root.activateAi(index,false)
@@ -557,25 +593,44 @@ ApplicationWindow {
                             }
                         }
                     }
-                    Rectangle {
-                        id: boardRail; visible: root.boardVisited; width: sessionList.width; height: 48; radius: 12
+                    RoundedBox {
+                        id: boardRail; visible: root.boardVisited; width: sessionList.cardWidth; height: 48; radius: theme.cardRadius
                         color: root.boardVisible ? theme.accent : theme.raised
-                        border.width: root.boardVisible && sessionList.activeFocus ? 2 : 0; border.color: theme.danger
+                        borderWidth: root.boardVisible && sessionList.activeFocus ? 2 : 0; borderColor: theme.danger
                         Icon { x: 10; y: 12; width: 24; height: width; glyph: 9; toolbar: true; white: root.boardVisible || theme.dark }
-                        Text { x: 40; y: 4; text: "板卡测试"; font.family: uiFontFamily; font.pixelSize: 13; color: root.boardVisible ? "white" : theme.ink }
-                        Rectangle { x: 40; y: 30; width: 6; height: 6; radius: 3; color: root.boardVisible ? "#f48f91" : theme.danger }
-                        Text { x: 52; y: 24; text: boardTest.state.running ? "工位运行中" : "测试工位";
-                               font.family: uiFontFamily; font.pixelSize: 12; color: root.boardVisible ? "white" : theme.muted }
-                        MouseArea { anchors.fill: parent; onClicked: root.showBoard() }
+                        Column {
+                            x: 40; y: 4; width: parent.width - 44
+                            Text { width: parent.width; text: root.boardAlias || "板卡测试"; elide: Text.ElideRight; font.family: uiFontFamily; font.pixelSize: 13; color: root.boardVisible ? "white" : theme.ink }
+                            Row {
+                                width: parent.width; spacing: 5
+                                Rectangle {
+                                    anchors.verticalCenter: parent.verticalCenter; width: 7; height: 7; radius: 3.5
+                                    color: boardTest.state.running
+                                           ? (root.boardVisible ? theme.statusOnlineOnAccent : theme.statusOnline)
+                                           : (root.boardVisible ? theme.statusOfflineOnAccent : theme.statusOffline)
+                                }
+                                Text { width: parent.width - 12; elide: Text.ElideRight; text: boardTest.state.running ? "工位运行中" : "测试工位";
+                                       font.family: uiFontFamily; font.pixelSize: 12; color: root.boardVisible ? "white" : theme.muted }
+                            }
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            onClicked: {
+                                if (mouse.button === Qt.RightButton)
+                                    sessionMenu.present(null, mapToItem(root.contentItem, mouse.x, mouse.y), false, true)
+                                else root.showBoard()
+                            }
+                        }
                     }
                 }
-                delegate: Rectangle {
-                    width: sessionList.width
+                delegate: RoundedBox {
+                    width: sessionList.cardWidth
                     height: 48
-                    radius: 12
+                    radius: theme.cardRadius
                     readonly property bool chosen: !root.boardVisible && !root.powerVisible && !root.aiVisible && index === sessions.selected
-                    border.width: sessionList.activeFocus && chosen ? 2 : 0
-                    border.color: theme.danger
+                    borderWidth: sessionList.activeFocus && chosen ? 2 : 0
+                    borderColor: theme.danger
                     color: chosen ? theme.accent : theme.raised
                     Icon {
                         x: 10
@@ -599,23 +654,38 @@ ApplicationWindow {
                             elide: Text.ElideRight
                             font.pixelSize: 13
                         }
-                        Text {
+                        Row {
                             width: parent.width
-                            elide: Text.ElideRight
-                            id: sessionState
-                            text: (unreadStatus ? "新状态 · " : "") + (channel.connected ? "● 已连接" : channel.connecting ? "连接中" : "已断开") +
-                                  (channel.logLabel ? " · " + channel.logLabel : "")
-                            color: chosen ? "white" : unreadStatus ? (channel.connected ? theme.accent : theme.danger) : theme.muted
-                            font.pixelSize: 12
+                            spacing: 5
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 7; height: 7; radius: 3.5
+                                color: channel.connecting
+                                       ? (chosen ? theme.statusPendingOnAccent : theme.statusPending)
+                                       : channel.connected
+                                         ? (chosen ? theme.statusOnlineOnAccent : theme.statusOnline)
+                                         : (chosen ? theme.statusOfflineOnAccent : theme.statusOffline)
+                            }
+                            Text {
+                                width: parent.width - 12
+                                elide: Text.ElideRight
+                                id: sessionState
+                                text: (unreadStatus ? "新状态 · " : "") + (channel.connected ? "已连接" : channel.connecting ? "连接中" : "已断开") +
+                                      (channel.logLabel ? " · " + channel.logLabel : "")
+                                color: chosen ? "white" : unreadStatus ? (channel.connected ? theme.accent : theme.danger) : theme.muted
+                                font.pixelSize: 12
+                            }
                         }
                     }
                     MouseArea {
+                        id: sessionCardHover
                         anchors.fill: parent
                         hoverEnabled: true
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
-                        ToolTip.visible: containsMouse && !sessionMenu.visible && (!!cardAlias || sessionAddress.truncated || sessionState.truncated || unreadStatus)
-                        ToolTip.delay: 450
-                        ToolTip.text: (channel.address+"\n"+channel.status).replace(/&/g,"&amp;").replace(/</g,"&lt;")
+                        AppToolTip {
+                            visible: sessionCardHover.containsMouse && !sessionMenu.visible && (!!cardAlias || sessionAddress.truncated || sessionState.truncated || unreadStatus)
+                            text: channel.address + "\n" + channel.status
+                        }
                         onClicked: {
                             if (mouse.button===Qt.RightButton)
                                 sessionMenu.present(channel,mapToItem(root.contentItem,mouse.x,mouse.y))
@@ -625,13 +695,14 @@ ApplicationWindow {
                 }
             }
             Image {
-                source: "qrc:/art/holly.png"
+                source: "image://art/holly"
+                sourceSize: Qt.size(48, 26)
                 visible: theme.christmas
                 x: 28
                 y: parent.height - 192
                 width: 48
                 height: 26
-                mipmap: true
+                smooth: true
             }
             Rectangle {
                 x: 16
@@ -676,7 +747,7 @@ ApplicationWindow {
         onPositionChanged: if (pressed)
             root.preferredLeft = Math.max(178, Math.min(360, mapToItem(root.contentItem, mouse.x, 0).x - 18))
     }
-    Rectangle {
+    RoundedBox {
         id: center
         BoardPane {
             id: station
@@ -704,14 +775,15 @@ ApplicationWindow {
         y: left.y
         width: sidePanel.x - x - 12
         height: left.height
-        radius: 12
-        border.color: theme.border
-        color: root.liveMonitor ? theme.dark ? theme.raised : theme.window : theme.field
+        radius: theme.cardRadius
+        borderWidth: theme.hairline
+        borderColor: theme.border
+        color: root.liveMonitor ? theme.dark ? theme.raised : theme.window : theme.terminal
         Item {
             id: terminalSurface
             parent: root.liveMonitor ? aiMonitor.viewport : center
             anchors.fill: parent
-            visible: !root.boardVisible && (!root.liveMonitor || aiMonitor.tab===0 && !!aiMonitor.pane && !aiMonitor.pane.longLines)
+            visible: !root.boardVisible && (!root.liveMonitor || aiMonitor.tab===0 && !!aiMonitor.pane)
             clip: true
             Image {
                 visible: theme.christmas && !root.liveMonitor
@@ -722,9 +794,10 @@ ApplicationWindow {
                 width: 92
                 height: 92
                 fillMode: Image.PreserveAspectFit
-                source: "qrc:/art/tree.png"
+                source: "image://art/tree"
+                sourceSize: Qt.size(92, 92)
                 opacity: 0.38
-                mipmap: true
+                smooth: true
             }
             Repeater {
                 id: terminals
@@ -737,15 +810,54 @@ ApplicationWindow {
                     enabled: visible && height>0
                     id: terminalView
                     dark: theme.dark
+                    background: theme.terminal
+                    scrollThumb: theme.scrollThumb
+                    scrollThumbHover: theme.scrollThumbHover
+                    scrollThumbPressed: theme.scrollThumbPressed
+                    longLines: root.liveMonitor ? (!!aiMonitor.pane && aiMonitor.pane.longLines) : root.terminalLongLines
+                    fontSize: root.terminalFontSize
+                    cursorStyle: root.terminalCursorStyle
                     timestamps: root.timestamps
                     rightPaste: root.rightPaste
                     shortcuts: terminalKeys
+                    onFontSizeRequested: function(sz) { root.terminalFontSize = sz }
                     onSearchRequested: searchBar.openFor(terminalView)
                     onToggleTimestamps: root.timestamps = !root.timestamps
                     onNotice: statusPopup.show(message)
                     onQuoteRequested: root.quoteTerminal()
                     onMenuRequested: function(px, py) { terminalMenu.show(terminalView, mapToItem(root.contentItem, px, py)) }
                 }
+            }
+            Tool {
+                id: jumpBottomBtn
+                readonly property var activeView: {
+                    if (!terminalSurface.visible) return null
+                    const target = root.liveMonitor ? aiMonitor.selected : sessions.current
+                    if (!root.liveMonitor && sessions.selected >= 0 && sessions.selected < terminals.count) {
+                        const direct = terminals.itemAt(sessions.selected)
+                        if (direct && direct.visible) return direct
+                    }
+                    for (let i = 0; i < terminals.count; ++i) {
+                        const tv = terminals.itemAt(i)
+                        if (tv && tv.session === target && tv.visible) return tv
+                    }
+                    return null
+                }
+                visible: !!activeView && activeView.scrolledUp
+                anchors.right: parent.right
+                anchors.rightMargin: 18
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 18
+                width: 34
+                height: 34
+                radius: 17
+                glyph: 30
+                turn: 180
+                iconSize: 15
+                hint: "跳转到最新位置"
+                primary: true
+                z: 6
+                onClicked: if (activeView) activeView.scrollToBottom()
             }
             TerminalSearchBar { id: searchBar }
         }
@@ -765,32 +877,61 @@ ApplicationWindow {
             else root.preferredWidth=Math.max(260,Math.min(650,wanted))
         }
     }
-    Rectangle {
+    RoundedBox {
         id: sidePanel
         readonly property int terminalTab: root.terminalSession ? root.terminalSession.sidebarTab : 0
-        property bool sftpQueue: false
-        onTerminalTabChanged: sftpQueue=false
-        Connections {
-            target: root
-            function onTerminalSessionChanged() { sidePanel.sftpQueue=false }
-        }
         readonly property int tab: root.boardVisible ? 5 : root.liveMonitor ? -1 : terminalTab
         readonly property var transferJobs: {
-            const jobs=[]
-            if (tab===1) {
-                const rows=root.terminalSession.sftp.tasks || []
-                const row=rows.find(function(item){ return item.state===1 }) || rows[rows.length-1]
-                if (row) jobs.push({title:(row.upload ? "上传 · " : "下载 · ")+row.name,
-                    done:row.state===2 ? Math.max(1,row.total) : row.bytes,
-                    total:row.state===2 ? Math.max(1,row.total) : row.total, failed:row.state===3})
-            } else if (tab===2) {
-                const rows=tftp.progress.transfers || []
-                for (const row of rows) jobs.push({title:"TFTP · "+(row.name || "下载"), done:row.sent, total:row.total})
-                const serial=root.terminalSession.transfer
-                if (serial.busy || serial.success) jobs.push({title:"串口传输",
-                    done:serial.success ? Math.max(1,serial.bytes) : serial.bytes,
-                    total:serial.success ? Math.max(1,serial.bytes) : serial.total})
-                if (!jobs.length && tftp.progress.unknown) jobs.push({title:"TFTP · 传输状态未知"})
+            const jobs = []
+            if (tab === 1) {
+                const rows = root.terminalSession.sftp.tasks || []
+                if (rows.length) {
+                    let completed = 0, failed = 0, running = null, queued = false
+                    let sumDone = 0, sumTotal = 0
+                    for (let i = 0; i < rows.length; ++i) {
+                        const r = rows[i]
+                        if (r.state === 2) completed += 1
+                        else if (r.state === 3) failed += 1
+                        else if (r.state === 1 && !running) running = r
+                        else if (r.state === 0) queued = true
+                        const t = Math.max(0, Number(r.total) || 0)
+                        const b = r.state === 2 ? t : Math.max(0, Number(r.bytes) || 0)
+                        sumTotal += t
+                        sumDone += t > 0 ? Math.min(t, b) : 0
+                    }
+                    const active = !!running || queued
+                    let fraction = 0
+                    if (completed === rows.length) fraction = 1
+                    else if (sumTotal > 0) fraction = Math.max(0, Math.min(1, sumDone / sumTotal))
+                    else {
+                        const part = running && running.percent >= 0 ? Math.min(100, running.percent) / 100 : 0
+                        fraction = Math.max(0, Math.min(1, (completed + part) / rows.length))
+                    }
+                    const detail = running
+                        ? ((running.upload ? "上传 · " : "下载 · ") + running.name)
+                        : (queued ? "等待传输" : failed > 0 ? "部分失败" : completed === rows.length ? "已完成" : "已取消")
+                    jobs.push({
+                        title: detail,
+                        done: sumTotal > 0 ? sumDone : completed,
+                        total: sumTotal > 0 ? sumTotal : rows.length,
+                        fraction: fraction,
+                        doneFiles: completed,
+                        totalFiles: rows.length,
+                        active: active,
+                        failed: failed > 0
+                    })
+                }
+            } else if (tab === 2) {
+                const rows = tftp.progress.transfers || []
+                for (const row of rows) jobs.push({title: "TFTP · " + (row.name || "下载"), done: row.sent, total: row.total, active: true})
+                const serial = root.terminalSession.transfer
+                if (serial.busy || serial.success) jobs.push({title: "串口传输",
+                    done: serial.success ? Math.max(1, serial.bytes) : serial.bytes,
+                    total: serial.success ? Math.max(1, serial.bytes) : serial.total,
+                    active: !!serial.busy,
+                    doneFiles: serial.success ? 1 : 0,
+                    totalFiles: 1})
+                if (!jobs.length && tftp.progress.unknown) jobs.push({title: "TFTP · 传输状态未知", active: true})
             }
             return jobs
         }
@@ -799,12 +940,13 @@ ApplicationWindow {
         width: Math.round(root.expanded + (48 - root.expanded) * root.progress)
         height: left.height
         color: root.aiVisible ? theme.dark ? theme.raised : theme.window : theme.panel
-        border.color: theme.border
-        radius: 12
+        borderWidth: theme.hairline
+        borderColor: theme.border
+        radius: theme.cardRadius
         clip: true
         Item {
             x: 16
-            y: root.liveMonitor ? 16 : 18
+            y: 16
             id: sideContent
             width: root.expanded - 32
             height: parent.height - y - 16
@@ -818,7 +960,7 @@ ApplicationWindow {
                 Repeater {
                     model: ["命令", "SFTP", "传输"]
                     Tool {
-                        width: Math.min(72, (root.expanded-78)/3)
+                        width: Math.min(implicitWidth, Math.floor((root.expanded - 78) / 3))
                         label: modelData
                         selected: sidePanel.tab === index
                         enabled: index!==1 || sftpPane.online
@@ -837,57 +979,80 @@ ApplicationWindow {
             NotebookPane {
                 id: notes
                 visible: sidePanel.tab === 0
-                y: 38
+                y: 42
                 width: parent.width
                 height: parent.height - y
             }
-            Item {
-                y: 38
+            Flickable {
+                id: transferScroll
+                y: 42
                 visible: sidePanel.tab === 2
                 width: parent.width
-                height: Math.max(0,progressBar.y-y-8)
-                Rectangle {
+                height: Math.max(0, progressBar.y - y - theme.outerGap)
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                readonly property int cardOverhead: theme.cardPadding * 2 + 20 + theme.rowGap
+                readonly property int serialCardHeight: Math.max(188, serialPane.implicitHeight + cardOverhead)
+                readonly property int tftpMinHeight: Math.max(210, tftpPane.minimumHeight + cardOverhead)
+                readonly property int tftpCardHeight: Math.max(tftpMinHeight, height - serialCardHeight - theme.outerGap)
+                contentWidth: width
+                contentHeight: tftpCardHeight + theme.outerGap + serialCardHeight
+                ScrollBar.vertical: AppScrollBar { id: transferBar }
+                readonly property real cardWidth: Math.max(0, width - (transferBar.shown ? 12 : 0))
+                RoundedBox {
                     id: tftpFrame
-                    width: parent.width; height: Math.min(328, Math.floor((parent.height-8)*0.54))
-                    color: theme.window; radius: 12; border.color: theme.border
-                    Text { x: 12; y: 8; text: "TFTP"; color: theme.ink; font.family: uiFontFamily; font.pixelSize: 13 }
-                    TftpPane { anchors.fill: parent; anchors.margins: 12; anchors.topMargin: 29 }
+                    width: transferScroll.cardWidth
+                    height: transferScroll.tftpCardHeight
+                    color: theme.window; radius: theme.cardRadius
+                    borderWidth: theme.hairline; borderColor: theme.border
+                    Text {
+                        x: theme.cardPadding; y: theme.cardPadding; height: 20; verticalAlignment: Text.AlignVCenter
+                        text: "TFTP"; color: theme.ink; font.family: uiFontFamily; font.pixelSize: 14; font.weight: theme.titleWeight
+                    }
+                    TftpPane {
+                        id: tftpPane
+                        anchors.fill: parent
+                        anchors.leftMargin: theme.cardPadding; anchors.rightMargin: theme.cardPadding
+                        anchors.bottomMargin: theme.cardPadding; anchors.topMargin: theme.cardPadding + 20 + theme.rowGap
+                    }
                 }
-                Rectangle {
-                    y: tftpFrame.height+8; width: parent.width; height: parent.height-y
-                    color: theme.window; radius: 12; border.color: theme.border
-                    Text { x: 12; y: 8; text: "串口传输"; color: theme.ink; font.family: uiFontFamily; font.pixelSize: 13 }
-                    SerialTransferPane { anchors.fill: parent; anchors.margins: 12; anchors.topMargin: 29 }
+                RoundedBox {
+                    y: tftpFrame.height + theme.outerGap
+                    width: transferScroll.cardWidth
+                    height: transferScroll.serialCardHeight
+                    color: theme.window; radius: theme.cardRadius
+                    borderWidth: theme.hairline; borderColor: theme.border
+                    Text {
+                        x: theme.cardPadding; y: theme.cardPadding; height: 20; verticalAlignment: Text.AlignVCenter
+                        text: "串口传输"; color: theme.ink; font.family: uiFontFamily; font.pixelSize: 14; font.weight: theme.titleWeight
+                    }
+                    SerialTransferPane {
+                        id: serialPane
+                        anchors.fill: parent
+                        anchors.leftMargin: theme.cardPadding; anchors.rightMargin: theme.cardPadding
+                        anchors.bottomMargin: theme.cardPadding; anchors.topMargin: theme.cardPadding + 20 + theme.rowGap
+                    }
                 }
-            }
-            Tool {
-                anchors.right: parent.right; anchors.rightMargin: 30; width: 72; height: 30
-                visible: sidePanel.tab===1 && sftpPane.online
-                label: sidePanel.sftpQueue ? "文件" : "传输队列"
-                onClicked: sidePanel.sftpQueue=!sidePanel.sftpQueue
             }
             SftpPane {
                 id: sftpPane
-                y: 38
+                y: 42
                 visible: sidePanel.tab === 1 && online
-                transfers: sidePanel.sftpQueue
                 width: parent.width
-                height: Math.max(0,progressBar.y-y-8)
+                height: Math.max(0, progressBar.y - y - theme.outerGap)
             }
             TransferProgress {
                 id: progressBar
                 anchors.bottom: parent.bottom; width: parent.width
-                visible: sidePanel.tab===2 || (sidePanel.tab===1 && sftpPane.online)
+                visible: sidePanel.tab === 2 || (sidePanel.tab === 1 && sftpPane.online)
                 jobs: sidePanel.transferJobs
-                queueMode: sidePanel.tab===1
-                onQueueRequested: sidePanel.sftpQueue=!sidePanel.sftpQueue
-                Connections { target: root; function onTerminalSessionChanged() { progressBar.cursor=0 } }
-                Connections { target: sidePanel; function onTabChanged() { progressBar.cursor=0 } }
+                Connections { target: root; function onTerminalSessionChanged() { progressBar.cursor = 0 } }
+                Connections { target: sidePanel; function onTabChanged() { progressBar.cursor = 0 } }
             }
         }
         Tool {
-            x: parent.width - 40
-            y: 16
+            x: root.aiVisible && root.progress === 0 ? parent.width - 52 : parent.width - 40
+            y: root.aiVisible && root.progress === 0 ? 22 : 16
             visible: !root.boardVisible
             glyph: 13
             hint: root.sidebarCollapsed ? "展开" : "收起"
@@ -899,6 +1064,7 @@ ApplicationWindow {
         }
     }
     property int petCharacter: 4
+    property string petCustomId: ""
     property int petSize: 2
     property bool petEnabled: true
     property bool petFollow: true
@@ -914,8 +1080,13 @@ ApplicationWindow {
     function syncPet() {
         if (!petReady) return
         companion.configure(petCharacter,petEnabled,petFollow,petOpening,petDesktop,petRoam)
+        petCustomId = companion.currentCustomId
         if (petDesktop) petWindow.reposition()
         petClock.refresh()
+    }
+    Connections {
+        target: companion
+        function onNotice(message) { statusPopup.show(message) }
     }
     onPetCharacterChanged: syncPet()
     onPetSizeChanged: syncPet()
@@ -953,12 +1124,23 @@ ApplicationWindow {
     Window {
         id: petWindow
         title: "SerialCtl 宠物"
-        onVisibleChanged: if (visible) Qt.callLater(function() {
-            if (petWindow.visible) {
-                petWindow.reposition()
-                if (root.petTopmost) petWindow.raise()
+        transientParent: null
+        function keepFloating() {
+            if (!visible) return
+            reposition()
+            companion.ensureFloating(petWindow, root.petTopmost)
+            if (root.petTopmost) raise()
+        }
+        onVisibleChanged: if (visible) Qt.callLater(keepFloating)
+        Connections {
+            target: root
+            function onVisibilityChanged() {
+                if (petWindow.visible) Qt.callLater(petWindow.keepFloating)
             }
-        })
+            function onPetTopmostChanged() {
+                if (petWindow.visible) Qt.callLater(petWindow.keepFloating)
+            }
+        }
         flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus |
                (root.petTopmost ? Qt.WindowStaysOnTopHint : 0)
         color: "transparent"
@@ -966,8 +1148,13 @@ ApplicationWindow {
         width: root.petSide+36
         height: root.petSide+44
         function reposition() {
-            var px = root.petX === -2147483647 ? root.x + 32 : root.petX
-            var py = root.petY === -2147483647 ? root.y + root.height - 364 : root.petY
+            var validRoot = root.visibility !== Window.Minimized && root.x > -10000 && root.y > -10000
+            var px = root.petX !== -2147483647 ? root.petX : (validRoot ? root.x + 32 : 32)
+            var py = root.petY !== -2147483647 ? root.petY : (validRoot ? root.y + root.height - 364 : 360)
+            if (root.petX === -2147483647 && validRoot) {
+                root.petX = Math.round(px)
+                root.petY = Math.round(py)
+            }
             var bounds = companion.desktopBounds(px+width/2,py+height/2)
             x = Math.round(Math.max(bounds.x,Math.min(px+(root.petFrame.walkX||0),bounds.x+bounds.width-width)))
             y = Math.round(Math.max(bounds.y,Math.min(py+(root.petFrame.walkY||0),bounds.y+bounds.height-height)))

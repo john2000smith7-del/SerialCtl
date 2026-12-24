@@ -20,6 +20,7 @@ class AiCards : public QAbstractListModel {
         bool closePending=false;
         int unread=0;
         pet::Activity activity=pet::Activity::Offline;
+        QString customAlias;
     };
     QList<Card> items_;
     QSettings& settings_;
@@ -61,6 +62,7 @@ class AiCards : public QAbstractListModel {
         return "ai/cards/"+key;
     }
     QString alias(const Card& card) const {
+        if (!card.customAlias.isEmpty()) return card.customAlias;
         const auto key=aliasKey(card);
         return key.isEmpty() ? QString{} : settings_.value(key).toString();
     }
@@ -99,6 +101,16 @@ public:
     enum Role { Chat=Qt::UserRole, Title, Caption, Alert };
     std::function<void(QJsonObject)> bindBoard;
     std::function<bool()> boardLocked;
+    AiController::HostHooks hostHooks;
+    void setHostHooks(AiController::HostHooks hooks) {
+        hostHooks = std::move(hooks);
+        for (const auto& card : items_) card.chat->hostHooks = hostHooks;
+    }
+    AiController* cardAt(int index) const {
+        if (index < 0 || index >= items_.size()) return nullptr;
+        return items_[index].chat;
+    }
+    AiController* currentController() const { return current_; }
     AiCards(QSettings& settings,PetController& pet) : settings_(settings),pet_(pet) {}
     ~AiCards() override {
         for (const auto& card: items_) {
@@ -142,8 +154,13 @@ public:
         if (count()>=12) return false;
         auto* chat=new AiController(settings_,pet_);
         chat->setParent(this);
+        chat->setTrackRemoteChanges(true);
+        chat->setLazyInitialChat(true);
         chat->drivePet(false);
+        chat->hostHooks = hostHooks;
         connect(chat,&AiController::changed,this,[this,chat]{ refresh(chat); });
+        connect(chat,&AiController::liveMonitorRequested,this,[this,chat]{ emit liveMonitorRequested(chat); });
+        connect(chat,&AiController::authFailed,this,[this,chat](const QString& message){ emit authFailed(chat,message); });
         if (board) {
             board_=chat;
             chat->buildServer=[this](QJsonObject profile){ if (bindBoard) bindBoard(std::move(profile)); };
@@ -175,6 +192,7 @@ public:
             emit dataChanged(index(row),index(row),{Caption,Alert});
         }
     }
+    Q_INVOKABLE int indexOf(QObject* chat) const { return rowFor(chat); }
     Q_INVOKABLE QVariantMap cardInfo(QObject* owner) const {
         const auto row=rowFor(owner);
         if (row<0) return {};
@@ -182,10 +200,11 @@ public:
         const bool ready=available(card);
         const auto key=aliasKey(card);
         const auto name=alias(card);
-        const auto stamp=QString("%1:%2:%3:%4:%5:%6:%7").arg(card.id).arg(card.chat->connectionEpoch())
-            .arg(card.chat->active()).arg(card.chat->connected()).arg(ready).arg(key,name);
+        const auto stamp=QString("%1:%2:%3:%4:%5:%6:%7:%8").arg(card.id).arg(card.chat->connectionEpoch())
+            .arg(card.chat->active()).arg(card.chat->connected()).arg(card.chat->canReconnect()).arg(ready).arg(key,name);
         return {{"stamp",stamp},{"address",address(card)},{"alias",name},{"close",ready},
-                {"disconnect",ready && card.chat->connected()},{"rename",ready && !key.isEmpty()}};
+                {"disconnect",ready && card.chat->connected()},
+                {"reconnect",ready && card.chat->canReconnect()},{"rename",ready}};
     }
     Q_INVOKABLE QString cardAction(QObject* owner,QString stamp,QString action,QString name) {
         const auto info=cardInfo(owner);
@@ -197,12 +216,18 @@ public:
             if (name.size()>64 || name.contains(QRegularExpression("[\x00-\x1f\x7f]"))) return tr("卡片名称无效");
             const auto key=aliasKey(card);
             name=name.trimmed();
-            if (name.isEmpty()) settings_.remove(key);
-            else settings_.setValue(key,name);
-            settings_.sync();
-            if (settings_.status()!=QSettings::NoError) return tr("无法保存卡片名称");
+            if (!key.isEmpty()) {
+                card.customAlias.clear();
+                if (name.isEmpty()) settings_.remove(key);
+                else settings_.setValue(key,name);
+                settings_.sync();
+                if (settings_.status()!=QSettings::NoError) return tr("无法保存卡片名称");
+            } else {
+                card.customAlias=name;
+            }
             refresh(card.chat);
-        } else if (action=="disconnect") card.chat->close();
+        } else if (action=="reconnect") card.chat->reconnect();
+        else if (action=="disconnect") card.chat->close();
         else if (action=="close") {
             if (!card.chat->active()) remove(row);
             else { card.closePending=true; card.chat->close(); }
@@ -228,5 +253,7 @@ public:
     }
 signals:
     void changed();
+    void liveMonitorRequested(AiController* chat);
+    void authFailed(QObject* chat, const QString& message);
 };
 }

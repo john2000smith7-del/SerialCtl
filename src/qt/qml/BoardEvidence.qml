@@ -7,10 +7,10 @@ Item {
     property int tab: 0
     property var view: boardTest.state.view || ({})
     Row {
-        width: parent.width-24; spacing: 3
+        width: parent.width-34; spacing: 6
         Repeater {
             model: ["终端","测试项","命令执行"]
-            Tool { width: [52,64,82][index]; height: 28; label: modelData; selected: true; primary: index===evidence.tab
+            Tool { height: 28; label: modelData; selected: true; primary: index===evidence.tab
                 onClicked: evidence.tab=index }
         }
     }
@@ -23,10 +23,13 @@ Item {
     }
     ScrollView {
         visible: evidence.tab!==1; y: 44; width: parent.width; height: parent.height-y; clip: true
+        contentWidth: availableWidth
+        ScrollBar.vertical: AppScrollBar {}
+        ScrollBar.horizontal: AppScrollBar { policy: ScrollBar.AlwaysOff }
         TextArea {
-            id: record; readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText
+            id: record; width: parent.width; readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText
             wrapMode: TextEdit.Wrap; color: theme.ink; font.pixelSize: 14
-            background: Rectangle { color: theme.field; radius: 8 }
+            background: RoundedBox { color: theme.field; radius: theme.cardRadius; borderWidth: theme.hairline; borderColor: theme.border }
             text: evidence.tab===2 ? evidence.view.log || "" : evidence.view.terminal || ""
             onTextChanged: if (!selectedText.length) cursorPosition=length
         }
@@ -35,10 +38,10 @@ Item {
         visible: evidence.tab===1; clip: true; spacing: 6
         y: 44; width: parent.width; height: parent.height-y
         model: evidence.view.results || []
-        ScrollBar.vertical: ScrollBar {}
+        ScrollBar.vertical: AppScrollBar {}
         Text { width: parent.width; visible: !parent.count; text: "暂无测试项"; color: theme.muted }
         delegate: Rectangle {
-            width: ListView.view.width-8; height: card.implicitHeight+20; radius: 9; color: theme.field
+            width: ListView.view.width-8; height: card.implicitHeight+20; radius: theme.cardRadius; color: theme.field
             Column {
                 id: card; x: 10; y: 10; width: parent.width-20; spacing: 6
                 Text { width: parent.width; text: modelData.name+" · "+modelData.state; color: theme.accent

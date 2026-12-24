@@ -274,7 +274,10 @@ int main(int argc, char** argv) {
     CHECK(!act(first,"rename","a\nb").isEmpty() && !act(first,"rename",QString(65,'a')).isEmpty());
     sessions.openTelnet("127.0.0.1", server.serverPort());
     auto* second = sessions.current();
-    CHECK(!act(first,"rename","dup").isEmpty());
+    CHECK(act(first,"rename","dup").isEmpty());
+    CHECK(sessions.data(sessions.index(0),SessionList::AliasRole).toString()=="dup");
+    CHECK(sessions.data(sessions.index(1),SessionList::AliasRole).toString().isEmpty());
+    CHECK(act(first,"rename","").isEmpty());
     CHECK(waitFor([&]{ return second->connected() && server.hasPendingConnections(); }));
     auto* b = server.nextPendingConnection();
     CHECK(sessions.rowCount() == 2 && first != second && sessions.selected() == 1);
@@ -351,7 +354,9 @@ int main(int argc, char** argv) {
     auto* cmd = sessions.current();
     CHECK(waitFor([&]{ return cmd->connected(); }));
     CHECK(!sessions.updateIdle());
-    CHECK(!act(cmd,"rename","name").isEmpty());
+    CHECK(act(cmd,"rename","构建终端").isEmpty());
+    CHECK(sessions.data(sessions.index(2),SessionList::AliasRole).toString()=="构建终端");
+    CHECK(act(cmd,"rename","").isEmpty() && sessions.data(sessions.index(2),SessionList::AliasRole).toString().isEmpty());
     CHECK(cmd->encoding() == 3 && cmd->ending() == 2);
     CHECK(!cmd->setTextOptions(0, 1, false));
     CHECK(cmd->setTextOptions(1, 2, true) && !cmd->localEcho());

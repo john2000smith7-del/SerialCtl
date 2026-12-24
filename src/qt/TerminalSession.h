@@ -11,6 +11,7 @@
 #include <QProcess>
 #include <QTextCodec>
 #include <QTimer>
+#include <QElapsedTimer>
 #include <QQueue>
 #include <QUuid>
 #include <optional>
@@ -30,12 +31,15 @@ class TerminalSession : public QObject {
     Q_PROPERTY(bool logging READ logging NOTIFY loggingChanged)
     Q_PROPERTY(QString logLabel READ logLabel NOTIFY loggingChanged)
     Q_PROPERTY(int encoding READ encoding NOTIFY stateChanged)
+    Q_PROPERTY(int detectedEncoding READ detectedEncoding NOTIFY stateChanged)
     Q_PROPERTY(int ending READ ending NOTIFY stateChanged)
     Q_PROPERTY(bool localEcho READ localEcho NOTIFY stateChanged)
     Q_PROPERTY(bool available READ available CONSTANT)
     Q_PROPERTY(bool ssh READ ssh NOTIFY stateChanged)
     Q_PROPERTY(bool serial READ serial NOTIFY stateChanged)
     Q_PROPERTY(bool localSerial READ localSerial NOTIFY stateChanged)
+    Q_PROPERTY(bool testHelper READ testHelper NOTIFY stateChanged)
+    Q_PROPERTY(bool lineEditor READ lineEditor WRITE setLineEditor NOTIFY stateChanged)
     Q_PROPERTY(bool cmd READ cmd NOTIFY stateChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY stateChanged)
     Q_PROPERTY(bool connecting READ connecting NOTIFY stateChanged)
@@ -58,7 +62,9 @@ public:
     void setSidebarTab(int tab);
     Q_INVOKABLE bool sftpShellAction(const QString& action, const QString& directory, const QString& name);
     QString projectKey(const QVariantMap& profile) const;
+    QString sshProjectKey() const { return connected_ && ssh() ? projectKey_ : QString(); }
     Q_INVOKABLE void browseProject(const QString& path);
+    Q_INVOKABLE void createProjectDirectory(const QString& parentPath, const QString& name);
     Q_INVOKABLE void cancelProject();
     Q_INVOKABLE void fileAction(QVariantMap request);
     bool available() const;
@@ -75,6 +81,18 @@ public:
     Q_INVOKABLE void cancelExport();
     bool ssh() const { return !user_.isEmpty(); }
     bool localSerial() const { return serialArgs_.value(0) == "--serial"; }
+    bool testHelper() const {
+        return serialArgs_.value(0) == QStringLiteral("--shared") &&
+               (serialArgs_.value(4) == QStringLiteral("testhelper") ||
+                serialArgs_.value(2) == QStringLiteral("10000"));
+    }
+    bool lineEditor() const { return testHelper() && testHelperLineEditor_; }
+    Q_INVOKABLE void setLineEditor(bool enabled);
+    bool isPasswordPrompt() const;
+    bool lineEditorActive() const {
+        return !cmd_ && lineEditor() && !model_.AlternateScreen() && !isPasswordPrompt();
+    }
+    bool usesLineEditor() const { return cmd_ || lineEditorActive(); }
     QJsonObject mcpSummary(int id) const;
     QJsonObject serialResource(const QString& id) const;
     bool shareRequest(const QJsonObject& message);
@@ -83,8 +101,12 @@ public:
     bool connected() const { return connected_; }
     bool connecting() const { return connecting_; }
     bool running() const { return running_; }
+    bool bootInterruptActive() const { return bootInterruptActive_; }
+    void flushOutput();
     QString address() const { return address_; }
     QString aliasKey() const;
+    QString customAlias() const { return customAlias_; }
+    void setCustomAlias(const QString& alias) { customAlias_ = alias; }
     QString cardStamp() const;
     bool boardOwned() const { return !boardRun_.isEmpty(); }
     bool canReconnect() const { return !connecting_ && !connected_ && host_.state()==QProcess::NotRunning; }
@@ -92,6 +114,12 @@ public:
     void retire();
     QString status() const { return status_; }
     const TerminalModel& model() const { return model_; }
+    void setLineWrapView(bool enabled) {
+        if (model_.LineWrapView() != enabled) {
+            model_.SetLineWrapView(enabled);
+            emit modelChanged();
+        }
+    }
     void resize(int columns, int rows);
     void send(const QByteArray& data);
     bool boardRequest(const QJsonObject& message);
@@ -101,6 +129,7 @@ public:
     void sendEnter();
     void sendSerialShortcut();
     int encoding() const { return encoding_; }
+    int detectedEncoding() const { return detectedEncoding_; }
     int ending() const { return cmd_ ? 2 : ssh() ? 0 : ending_; }
     bool localEcho() const { return echo_; }
     Q_INVOKABLE bool setTextOptions(int encoding, int ending, bool echo);
@@ -109,12 +138,15 @@ public:
     void connectCmd();
     void connectSsh(const QString& host, int port, const QString& user, const QString& password, bool save);
     void answerIdentity(bool accept);
-    void connectSerial(const QStringList& settings, const QString& label, bool shared = false);
+    void connectSerial(const QStringList& settings, const QString& label, bool shared = false,
+                       int encoding = -1, int ending = -1, bool echo = false);
     static void launch(QProcess& process, const QStringList& args);
     void disconnectSession();
     Q_INVOKABLE void reconnect();
     void cmdKey(int key, const QString& text, Qt::KeyboardModifiers flags);
     void insertCmd(const QString& text);
+    void lineEditorKey(int key, const QString& text, Qt::KeyboardModifiers flags);
+    void insertLineEditor(const QString& text);
     const CmdLineEditor& draft() const { return draft_; }
     Q_INVOKABLE void runSelection(const QString& text, int start, int end, int interval, bool repeat = false);
     Q_INVOKABLE void stopSelection();
@@ -129,6 +161,7 @@ signals:
     void logOpened(const QString& directory);
     void logMessage(const QString& text);
     void projectResult(QString path,QStringList children,QString error);
+    void projectDirectoryCreated(QString path,QString error);
     void filesChanged();
     void transferChanged();
     void sftpChanged();
@@ -149,6 +182,7 @@ private:
     QTimer poll_, observe_;
     QString projectKey_;
     unsigned projectSerial_=0, projectToken_=0;
+    QString projectCreatePath_;
     QString pendingOsc_, lastPrompt_;
     void observeDirectory();
     void start(const QString& password = {});
@@ -158,10 +192,12 @@ private:
     bool retry_ = false;
     CmdLineEditor draft_;
     bool cmd_ = false;
-    int encoding_ = 0, ending_ = 0;
+    bool testHelperLineEditor_ = true;
+    int encoding_ = 0, detectedEncoding_ = 0, ending_ = 0;
     bool echo_ = false;
     void sendOptions();
     unsigned codePage() const;
+    unsigned reportedCodePage() const;
     struct KeyStroke { int key; QString text; Qt::KeyboardModifiers flags; };
     QQueue<KeyStroke> deferred_;
     std::optional<CmdLineEditor::PastePlan> pendingInput_;
@@ -177,6 +213,10 @@ private:
     void readStatus();
     void sendGrid();
     void finish(const QString& reason);
+    bool bootInterruptActive_ = false;
+    QByteArray pendingOutput_;
+    QTimer flushTimer_;
+    QElapsedTimer lastFlush_;
     struct Export;
     std::shared_ptr<Export> export_;
     ContinuousLog log_, trace_;
@@ -189,6 +229,7 @@ private:
     bool connecting_ = false;
     QString address_;
     QString status_;
+    QString customAlias_;
 };
 
 } // namespace serialctl::qt

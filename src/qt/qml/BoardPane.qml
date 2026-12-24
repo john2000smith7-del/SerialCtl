@@ -1,6 +1,7 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQml.Models 2.15
+import SerialCtl 1.0
 
 Item {
     id: page
@@ -84,26 +85,26 @@ Item {
         Row {
             width: parent.width; spacing: 8
             Tool {
-                width: 104; glyph: label === "暂停测试" ? 27 : 8
+                glyph: label === "暂停测试" ? 27 : 8
                 label: !page.state.running ? "选择工序" : page.state.control===1 ? "撤回暂停" :
                        page.state.control===2 ? "继续测试" : "暂停测试"
                 primary: enabled; enabled: page.state.running ? page.state.control<3 : !page.locked
                 onClicked: page.state.running ? boardTest.togglePause() : stagesMenu.open()
-                Menu {
-                    id: stagesMenu; y: 32
-                    MenuItem { text: "完整测试"; enabled: !page.prerequisite; onTriggered: page.chooseFullRun() }
+                AppMenu {
+                    id: stagesMenu; y: 36
+                    AppMenuItem { text: "完整测试"; enabled: !page.prerequisite; onTriggered: page.chooseFullRun() }
                     Instantiator {
                         model: page.phases.slice(0,3)
-                        delegate: MenuItem { text: modelData; enabled: page.linked && !page.locked && (index===0 || !!repo.text.trim())
+                        delegate: AppMenuItem { text: modelData; enabled: page.linked && !page.locked && (index===0 || !!repo.text.trim())
                             onTriggered: { page.selectedPhase=index; confirmRun.open() } }
                         onObjectAdded: (index, item) => stagesMenu.insertItem(index+1,item)
                         onObjectRemoved: (index, item) => stagesMenu.removeItem(item)
                     }
-                    MenuItem { text: "分析提示词"; onTriggered: { prompt.text=page.customPrompt || page.state.defaultPrompt || ""; editor.open() } }
-                    MenuItem { text: "刷新传输网卡"; onTriggered: boardTest.init() }
+                    AppMenuItem { text: "分析提示词"; onTriggered: { prompt.text=page.customPrompt || page.state.defaultPrompt || ""; editor.open() } }
+                    AppMenuItem { text: "刷新传输网卡"; onTriggered: boardTest.init() }
                 }
             }
-            Tool { label: "取消测试"; glyph: 7; width: 104; selected: true; ink: theme.danger; enabled: !!page.state.running; onClicked: boardTest.cancel() }
+            Tool { label: "取消测试"; glyph: 7; selected: true; ink: theme.danger; enabled: !!page.state.running; onClicked: boardTest.cancel() }
         }
         Rectangle { width: parent.width; height: 1; color: theme.border }
         Row {
@@ -117,14 +118,15 @@ Item {
         id: pipeline; x: 23; width: parent.width-46
         anchors.top: header.bottom; anchors.topMargin: 8; anchors.bottom: parent.bottom; anchors.bottomMargin: 23
         model: page.phases; clip: true; spacing: 8
-        ScrollBar.vertical: ScrollBar {}
-        delegate: Rectangle {
-            width: pipeline.width-8; height: step.detail ? 52 : 44; radius: 8
+        ScrollBar.vertical: AppScrollBar {}
+        delegate: RoundedBox {
+            width: pipeline.width-8; height: step.detail ? 52 : 44; radius: theme.cardRadius
             property var step: (page.view.phases||[])[index] || ({})
             color: theme.raised
-            border.color: step.code===1 ? theme.accent : theme.raised
-            Rectangle {
-                x: 8; y: 11; width: 22; height: 22; radius: 11; color: step.code===1 ? theme.accent : theme.raised; border.color: theme.border
+            borderWidth: theme.hairline
+            borderColor: step.code===1 ? theme.accent : theme.raised
+            RoundedBox {
+                x: 8; y: 11; width: 22; height: 22; radius: 11; color: step.code===1 ? theme.accent : theme.raised; borderWidth: theme.hairline; borderColor: theme.border
                 Icon { anchors.centerIn: parent; width: 16; height: width; glyph: 15;
                        tint: theme.dark ? "#30d158" : "#1c893d"; visible: step.code===2 }
                 Text { anchors.centerIn: parent; color: step.code===1 ? "white" : theme.muted; text: String(index+1);
@@ -139,7 +141,9 @@ Item {
         }
     }
     Popup {
-        id: confirmRun; parent: Overlay.overlay; anchors.centerIn: parent
+        id: confirmRun; parent: Overlay.overlay
+        x: parent ? theme.snap((parent.width - width) / 2) : 0
+        y: parent ? theme.snap((parent.height - height) / 2) : 0
         property var device
         property string supplyId
         property string ip
@@ -151,7 +155,7 @@ Item {
             supplyId===page.powerId && params===page.limits && number===channel.index &&
             ip===nic.input.currentText && assistantChat && server===assistantChat.profile.user+"@"+assistantChat.profile.host)
         width: 480; height: warning.implicitHeight+100; padding: 18; modal: true; focus: true
-        background: Rectangle { color: theme.panel; radius: 12; border.color: theme.border }
+        background: RoundedBox { color: theme.panel; radius: theme.cardRadius; borderWidth: theme.hairline; borderColor: theme.border }
         Text {
             id: warning; width: parent.width; wrapMode: Text.WrapAnywhere; color: theme.ink; textFormat: Text.PlainText
             text: confirmRun.full ? (confirmRun.valid ?
@@ -180,21 +184,26 @@ Item {
         }
     }
     Popup {
-        id: editor; parent: Overlay.overlay; anchors.centerIn: parent
+        id: editor; parent: Overlay.overlay
+        x: parent ? theme.snap((parent.width - width) / 2) : 0
+        y: parent ? theme.snap((parent.height - height) / 2) : 0
         width: 540; height: 344; padding: 18; modal: true; focus: true
-        background: Rectangle { color: theme.panel; radius: 12; border.color: theme.border }
+        background: RoundedBox { color: theme.panel; radius: theme.cardRadius; borderWidth: theme.hairline; borderColor: theme.border }
         ScrollView {
             width: parent.width; height: parent.height-50; clip: true
+            contentWidth: availableWidth
+            ScrollBar.vertical: AppScrollBar {}
+            ScrollBar.horizontal: AppScrollBar { policy: ScrollBar.AlwaysOff }
             TextArea {
-                id: prompt; color: theme.ink; wrapMode: TextEdit.Wrap; selectByMouse: true; textFormat: TextEdit.PlainText
-                background: Rectangle { color: theme.field; radius: 8 }
+                id: prompt; width: parent.width; color: theme.ink; wrapMode: TextEdit.Wrap; selectByMouse: true; textFormat: TextEdit.PlainText
+                background: RoundedBox { color: theme.field; radius: theme.cardRadius; borderWidth: theme.hairline; borderColor: theme.border }
             }
         }
         Row {
-            anchors.bottom: parent.bottom
-            Tool { width: 168; label: "恢复默认"; onClicked: prompt.text=page.state.defaultPrompt||"" }
-            Tool { width: 168; label: "取消"; onClicked: editor.close() }
-            Tool { width: 168; label: "本次使用"; primary: true; enabled: !!prompt.text.trim() && prompt.text.length<=8192
+            anchors.right: parent.right; anchors.bottom: parent.bottom; spacing: theme.rowGap
+            Tool { selected: true; label: "恢复默认"; onClicked: prompt.text=page.state.defaultPrompt||"" }
+            Tool { selected: true; label: "取消"; onClicked: editor.close() }
+            Tool { label: "本次使用"; primary: true; enabled: !!prompt.text.trim() && prompt.text.length<=8192
                 onClicked: { page.customPrompt=prompt.text.trim(); editor.close() } }
         }
     }

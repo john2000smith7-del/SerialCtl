@@ -22,7 +22,7 @@ constexpr int kHttpReceiveTimeoutMs = 180000;
 constexpr size_t kMaxModelsBodyBytes = 4 * 1024 * 1024;
 constexpr size_t kMaxErrorBodyBytes = 256 * 1024;
 constexpr size_t kMaxToolOutputBytes = 96 * 1024;
-constexpr int kMaxToolRounds = 32;
+constexpr int kMaxToolRounds = 48;
 struct GatewayTransportError : std::runtime_error {
     DWORD code;
     explicit GatewayTransportError(DWORD value)
@@ -355,8 +355,8 @@ std::string GatewaySystemInstructions() {
     return std::string(EngineerInstructions()) + "\n" +
            std::string(u8"当前工作在 SerialCtl API 网关直连模式（AI 客户端运行在 Windows 宿主机）：\n"
                        u8"- 终端与电源操作：通过 `serialctl_*` 与 `mcp_terminal_*` / `mcp_session_*` / `mcp_power_*` 函数工具直接调用，严格遵守本地电源安全锁与只读/绑定限制。\n"
-                       u8"- 本地 Windows 工作空间：当激活本地工作空间时，通过 `mcp_workspace_*` 工具列目录、检索、读写或执行命令（只读模式下写/修改/执行命令将被严格拦截）。\n"
-                       u8"- 远程工作空间：当激活远程工作空间时，可通过已关联的 SSH 会话 `mcp_sftp_*` / `mcp_terminal_*` 工具访问远端。\n"
+                       u8"- 本地 Windows 工作空间：当激活本地工作空间时，默认具备完整读写与命令执行权限，直接通过 `mcp_workspace_*` 工具（info/list/search_text/read_file/write_file/edit_file/move/delete/exec）列目录、检索、读写、修改文件或执行 Windows 命令（仅当用户显式设为只读时写/执行才会被拦截）。\n"
+                       u8"- 远程 Linux 工作空间：当激活远程工作空间时，默认具备读写与命令执行权限，可直接通过已关联 SSH 会话的 `serialctl_command` / `serialctl_observe` / `serialctl_read`（先 `cd` 到目标目录）及 `mcp_sftp_*`（list/cd/mkdir/rename/delete/chmod/upload/download/transfers）与 `mcp_terminal_*` 工具完成远端读、写、修改、编译、传输与验证（仅当用户显式设为只读时写入才会被拦截）。\n"
                        u8"- 右侧「修改」面板已展示文件改动，回答时仅简要说明本轮结论、修改思路与实际验证结果，不编造未执行的命令或输出。");
 }
 
@@ -750,7 +750,7 @@ bool GatewayAiClient::WaitForToolReply(const std::string &reqKey, Json &resultOu
     return true;
 }
 
-Json GatewayAiClient::BuildResponsesPayload(const PendingTurn &turn, const std::vector<HistoryItem> &history) const {
+Json GatewayAiClient::BuildResponsesPayload(const PendingTurn &turn, const std::vector<HistoryItem> &history, bool disableTools) const {
     Json input = Json::array();
     for (const auto &item : history) {
         switch (item.kind) {
@@ -781,19 +781,25 @@ Json GatewayAiClient::BuildResponsesPayload(const PendingTurn &turn, const std::
             break;
         }
     }
+    if (disableTools) {
+        input.push_back({{"role", "user"},
+                         {"content", u8"[系统提示] 本轮工具调用次数已达上限（已保留全部工具输出）。请不再调用工具，直接用简洁中文向用户汇报已完成操作、实际证据、卡点原因与建议下一步。"}});
+    }
     Json payload = {{"model", turn.model},
                     {"instructions", GatewaySystemInstructions()},
                     {"input", std::move(input)},
-                    {"tools", BuildToolsForResponses()},
-                    {"tool_choice", "auto"},
                     {"stream", true},
                     {"store", false}};
+    if (!disableTools) {
+        payload["tools"] = BuildToolsForResponses();
+        payload["tool_choice"] = "auto";
+    }
     if (!turn.effort.empty())
         payload["reasoning"] = {{"effort", turn.effort}};
     return payload;
 }
 
-Json GatewayAiClient::BuildChatCompletionsPayload(const PendingTurn &turn, const std::vector<HistoryItem> &history) const {
+Json GatewayAiClient::BuildChatCompletionsPayload(const PendingTurn &turn, const std::vector<HistoryItem> &history, bool disableTools) const {
     Json messages = Json::array();
     messages.push_back({{"role", "system"}, {"content", GatewaySystemInstructions()}});
     for (size_t i = 0; i < history.size(); ++i) {
@@ -837,11 +843,17 @@ Json GatewayAiClient::BuildChatCompletionsPayload(const PendingTurn &turn, const
             messages.push_back({{"role", "tool"}, {"tool_call_id", item.callId}, {"content", item.outputJson}});
         }
     }
+    if (disableTools) {
+        messages.push_back({{"role", "user"},
+                            {"content", u8"[系统提示] 本轮工具调用次数已达上限（已保留全部工具输出）。请不再调用工具，直接用简洁中文向用户汇报已完成操作、实际证据、卡点原因与建议下一步。"}});
+    }
     Json payload = {{"model", turn.model},
                     {"messages", std::move(messages)},
-                    {"tools", BuildToolsForChatCompletions()},
-                    {"tool_choice", "auto"},
                     {"stream", true}};
+    if (!disableTools) {
+        payload["tools"] = BuildToolsForChatCompletions();
+        payload["tool_choice"] = "auto";
+    }
     if (!turn.effort.empty())
         payload["reasoning_effort"] = turn.effort;
     return payload;
@@ -955,11 +967,11 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
     const HANDLE hCancel = static_cast<HANDLE>(cancelEvent_);
     using Clock = std::chrono::steady_clock;
     bool promptAccepted = false;
-    auto executeRound = [&](bool useChatCompletions, int roundIndex, Clock::time_point retryDeadline) -> RoundOutcome {
+    auto executeRound = [&](bool useChatCompletions, int roundIndex, Clock::time_point retryDeadline, bool disableTools = false) -> RoundOutcome {
         RoundOutcome outcome;
         const std::wstring path = endpoint.basePath + (useChatCompletions ? L"/chat/completions" : L"/responses");
-        const std::string bodyStr = (useChatCompletions ? BuildChatCompletionsPayload(turn, history)
-                                                        : BuildResponsesPayload(turn, history)).dump();
+        const std::string bodyStr = (useChatCompletions ? BuildChatCompletionsPayload(turn, history, disableTools)
+                                                        : BuildResponsesPayload(turn, history, disableTools)).dump();
         const auto deadline = (std::min)(Clock::now() + std::chrono::minutes(10), retryDeadline);
 
         InternetHandle connection(WinHttpConnect(SharedGatewaySession(endpoint.secure), endpoint.host.c_str(), endpoint.port, 0));
@@ -1425,6 +1437,25 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
                     histories_[turn.conversationId].push_back(std::move(resultItem));
                     history = histories_[turn.conversationId];
                 }
+            }
+        }
+
+        // Give the model one final tool-less summary round so the user always sees
+        // a clear explanation of progress and any unresolved blocker instead of an empty reply.
+        if (!stop_ && !turnStop_) {
+            RoundOutcome finalSummary = executeRound(useChatCompletionsFallback_, kMaxToolRounds, Clock::time_point::max(), true);
+            if (!finalSummary.failed && !finalSummary.text.empty()) {
+                Emit({{"event", "textComplete"},
+                      {"conversationId", turn.conversationId},
+                      {"taskId", turn.taskId},
+                      {"messageId", turn.taskId + "-msg-summary"},
+                      {"text", finalSummary.text},
+                      {"final", true}});
+                std::lock_guard<std::mutex> lock(mutex_);
+                HistoryItem assistantItem;
+                assistantItem.kind = HistoryItem::Kind::AssistantMessage;
+                assistantItem.text = finalSummary.text;
+                histories_[turn.conversationId].push_back(std::move(assistantItem));
             }
         }
 

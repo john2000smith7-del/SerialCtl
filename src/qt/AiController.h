@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QSettings>
 #include "PetController.h"
 #include "AiTerminal.h"
@@ -14,7 +15,11 @@
 #include "AiDirectories.h"
 #include "AiWorkspace.h"
 #include "AiHostProcess.h"
+#include "AiVault.h"
 #include "WorkspacePractices.h"
+#include "McpSecurity.h"
+#include "LocalCmdRunner.h"
+#include "AiProtocol.h"
 #include <QFileDialog>
 #include <QGuiApplication>
 #include <QThread>
@@ -23,18 +28,84 @@
 #include <functional>
 
 namespace serialctl::qt {
+
+class AiDisplayModel : public QAbstractListModel {
+    Q_OBJECT
+    QVector<QVariantMap> items_;
+public:
+    enum Roles { ItemRole = Qt::UserRole + 1 };
+    explicit AiDisplayModel(QObject* parent = nullptr) : QAbstractListModel(parent) {}
+    QHash<int, QByteArray> roleNames() const override { return {{ItemRole, "item"}}; }
+    int rowCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : items_.size(); }
+    QVariant data(const QModelIndex& idx, int role = Qt::DisplayRole) const override {
+        if (!idx.isValid() || idx.row() < 0 || idx.row() >= items_.size()) return {};
+        return role == ItemRole ? QVariant::fromValue(items_[idx.row()]) : QVariant{};
+    }
+    void sync(QVector<QVariantMap> next, bool forceReset = false) {
+        if (forceReset || items_.isEmpty() || next.isEmpty()) {
+            if (items_.isEmpty() && next.isEmpty()) return;
+            beginResetModel();
+            items_ = std::move(next);
+            endResetModel();
+            return;
+        }
+        const int common = qMin(items_.size(), next.size());
+        bool keysMatch = true;
+        for (int i = 0; i < common; ++i) {
+            if (items_[i].value(QStringLiteral("key")) != next[i].value(QStringLiteral("key")) ||
+                items_[i].value(QStringLiteral("kind")) != next[i].value(QStringLiteral("kind"))) {
+                keysMatch = false;
+                break;
+            }
+        }
+        if (!keysMatch) {
+            beginResetModel();
+            items_ = std::move(next);
+            endResetModel();
+            return;
+        }
+        for (int i = 0; i < common; ++i) {
+            if (items_[i] != next[i]) {
+                items_[i] = next[i];
+                emit dataChanged(index(i), index(i), {ItemRole});
+            }
+        }
+        if (next.size() > items_.size()) {
+            beginInsertRows({}, items_.size(), next.size() - 1);
+            for (int i = items_.size(); i < next.size(); ++i) items_.push_back(next[i]);
+            endInsertRows();
+        } else if (next.size() < items_.size()) {
+            beginRemoveRows({}, next.size(), items_.size() - 1);
+            items_.resize(next.size());
+            endRemoveRows();
+        }
+    }
+};
+
 class AiController : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(QVariantList turnChanges READ turnChanges NOTIFY changesUpdated)
     Q_PROPERTY(QVariantList changes READ changes NOTIFY changesUpdated)
+    Q_PROPERTY(QVariantList remoteGitEntries READ remoteGitEntries NOTIFY remoteGitUpdated)
+    Q_PROPERTY(QString remoteGitNotice READ remoteGitNotice NOTIFY remoteGitUpdated)
+    Q_PROPERTY(QString remoteGitPreview READ remoteGitPreview NOTIFY remoteGitUpdated)
+    Q_PROPERTY(bool remoteGitBusy READ remoteGitBusy NOTIFY remoteGitUpdated)
+    Q_PROPERTY(bool remoteGitIsRepo READ remoteGitIsRepo NOTIFY remoteGitUpdated)
     Q_PROPERTY(QVariantList executions READ executions NOTIFY executionsUpdated)
+    Q_PROPERTY(QVariantList displayItems READ displayItems NOTIFY updated)
+    Q_PROPERTY(QObject* displayModel READ displayModel CONSTANT)
+    Q_PROPERTY(bool trackRemoteChanges READ trackRemoteChanges WRITE setTrackRemoteChanges NOTIFY changed)
     Q_PROPERTY(QString directory READ directory NOTIFY changed)
     Q_PROPERTY(QString terminalLabel READ terminalLabel NOTIFY changed)
+    Q_PROPERTY(TerminalSession* monitorTarget READ monitorTarget WRITE setMonitorTarget NOTIFY monitorTargetChanged)
+    Q_PROPERTY(int sidebarTab READ sidebarTab WRITE setSidebarTab NOTIFY sidebarTabChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY changed)
     Q_PROPERTY(bool active READ active NOTIFY changed)
+    Q_PROPERTY(bool canReconnect READ canReconnect NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(QStringList models READ models NOTIFY changed)
+    Q_PROPERTY(QString selectedModel READ selectedModel NOTIFY changed)
     Q_PROPERTY(QString modelName READ modelName NOTIFY changed)
     Q_PROPERTY(QStringList history READ history NOTIFY changed)
     Q_PROPERTY(int current READ current NOTIFY changed)
@@ -44,15 +115,31 @@ class AiController : public QAbstractListModel {
     Q_PROPERTY(bool gatewayReferences READ gatewayReferences NOTIFY changed)
     Q_PROPERTY(QStringList images READ images NOTIFY changed)
     Q_PROPERTY(bool loadingImages READ loadingImages NOTIFY changed)
+    Q_PROPERTY(QVariantList savedGateways READ savedGateways NOTIFY savedConfigsChanged)
+    Q_PROPERTY(QVariantList savedSsh READ savedSsh NOTIFY savedConfigsChanged)
     struct Message { QString role,id,body; };
     struct Chat { QString id,title; QVector<Message> rows; AiImages images; bool loading=false; QString directory; QVariantList changes; quint64 turnSeq=0; QVariantList executions; QString model; };
     QVector<Chat> chats_;
+    AiDisplayModel displayModel_{this};
     quint64 generation_ = 0;
     int current_ = -1, token_ = 0;
     QHash<int,QString> requests_;
     QString status_ = tr("AI 未连接"), task_, cwd_, requestedModel_;
     QStringList models_;
-    QString connectionModel_;
+    QString connectionModel_, selectedModel_;
+    bool lazyInitialChat_ = false;
+    AiImages draftImages_;
+    bool draftLoading_ = false;
+    struct DeferredSend {
+        bool active = false;
+        QString text, model, effort, folder, remoteDir;
+        QPointer<TerminalSession> target;
+        int permission = 0, access = 0;
+    } deferredSend_;
+    int remoteGitToken_ = 0;
+    QVariantList remoteGitEntries_;
+    QString remoteGitNotice_, remoteGitPreview_;
+    bool remoteGitIsRepo_ = false;
     bool antigravity() const {
         return profile_.value("mode").toInt()!=0 && profile_.value("provider").toInt()==1;
     }
@@ -60,9 +147,61 @@ class AiController : public QAbstractListModel {
         return result["defaultModel"].toString().simplified().left(512);
     }
     int practiceToken_=0, practiceChat_=-1;
-    int browseToken_=0, importToken_=0;
+    int browseToken_=0, mkdirToken_=0, importToken_=0;
     QString importDirectory_;
-    QString browsePath_, creatingAt_;
+    QString browsePath_, mkdirPath_, creatingAt_;
+    bool trackRemoteChanges_ = false;
+    static bool isGeneratedRecentTitle(const QString& title) {
+        static const QRegularExpression re(QStringLiteral("^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} · [0-9a-f]{4}$"));
+        return re.match(title).hasMatch();
+    }
+    static QString summarizeTitle(const QString& raw, int maxChars = 36) {
+        QString s = raw.simplified();
+        if (s.size() > maxChars) {
+            s = s.left(maxChars - 1);
+            if (!s.isEmpty() && s.at(s.size() - 1).isHighSurrogate()) s.chop(1);
+            s += QStringLiteral("…");
+        }
+        return s;
+    }
+    static QString firstUserTitleFromRows(const QVector<Message>& rows) {
+        for (const auto& r : rows) {
+            if (r.role == QStringLiteral("user")) {
+                const QString line = r.body.section(QLatin1Char('\n'), 0, 0).trimmed();
+                const QString summary = summarizeTitle(line.isEmpty() ? r.body : line);
+                if (!summary.isEmpty()) return summary;
+            }
+        }
+        return {};
+    }
+    static QString firstUserTitleFromSnap(const QJsonObject& snap) {
+        const QString saved = snap.value(QStringLiteral("title")).toString().trimmed();
+        if (!saved.isEmpty() && !isGeneratedRecentTitle(saved)) return saved;
+        for (const auto& item : snap.value(QStringLiteral("rows")).toArray()) {
+            const auto row = item.toObject();
+            if (row.value(QStringLiteral("role")).toString() == QStringLiteral("user")) {
+                const QString body = row.value(QStringLiteral("body")).toString();
+                const QString line = body.section(QLatin1Char('\n'), 0, 0).trimmed();
+                const QString summary = summarizeTitle(line.isEmpty() ? body : line);
+                if (!summary.isEmpty()) return summary;
+            }
+        }
+        return {};
+    }
+    static QString stepPreviewText(const QString& raw) {
+        QString s = raw;
+        s.replace(QStringLiteral("**"), QString());
+        s.replace(QLatin1Char('`'), QString());
+        s = s.simplified();
+        if (s.size() > 64) s = s.left(63) + QStringLiteral("…");
+        return s;
+    }
+    static bool looksLikeFailureNotice(const QString& text) {
+        return text.contains(QStringLiteral("失败")) || text.contains(QStringLiteral("拒绝")) ||
+               text.contains(QStringLiteral("错误")) || text.contains(QStringLiteral("超时")) ||
+               text.contains(QStringLiteral("无效")) || text.contains(QStringLiteral("无法")) ||
+               text.contains(QStringLiteral("已断开"));
+    }
     QString resolvedDirectory(const QJsonObject& result,const QString& fallback) const {
         const auto reported=result["cwd"].toString();
         if (profile_.value("mode").toInt()==1 && directories::valid(reported)) return reported;
@@ -104,23 +243,38 @@ class AiController : public QAbstractListModel {
     bool drivesPet_ = true;
     pet::Activity activity_ = pet::Activity::Offline;
     bool active_ = false, ready_ = false, busy_ = false, closing_ = false, stopping_ = false;
+    bool authRetryPending_ = false;
+    QString authRetryMessage_;
     AiTerminal terminal_;
     AiWorkspace workspace_;
+    QPointer<TerminalSession> monitorTarget_;
+    QMetaObject::Connection monitorState_, monitorDestroyed_;
+    int sidebarTab_ = 0;
     QProcess worker_;
     QTimer uploadTimer_;
+    QTimer displayTimer_;
+    QPointer<QProcess> activeLocalCmd_;
     int uploadToken_=0;
     QJsonObject pendingTurn_;
     QString pendingText_;
+    QString pendingRemoteDir_;
     bool pendingAccess_=false, pendingPermission_=false;
-    void showTurn(const QString& text,bool access,bool permission) {
+    void showTurn(const QString& text,bool access,bool permission,const QString& remoteDir = {}) {
         auto& chat=chats_[current_];
-        if (chat.title==tr("新对话 %1").arg(current_+1)) chat.title=text.simplified().left(28);
+        if (chat.title==tr("新对话 %1").arg(current_+1) || isGeneratedRecentTitle(chat.title)) {
+            const QString summary = summarizeTitle(text);
+            if (!summary.isEmpty()) chat.title = summary;
+        }
         ++chat.turnSeq;
         emit changesUpdated();
         const auto names=images();
         append("user",names.isEmpty() ? text : text+"\n"+tr("附件  ")+names.join(" · "));
         if (access) append("notice",tr("本轮工作区授权  ")+workspace_.label());
-        if (permission) append("notice",tr("本轮终端授权  ")+terminal_.label());
+        if (permission) {
+            append("notice",remoteDir.isEmpty()
+                ? tr("本轮终端授权  ")+terminal_.label()
+                : tr("本轮远程工作区  ")+terminal_.label()+" · "+remoteDir);
+        }
     }
     void clearUpload() {
         uploadTimer_.stop();
@@ -160,6 +314,51 @@ class AiController : public QAbstractListModel {
     }
     QByteArray joiningSecret_;
     bool boardLinked_=false;
+    QVariantList savedGateways_, savedSsh_;
+    bool pendingSaveSecret_=false;
+    QByteArray pendingSecret_;
+    static QString vaultMetaKey(const QString& prefix,const QString& id) {
+        return prefix+QString::fromLatin1(QCryptographicHash::hash(id.toUtf8(),QCryptographicHash::Sha256).toHex());
+    }
+    void clearPendingSecret() {
+        if (!pendingSecret_.isEmpty()) pendingSecret_.fill(0);
+        pendingSecret_.clear();
+        pendingSaveSecret_=false;
+    }
+    void saveActiveSecret() {
+        if (!pendingSaveSecret_ || pendingSecret_.isEmpty()) {
+            clearPendingSecret();
+            return;
+        }
+        QString secret=QString::fromUtf8(pendingSecret_);
+        clearPendingSecret();
+        const int mode=profile_.value("mode").toInt();
+        if (mode==0) {
+            const auto url=AiVault::normalizeGatewayUrl(profile_.value("url").toString());
+            if (AiVault::gateway(url).save(secret)) {
+                const auto model=profile_.value("model").toString().trimmed();
+                const auto key=vaultMetaKey("ai/gwModel/",url);
+                if (model.isEmpty()) settings_.remove(key);
+                else settings_.setValue(key,model);
+                settings_.sync();
+                refreshSavedConfigs();
+            }
+        } else if (mode==1) {
+            const auto host=AiVault::normalizeHost(profile_.value("host").toString());
+            const int port=profile_.value("port",22).toInt();
+            const auto user=profile_.value("user").toString().trimmed();
+            if (AiVault::ssh(host,port,user).save(secret)) {
+                const auto metaKey=vaultMetaKey("ai/sshMeta/",host+":"+QString::number(port)+"/"+user);
+                settings_.setValue(metaKey+"/provider",profile_.value("provider",0).toInt());
+                settings_.setValue(metaKey+"/cwd",profile_.value("cwd").toString());
+                settings_.setValue(metaKey+"/platformMode",profile_.value("platformMode",false).toBool());
+                settings_.setValue(metaKey+"/employeeNumber",profile_.value("employeeNumber").toString());
+                settings_.sync();
+                refreshSavedConfigs();
+            }
+        }
+        if (!secret.isEmpty()) secret.fill(QChar(0));
+    }
     void clearBuildServer() {
         joiningSecret_.fill(0);
         joiningSecret_.clear();
@@ -176,9 +375,34 @@ class AiController : public QAbstractListModel {
         setActivity(activity);
         emit changed();
     }
+    void cancelActiveLocalCmd() {
+        if (activeLocalCmd_) {
+            auto* proc = activeLocalCmd_.data();
+            activeLocalCmd_.clear();
+#ifdef Q_OS_WIN
+            const qint64 pid = proc->processId();
+            if (pid > 0)
+                QProcess::startDetached(QStringLiteral("taskkill.exe"), {QStringLiteral("/T"), QStringLiteral("/F"), QStringLiteral("/PID"), QString::number(pid)});
+#endif
+            proc->kill();
+        }
+    }
     void reset(bool failed = false) {
+        displayTimer_.stop();
+        cancelActiveLocalCmd();
         pendingText_.clear();
+        deferredSend_ = {};
+        draftImages_.files.clear();
+        draftLoading_ = false;
+        selectedModel_.clear();
+        remoteGitToken_ = 0;
+        remoteGitEntries_.clear();
+        remoteGitNotice_.clear();
+        remoteGitPreview_.clear();
+        remoteGitIsRepo_ = false;
+        emit remoteGitUpdated();
         clearUpload();
+        clearPendingSecret();
         clearBuildServer();
         active_ = ready_ = busy_ = closing_ = stopping_ = false;
         terminal_.release();
@@ -186,6 +410,7 @@ class AiController : public QAbstractListModel {
         restoring_={};
         verification_.clear();
         browseToken_=0;
+        mkdirToken_=0;
         importToken_=0;
         requests_.clear();
         practiceToken_=0;
@@ -206,6 +431,20 @@ class AiController : public QAbstractListModel {
         requests_.insert(token,op);
         return true;
     }
+    void notifyDisplayUpdated(bool forceReset = false) {
+        displayTimer_.stop();
+        displayModel_.sync(buildDisplayItems(), forceReset);
+        emit updated();
+    }
+    void scheduleDisplayUpdate() {
+        int delayMs = 75;
+        if (current_ >= 0 && current_ < chats_.size() && !chats_[current_].rows.isEmpty()) {
+            const int len = chats_[current_].rows.last().body.size();
+            if (len > 6000) delayMs = 220;
+            else if (len > 2000) delayMs = 140;
+        }
+        if (!displayTimer_.isActive()) displayTimer_.start(delayMs);
+    }
     void append(const QString& role,const QString& body,const QString& id = {},bool replace = false) {
         if (current_<0) return;
         auto& rows = chats_[current_].rows;
@@ -215,14 +454,16 @@ class AiController : public QAbstractListModel {
                 if (replace) rows[i].body=body;
                 else rows[i].body+=body;
                 emit dataChanged(index(i),index(i),{Qt::UserRole+1});
-                emit updated();
+                if (replace) notifyDisplayUpdated();
+                else scheduleDisplayUpdate();
                 return;
             }
         }
         beginInsertRows({},rows.size(),rows.size());
         rows.push_back({role,id,body});
         endInsertRows();
-        emit updated();
+        if (role == QStringLiteral("assistant") || role == QStringLiteral("thinking")) scheduleDisplayUpdate();
+        else notifyDisplayUpdated();
     }
     void setModels(const QJsonObject& result) {
         QStringList list;
@@ -230,7 +471,8 @@ class AiController : public QAbstractListModel {
             const auto id = model.toObject()["id"].toString(model.toString());
             if (!id.isEmpty() && !list.contains(id)) list << id;
         }
-        auto preferred = result["defaultModel"].toString(requestedModel_);
+        auto preferred = result["defaultModel"].toString();
+        if (preferred.isEmpty()) preferred = !connectionModel_.isEmpty() ? connectionModel_ : requestedModel_;
         if (!preferred.isEmpty()) { list.removeAll(preferred); list.prepend(preferred); }
         if (!list.isEmpty()) models_=list;
     }
@@ -252,7 +494,8 @@ class AiController : public QAbstractListModel {
             {"turn",task_},{"sequence",chats_[current_].turnSeq},
             {"source",source},{"path",item["path"].toString().left(4096)},
             {"action",item["action"].toString()},{"detail",item["detail"].toString().left(4096)},
-            {"diff",diff.left(49152)},{"addedLines",item["addedLines"].toInt()},
+            {"diff",diff.left(49152)},{"fullText",item["fullText"].toString().left(131072)},
+            {"addedLines",item["addedLines"].toInt()},
             {"removedLines",item["removedLines"].toInt()},
             {"truncated",item["truncated"].toBool() || diff.size()>49152}});
         if (entries.size()>100) entries.removeLast();
@@ -303,8 +546,10 @@ class AiController : public QAbstractListModel {
     void accepted() {
         if (current_>=0 && !pendingText_.isEmpty()) {
             const auto text=pendingText_;
+            const auto remoteDir=pendingRemoteDir_;
             pendingText_.clear();
-            showTurn(text,pendingAccess_,pendingPermission_);
+            pendingRemoteDir_.clear();
+            showTurn(text,pendingAccess_,pendingPermission_,remoteDir);
         }
         if (!remembered_ && current_>=0) {
             remembered_=true;
@@ -319,14 +564,262 @@ class AiController : public QAbstractListModel {
             emit changed();
         }
     }
+    void saveCurrentHistorySnapshot() {
+        if (current_ < 0 || current_ >= chats_.size()) return;
+        const auto& chat = chats_[current_];
+        const QString prof = recent_.profileId();
+        if (prof.isEmpty() || chat.id.isEmpty()) return;
+        if (chat.rows.isEmpty() && chat.changes.isEmpty() && chat.executions.isEmpty()) return;
+        QJsonArray rows;
+        for (const auto& r : chat.rows)
+            rows.append(QJsonObject{{QStringLiteral("role"), r.role}, {QStringLiteral("id"), r.id}, {QStringLiteral("body"), r.body}});
+        QString snapTitle = chat.title;
+        if (snapTitle.isEmpty() || snapTitle == tr("新对话 %1").arg(current_ + 1) || isGeneratedRecentTitle(snapTitle)) {
+            const QString derived = firstUserTitleFromRows(chat.rows);
+            if (!derived.isEmpty()) snapTitle = derived;
+        }
+        AiHistoryStore::save(settings_, prof, chat.id, snapTitle, chat.directory, chat.model, chat.turnSeq, rows, chat.changes, chat.executions);
+    }
     void finish(QString text,pet::Activity activity) {
+        cancelActiveLocalCmd();
         endExecTracking();
+        saveCurrentHistorySnapshot();
         pendingText_.clear();
+        pendingRemoteDir_.clear();
         terminal_.release();
         workspace_.release();
         busy_=stopping_=false;
         task_.clear();
+        notifyDisplayUpdated();
         status(text,activity);
+    }
+    void replyTool(const QJsonValue& requestId, const QJsonObject& result, bool ok) {
+        if (!active_ || closing_) return;
+        if (!write({{"op","reply"},{"requestId",requestId},{"ok",ok},{"result",result}})) close();
+    }
+    static QString sidebarTabName(int tab) {
+        return tab == 1 ? QStringLiteral("changes") : tab == 2 ? QStringLiteral("executions") : QStringLiteral("terminal");
+    }
+    void handleSerialToolRequest(const QJsonObject& event) {
+        if (stopping_ || !busy_ || current_<0 || event["conversationId"].toString()!=chats_[current_].id ||
+            task_.isEmpty() || event["taskId"].toString()!=task_) {
+            write({{"op","reply"},{"requestId",event["requestId"]},{"ok",false},
+                   {"result",QJsonObject{{"error","Inactive AI turn"}}}});
+            return;
+        }
+        const auto reqId = event["requestId"];
+        const auto name = event["tool"].toString();
+        const auto args = event["arguments"].toObject();
+        if (name.startsWith("mcp_workspace_")) {
+            const auto detail = name == "mcp_workspace_exec" ? args["command"].toString() : args["path"].toString();
+            append("notice", name + "  " + detail.left(4096));
+            setActivity(pet::Activity::Thinking);
+            return workspace_.dispatch(event);
+        }
+        if ((name == "serialctl_power_get" || name == "mcp_power_get") && hostHooks.powerGet) {
+            const auto res = hostHooks.powerGet();
+            append("notice", tr("已查询电源状态（%1）").arg(res.value("remote").toBool() ? tr("远程") : tr("本地")));
+            replyTool(reqId, res, !res.contains("error"));
+            return;
+        }
+        if ((name == "serialctl_power_output" || name == "mcp_power_output") && hostHooks.powerAsync && hostHooks.powerGet) {
+            if (name == "mcp_power_output" && hostHooks.mcpReadOnly && hostHooks.mcpReadOnly()) {
+                const QString msg = tr("MCP 服务当前处于仅只读模式，已拒绝电源输出操作");
+                append("notice", msg);
+                replyTool(reqId, {{QStringLiteral("error"), msg}}, false);
+                return;
+            }
+            const auto snap = hostHooks.powerGet();
+            const auto argsJson = nlohmann::json::parse(QJsonDocument(args).toJson(QJsonDocument::Compact).toStdString(), nullptr, false);
+            const auto chJson = nlohmann::json::parse(QJsonDocument(snap.value("selectedChannels").toArray()).toJson(QJsonDocument::Compact).toStdString(), nullptr, false);
+            const auto check = serialctl::mcp::McpSecurity::ValidatePowerCall(
+                "power.output", argsJson.is_object() ? argsJson : nlohmann::json::object(),
+                chJson.is_array() ? chJson : nlohmann::json::array(),
+                snap.value("authorized").toBool());
+            if (!check.allowed) {
+                const QString msg = QString::fromStdString(check.errorMessage);
+                append("notice", msg);
+                replyTool(reqId, {{QStringLiteral("error"), msg}}, false);
+                return;
+            }
+            append("notice", tr("电源%1请求（%2）").arg(
+                args.value("enabled").toBool() ? tr("上电") : tr("下电"),
+                snap.value("remote").toBool() ? tr("远程") : tr("本地")));
+            setActivity(pet::Activity::Working);
+            const auto turnTask = task_;
+            const auto turnGen = generation_;
+            hostHooks.powerAsync(QStringLiteral("output"), args, [this, reqId, turnTask, turnGen](QJsonObject res) {
+                if (!active_ || closing_ || stopping_ || !busy_ || task_ != turnTask || generation_ != turnGen) return;
+                const bool ok = !res.contains("error");
+                append("notice", ok ? tr("电源指令已提交（动作 %1）").arg(res.value("id").toString())
+                                    : res.value("error").toString(tr("电源操作失败")));
+                replyTool(reqId, res, ok);
+            });
+            return;
+        }
+        if ((name == "serialctl_power_action" || name == "mcp_power_action") && hostHooks.powerAsync) {
+            const auto turnTask = task_;
+            const auto turnGen = generation_;
+            hostHooks.powerAsync(QStringLiteral("action"), args, [this, reqId, turnTask, turnGen](QJsonObject res) {
+                if (!active_ || closing_ || stopping_ || !busy_ || task_ != turnTask || generation_ != turnGen) return;
+                replyTool(reqId, res, !res.contains("error"));
+            });
+            return;
+        }
+        if (name == "mcp_ai_list_terminals" && hostHooks.connectedSessions) {
+            const auto list = hostHooks.connectedSessions(monitorTarget_);
+            const QString selId = (monitorTarget_ && monitorTarget_->connected() && hostHooks.sessionId)
+                ? QStringLiteral("session-%1").arg(hostHooks.sessionId(monitorTarget_)) : QString();
+            const QJsonObject res{
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("selectedSessionId"), selId},
+                {QStringLiteral("sidebarTab"), sidebarTabName(sidebarTab_)},
+                {QStringLiteral("terminals"), list}
+            };
+            append("notice", tr("已列出 AI 实时终端（%1 个可用）").arg(list.size()));
+            replyTool(reqId, res, true);
+            return;
+        }
+        if (name == "mcp_ai_select_terminal" && hostHooks.sessionById) {
+            const auto res = selectMonitorForAi(args.value("sessionId").toString(), true);
+            const bool ok = !res.contains("error");
+            append("notice", ok
+                ? (res.value("sessionId").toString().isEmpty()
+                    ? tr("已清空 AI 实时终端选择")
+                    : tr("已切换 AI 实时终端  %1 (%2)").arg(res.value("address").toString(), res.value("sessionId").toString()))
+                : res.value("error").toString(tr("切换 AI 实时终端失败")));
+            replyTool(reqId, res, ok);
+            return;
+        }
+        if (name == "mcp_ai_switch_tab" && hostHooks.mcpInvoke) {
+            const auto res = switchTabForAi(args.value("tab").toString());
+            const bool ok = !res.contains("error");
+            append("notice", ok ? tr("已切换 AI 右侧面板  %1").arg(res.value("tab").toString())
+                                : res.value("error").toString(tr("切换 AI 右侧面板失败")));
+            replyTool(reqId, res, ok);
+            return;
+        }
+        if (name == "serialctl_sessions" && hostHooks.connectedSessions) {
+            const auto list = hostHooks.connectedSessions(monitorTarget_);
+            const QJsonObject res{
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("sessions"), list},
+                {QStringLiteral("selectedInAiMonitor"), (monitorTarget_ && monitorTarget_->connected() && hostHooks.sessionId)
+                    ? QStringLiteral("session-%1").arg(hostHooks.sessionId(monitorTarget_)) : QString()},
+                {QStringLiteral("activeTurnSessionId"), terminal_.target() ? terminal_.id() : QString()}
+            };
+            append("notice", tr("已查询可用终端会话（%1 个）").arg(list.size()));
+            replyTool(reqId, res, true);
+            return;
+        }
+        if (name == "mcp_session_switch" && hostHooks.sessionById) {
+            // Never kick the user out of the AI view by switching left-side cards:
+            // redirect to the AI right-side live terminal selector instead.
+            auto res = selectMonitorForAi(args.value("sessionId").toString(), true);
+            const bool ok = !res.contains("error");
+            if (ok) {
+                res[QStringLiteral("redirectedFrom")] = QStringLiteral("session.switch");
+                res[QStringLiteral("note")] = tr("已切换 AI 右侧实时终端（未切换左侧会话卡片）");
+            }
+            append("notice", ok
+                ? tr("已切换 AI 右侧实时终端  %1 (%2)").arg(res.value("address").toString(), res.value("sessionId").toString())
+                : res.value("error").toString(tr("切换 AI 实时终端失败")));
+            replyTool(reqId, res, ok);
+            return;
+        }
+        if (name == "mcp_cmd_exec" || name == "mcp_ps_exec") {
+            const bool isPs = (name == "mcp_ps_exec");
+            if (hostHooks.mcpReadOnly && hostHooks.mcpReadOnly()) {
+                const QString msg = tr("MCP 服务当前处于仅只读模式，已拒绝本机命令执行");
+                append("notice", msg);
+                replyTool(reqId, {{QStringLiteral("error"), msg}}, false);
+                return;
+            }
+            const QString command = args.value(QStringLiteral("command")).toString().trimmed();
+            QString cwd = args.value(QStringLiteral("cwd")).toString().trimmed();
+            if (cwd.isEmpty()) cwd = workspace_.root();
+            const int timeoutMs = args.value(QStringLiteral("timeoutMs")).toInt(30000);
+            const QString execId = QStringLiteral("local-%1-%2").arg(isPs ? QStringLiteral("ps") : QStringLiteral("cmd")).arg(++token_);
+            const QString execKind = isPs ? QStringLiteral("powershell") : QStringLiteral("cmd");
+            const QString label = isPs ? QStringLiteral("本机 PowerShell") : QStringLiteral("本机 CMD");
+            recordExec({{QStringLiteral("execId"), execId},
+                        {QStringLiteral("execKind"), execKind},
+                        {QStringLiteral("command"), command},
+                        {QStringLiteral("completed"), false}});
+            append("notice", label + QStringLiteral("  ") + command.left(1024));
+            setActivity(pet::Activity::Working);
+            const auto turnTask = task_;
+            const auto turnGen = generation_;
+            cancelActiveLocalCmd();
+            auto cb = [this, reqId, execId, execKind, label, command, turnTask, turnGen](QJsonObject res) {
+                activeLocalCmd_.clear();
+                if (!active_ || closing_ || stopping_ || !busy_ || task_ != turnTask || generation_ != turnGen) return;
+                const bool ok = !res.contains(QStringLiteral("error"));
+                const int code = res.value(QStringLiteral("exitCode")).toInt(-1);
+                const QString combined = res.value(QStringLiteral("stdout")).toString() +
+                                         res.value(QStringLiteral("stderr")).toString();
+                recordExec({{QStringLiteral("execId"), execId},
+                            {QStringLiteral("execKind"), execKind},
+                            {QStringLiteral("command"), command},
+                            {QStringLiteral("completed"), true},
+                            {QStringLiteral("failed"), !ok || code != 0 || res.value(QStringLiteral("timedOut")).toBool()},
+                            {QStringLiteral("execOutput"), combined.left(32768)}});
+                if (!ok) append("notice", res.value(QStringLiteral("error")).toString(tr("本机命令执行失败")));
+                else append("notice", tr("%1 退出码 %2").arg(label).arg(code));
+                replyTool(reqId, res, ok);
+            };
+            activeLocalCmd_ = isPs ? runLocalPowerShellAsync(this, command, cwd, timeoutMs, std::move(cb))
+                                   : runLocalCmdAsync(this, command, cwd, timeoutMs, std::move(cb));
+            return;
+        }
+        if (name == "serialctl_recover") {
+            const QString msg = tr("电源自动恢复仅支持已在电源页绑定本地通道的设备；请先调用 serialctl_power_get 核对绑定状态");
+            append("notice", msg);
+            replyTool(reqId, {{QStringLiteral("error"), msg}}, false);
+            return;
+        }
+        if (name.startsWith("mcp_") && hostHooks.mcpInvoke) {
+            const auto mcpMethod = QString::fromStdString(serialctl::ai::ResolveMcpMethodFromDynamicTool(name.toStdString()));
+            if (mcpMethod.isEmpty()) {
+                const QString msg = tr("未识别的 MCP 工具：%1").arg(name);
+                append("notice", msg);
+                replyTool(reqId, {{QStringLiteral("error"), msg}}, false);
+                return;
+            }
+            QJsonObject effectiveArgs = args;
+            if (mcpMethod.startsWith(QStringLiteral("session.connect_")))
+                effectiveArgs[QStringLiteral("preserveSelection")] = true;
+            if (mcpMethod.startsWith(QStringLiteral("sftp.")) && !effectiveArgs.contains(QStringLiteral("sessionId")) &&
+                terminal_.target() && terminal_.target()->ssh() && terminal_.target()->connected()) {
+                effectiveArgs[QStringLiteral("sessionId")] = terminal_.id();
+            }
+            if (terminal_.target() && !terminal_.writable()) {
+                const QString targetSid = effectiveArgs.value(QStringLiteral("sessionId")).toString();
+                const bool targetsBound = targetSid.isEmpty() || targetSid == terminal_.id();
+                const bool mutatesTerminal = mcpMethod == QStringLiteral("terminal.send_text") ||
+                    mcpMethod == QStringLiteral("terminal.send_bytes") || mcpMethod == QStringLiteral("terminal.send_key") ||
+                    mcpMethod == QStringLiteral("terminal.command") || mcpMethod == QStringLiteral("terminal.clear");
+                const bool mutatesSftp = mcpMethod == QStringLiteral("sftp.mkdir") || mcpMethod == QStringLiteral("sftp.rename") ||
+                    mcpMethod == QStringLiteral("sftp.delete") || mcpMethod == QStringLiteral("sftp.chmod") ||
+                    mcpMethod == QStringLiteral("sftp.upload");
+                if (targetsBound && (mutatesTerminal || mutatesSftp)) {
+                    const QString msg = tr("本轮终端/远程工作区仅授权只读，已拒绝写入修改操作");
+                    append("notice", msg);
+                    replyTool(reqId, {{QStringLiteral("error"), msg}}, false);
+                    return;
+                }
+            }
+            append("notice", QStringLiteral("MCP  ") + mcpMethod);
+            setActivity(pet::Activity::Working);
+            const auto res = hostHooks.mcpInvoke(mcpMethod, effectiveArgs);
+            replyTool(reqId, res, !res.contains("error"));
+            return;
+        }
+        append("notice", name + "  " + terminal_.label());
+        setActivity(pet::Activity::Working);
+        terminal_.dispatch(event, hostHooks.sessionById
+            ? tr("请求的终端与当前 AI 实时终端不符，请先调用 mcp_ai_select_terminal 切换到目标 sessionId")
+            : QString());
     }
     void handle(const QJsonObject& event) {
         const auto kind = event["event"].toString();
@@ -369,19 +862,27 @@ class AiController : public QAbstractListModel {
             for (auto it=profile_.cbegin(); it!=profile_.cend(); ++it)
                 settings_.setValue("ai/"+it.key(),it.value());
             settings_.sync();
+            saveActiveSecret();
             if (models_.isEmpty()) request("models");
             if (profile_.value("mode").toInt()!=0 && !antigravity()) request("defaults");
-            newChat();
+            if (lazyInitialChat_) status(tr("已连接"), pet::Activity::Idle);
+            else newChat();
             return;
         }
         if (kind=="disconnected" || kind=="error") {
             const auto reason = message.isEmpty() ? (ready_ ? tr("AI 已断开") : status_) : message;
+            const bool authErr = kind=="error" && event["category"].toString()==QStringLiteral("authentication");
             if (kind=="disconnected" || !ready_) {
                 close();
+                if (authErr) {
+                    authRetryPending_ = true;
+                    authRetryMessage_ = reason;
+                }
                 status(reason,pet::Activity::Failed);
             } else {
                 append("notice",reason);
                 status(reason,pet::Activity::Failed);
+                if (authErr) emit authFailed(reason);
             }
             return;
         }
@@ -408,23 +909,61 @@ class AiController : public QAbstractListModel {
             }
             if (op=="uploadStart" || op=="uploadNext") return uploadReply(event,result);
             if (op=="home" || op=="list" || op=="fallback") return listResult(op,event,result);
+            if (op=="mkdir") {
+                mkdirToken_=0;
+                const auto err=event["error"].toString();
+                if (!err.isEmpty()) return emit directoryCreated(mkdirPath_, err);
+                if (result["exitCode"].toInt(-1)!=0) {
+                    const auto detail=result["stderr"].toString().trimmed();
+                    return emit directoryCreated(mkdirPath_, detail.isEmpty() ? tr("创建目录失败，请检查权限或目录是否已存在") : detail);
+                }
+                return emit directoryCreated(mkdirPath_, {});
+            }
+            if (op=="remoteGit") {
+                remoteGitToken_ = 0;
+                const auto err = event["error"].toString();
+                if (!err.isEmpty() || result["exitCode"].toInt(-1) != 0) {
+                    remoteGitEntries_.clear();
+                    remoteGitIsRepo_ = false;
+                    remoteGitPreview_.clear();
+                    remoteGitNotice_ = err.isEmpty() ? tr("无法读取远程 Git 状态") : err;
+                } else {
+                    const auto parsed = QJsonDocument::fromJson(result["stdout"].toString().toUtf8()).object();
+                    remoteGitIsRepo_ = parsed["isRepo"].toBool();
+                    remoteGitEntries_ = parsed["entries"].toArray().toVariantList();
+                    remoteGitPreview_ = parsed["preview"].toString();
+                    remoteGitNotice_ = parsed["notice"].toString();
+                    if (!remoteGitIsRepo_ && remoteGitNotice_.isEmpty())
+                        remoteGitNotice_ = tr("当前目录不是 Git 仓库");
+                }
+                emit remoteGitUpdated();
+                return;
+            }
             if (event.contains("error")) {
                 const auto reason = event["error"].toString(tr("AI 请求失败"));
-                if (op=="defaults") return;
+                if (op=="defaults" || op=="setConfig") return;
                 if (op=="models" || op=="stop") {
                     if (op=="stop") stopping_=false;
                     status_=reason;
                     emit changed();
                     return;
                 }
+                if (op=="new") deferredSend_ = {};
                 if (op=="restore") restoring_={};
                 else append("notice",reason);
                 finish(reason,pet::Activity::Failed);
             } else if (op=="models") {
                 setModels(result);
+                if (!selectedModel_.isEmpty() && !models_.contains(selectedModel_)) selectedModel_.clear();
                 emit changed();
             } else if (op=="defaults") {
                 connectionModel_=reportedModel(result);
+                if (!connectionModel_.isEmpty() && !models_.isEmpty()) {
+                    models_.removeAll(connectionModel_);
+                    models_.prepend(connectionModel_);
+                }
+                emit changed();
+            } else if (op=="setConfig") {
                 emit changed();
             } else if (op=="restore") {
                 const auto entry=restoring_;
@@ -435,6 +974,8 @@ class AiController : public QAbstractListModel {
                 Chat restored{id,entry["title"].toString(),{}};
                 restored.directory=resolvedDirectory(result,entry["directory"].toString(cwd_));
                 restored.model=reportedModel(result);
+                const auto snap = AiHistoryStore::load(settings_, recent_.profileId(), id);
+                if (restored.model.isEmpty()) restored.model = snap.value(QStringLiteral("model")).toString();
                 for (const auto& item: result["messages"].toArray()) {
                     const auto message=item.toObject();
                     const auto role=message["role"].toString();
@@ -444,9 +985,68 @@ class AiController : public QAbstractListModel {
                         role=="AI" || role=="assistant" ? "assistant" : role=="思考" ? "thinking" : "notice",
                         message["messageId"].toString(),text});
                 }
-                if (restored.rows.isEmpty()) restored.rows.push_back({"notice",{},
-                    profile_.value("mode").toInt()==0 ? tr("仅恢复网关会话编号。重新连接后，模型没有此前的上下文。") :
-                    tr("服务未返回历史消息，请先确认上下文。")});
+                const bool serverReturnedMessages = !restored.rows.isEmpty();
+                if (!serverReturnedMessages) {
+                    for (const auto& item : snap.value(QStringLiteral("rows")).toArray()) {
+                        const auto row = item.toObject();
+                        const auto body = row.value(QStringLiteral("body")).toString();
+                        if (body.isEmpty()) continue;
+                        restored.rows.push_back({row.value(QStringLiteral("role")).toString(QStringLiteral("notice")),
+                                                 row.value(QStringLiteral("id")).toString(), body});
+                    }
+                    if (profile_.value("mode").toInt()==0) {
+                        restored.rows.push_back({"notice", {}, restored.rows.isEmpty()
+                            ? tr("仅恢复网关会话编号。重新连接后，模型没有此前的上下文。")
+                            : tr("已从本地缓存恢复历史消息与修改记录（重新连接后，模型没有此前的上下文）。")});
+                    } else if (restored.rows.isEmpty()) {
+                        restored.rows.push_back({"notice", {}, tr("服务未返回历史消息，请先确认上下文。")});
+                    }
+                }
+                // Restore file changes (prefer local snapshot which preserves fullText + local workspace edits,
+                // then merge any server-replayed fileChange items from Codex thread/resume).
+                QSet<QString> seenChanges;
+                quint64 maxSeq = quint64(qMax<qint64>(0, snap.value(QStringLiteral("turnSeq")).toVariant().toLongLong()));
+                auto addRestoredChange = [&](const QVariantMap& map) {
+                    const QString path = map.value(QStringLiteral("path")).toString();
+                    if (path.isEmpty() || restored.changes.size() >= 100) return;
+                    const QString sig = path + QLatin1Char('\n') + map.value(QStringLiteral("diff")).toString().left(256);
+                    if (seenChanges.contains(sig)) return;
+                    seenChanges.insert(sig);
+                    const quint64 seq = map.value(QStringLiteral("sequence")).toULongLong();
+                    if (seq > maxSeq) maxSeq = seq;
+                    restored.changes.append(map);
+                };
+                for (const auto& item : snap.value(QStringLiteral("changes")).toArray())
+                    addRestoredChange(item.toObject().toVariantMap());
+                const auto srvChanges = result.value(QStringLiteral("changes")).toArray();
+                const QString srvSource = profile_.value("mode").toInt()==1 ? tr("SSH") : tr("CLI");
+                for (int i = srvChanges.size() - 1; i >= 0; --i) {
+                    auto map = srvChanges.at(i).toObject().toVariantMap();
+                    if (map.value(QStringLiteral("source")).toString().isEmpty())
+                        map[QStringLiteral("source")] = srvSource;
+                    addRestoredChange(map);
+                }
+                // Restore command executions (local snapshot + Codex thread/resume commandExecution items).
+                QSet<QString> seenExecs;
+                auto addRestoredExec = [&](QVariantMap map) {
+                    const QString eid = map.value(QStringLiteral("id")).toString();
+                    if (eid.isEmpty() || restored.executions.size() >= 40 || seenExecs.contains(eid)) return;
+                    seenExecs.insert(eid);
+                    map[QStringLiteral("running")] = false;
+                    restored.executions.append(map);
+                };
+                for (const auto& item : snap.value(QStringLiteral("executions")).toArray())
+                    addRestoredExec(item.toObject().toVariantMap());
+                const auto srvExecs = result.value(QStringLiteral("executions")).toArray();
+                for (int i = srvExecs.size() - 1; i >= 0; --i)
+                    addRestoredExec(srvExecs.at(i).toObject().toVariantMap());
+                const quint64 srvTurns = quint64(qMax<qint64>(0, result.value(QStringLiteral("turnCount")).toVariant().toLongLong()));
+                restored.turnSeq = qMax(maxSeq, srvTurns);
+                if (isGeneratedRecentTitle(restored.title)) {
+                    QString better = firstUserTitleFromRows(restored.rows);
+                    if (better.isEmpty()) better = firstUserTitleFromSnap(snap);
+                    if (!better.isEmpty()) restored.title = better;
+                }
                 beginResetModel();
                 chats_.push_back(std::move(restored));
                 current_=chats_.size()-1;
@@ -454,13 +1054,26 @@ class AiController : public QAbstractListModel {
                 finish(tr("已打开历史会话"),pet::Activity::Idle);
             } else if (op=="new") {
                 const auto id=result["conversationId"].toString();
-                if (id.isEmpty()) return finish(tr("服务未返回会话编号"),pet::Activity::Failed);
+                if (id.isEmpty()) { deferredSend_ = {}; return finish(tr("服务未返回会话编号"),pet::Activity::Failed); }
                 beginResetModel();
                 chats_.push_back({id,tr("新对话 %1").arg(chats_.size()+1),{}});
                 current_=chats_.size()-1;
                 chats_[current_].directory=resolvedDirectory(result,creatingAt_);
-                chats_[current_].model=reportedModel(result);
+                const auto reported = reportedModel(result);
+                chats_[current_].model = !selectedModel_.isEmpty() ? selectedModel_ : reported;
+                if (!draftImages_.files.isEmpty()) {
+                    chats_[current_].images = std::move(draftImages_);
+                    draftImages_.files.clear();
+                }
                 endResetModel();
+                if (deferredSend_.active) {
+                    const auto next = deferredSend_;
+                    deferredSend_ = {};
+                    busy_ = false;
+                    if (!send(next.text, next.model, next.effort, next.target, next.permission, next.folder, next.access, next.remoteDir))
+                        finish(tr("已连接"), pet::Activity::Idle);
+                    return;
+                }
                 finish(tr("已连接"),pet::Activity::Idle);
             } else if (op=="send" && busy_) {
                 task_=result["taskId"].toString();
@@ -479,23 +1092,7 @@ class AiController : public QAbstractListModel {
             return;
         }
         if (kind=="serialToolRequest") {
-            if (stopping_ || !busy_ || current_<0 || event["conversationId"].toString()!=chats_[current_].id ||
-                task_.isEmpty() || event["taskId"].toString()!=task_) {
-                write({{"op","reply"},{"requestId",event["requestId"]},{"ok",false},
-                       {"result",QJsonObject{{"error","Inactive AI turn"}}}});
-                return;
-            }
-            const auto name=event["tool"].toString();
-            if (name.startsWith("mcp_workspace_")) {
-                const auto args=event["arguments"].toObject();
-                const auto detail=name=="mcp_workspace_exec" ? args["command"].toString() : args["path"].toString();
-                append("notice",name+"  "+detail.left(4096));
-                setActivity(pet::Activity::Thinking);
-                return workspace_.dispatch(event);
-            }
-            append("notice",name+"  "+terminal_.label());
-            setActivity(pet::Activity::Working);
-            terminal_.dispatch(event);
+            handleSerialToolRequest(event);
             return;
         }
         if (uploadToken_ || !restoring_.isEmpty() || requests_.values().contains("compact")) return;
@@ -533,8 +1130,92 @@ class AiController : public QAbstractListModel {
         if (!request("stop",{{"conversationId",chats_[current_].id},{"taskId",task_}})) close();
     }
 public:
+    struct HostHooks {
+        std::function<QJsonObject(const QString&, const QJsonObject&)> mcpInvoke;
+        std::function<QJsonObject()> powerGet;
+        std::function<void(const QString&, const QJsonObject&, std::function<void(QJsonObject)>)> powerAsync;
+        std::function<bool()> mcpReadOnly;
+        std::function<int(TerminalSession*)> sessionId;
+        std::function<TerminalSession*(const QString&)> sessionById;
+        std::function<QJsonArray(TerminalSession*)> connectedSessions;
+    } hostHooks;
     std::function<void(QJsonObject)> buildServer;
     WorkspacePractices practices;
+    TerminalSession* monitorTarget() const { return monitorTarget_; }
+    void setMonitorTarget(TerminalSession* target) {
+        if (target && !target->connected()) target = nullptr;
+        if (monitorTarget_ == target) return;
+        disconnect(monitorState_);
+        disconnect(monitorDestroyed_);
+        monitorTarget_ = target;
+        if (monitorTarget_) {
+            monitorState_ = connect(monitorTarget_, &TerminalSession::stateChanged, this, [this] {
+                if (monitorTarget_ && !monitorTarget_->connected()) setMonitorTarget(nullptr);
+            });
+            monitorDestroyed_ = connect(monitorTarget_, &QObject::destroyed, this, [this] {
+                monitorTarget_.clear();
+                emit monitorTargetChanged();
+            });
+        }
+        emit monitorTargetChanged();
+    }
+    int sidebarTab() const { return sidebarTab_; }
+    void setSidebarTab(int tab) {
+        const int clamped = qBound(0, tab, 2);
+        if (sidebarTab_ == clamped) return;
+        sidebarTab_ = clamped;
+        emit sidebarTabChanged();
+    }
+    QJsonObject selectMonitorForAi(const QString& sessionId, bool rebindTurn) {
+        if (hostHooks.mcpReadOnly && hostHooks.mcpReadOnly())
+            return {{QStringLiteral("error"), tr("MCP 服务当前处于仅只读模式，未切换实时终端")}};
+        const QString trimmed = sessionId.trimmed();
+        if (trimmed.isEmpty()) {
+            setMonitorTarget(nullptr);
+            if (rebindTurn && terminal_.target()) {
+                terminal_.release();
+                emit changed();
+            }
+            return {{QStringLiteral("ok"), true},
+                    {QStringLiteral("sessionId"), QString()},
+                    {QStringLiteral("address"), QString()},
+                    {QStringLiteral("sidebarTab"), sidebarTabName(sidebarTab_)}};
+        }
+        auto* target = hostHooks.sessionById ? hostHooks.sessionById(trimmed) : nullptr;
+        if (!target || !target->connected())
+            return {{QStringLiteral("error"), tr("目标终端不存在或未连接：%1").arg(trimmed)}};
+        setMonitorTarget(target);
+        setSidebarTab(0);
+        emit liveMonitorRequested();
+        const bool canWrite = !(hostHooks.mcpReadOnly && hostHooks.mcpReadOnly());
+        const int numId = hostHooks.sessionId ? hostHooks.sessionId(target) : 0;
+        if (rebindTurn) {
+            terminal_.bind(target, canWrite, numId);
+            emit changed();
+        }
+        const int mode = target->ssh() ? 0 : target->localSerial() ? 1 : target->serial() ? 3 : target->cmd() ? 4 : 2;
+        static const char* const kinds[] = {"ssh", "serial", "telnet", "remoteSerial", "cmd"};
+        return {{QStringLiteral("ok"), true},
+                {QStringLiteral("sessionId"), numId > 0 ? QStringLiteral("session-%1").arg(numId) : terminal_.id()},
+                {QStringLiteral("name"), target->address()},
+                {QStringLiteral("address"), target->address()},
+                {QStringLiteral("kind"), QString::fromLatin1(kinds[mode])},
+                {QStringLiteral("writable"), canWrite},
+                {QStringLiteral("sidebarTab"), QStringLiteral("terminal")}};
+    }
+    QJsonObject switchTabForAi(const QString& tab) {
+        if (hostHooks.mcpReadOnly && hostHooks.mcpReadOnly())
+            return {{QStringLiteral("error"), tr("MCP 服务当前处于仅只读模式，未切换右侧面板")}};
+        const QString lower = tab.trimmed().toLower();
+        int idx = -1;
+        if (lower == QStringLiteral("terminal")) idx = 0;
+        else if (lower == QStringLiteral("changes")) idx = 1;
+        else if (lower == QStringLiteral("executions")) idx = 2;
+        if (idx < 0) return {{QStringLiteral("error"), tr("不支持的 AI 面板标签：%1（可选 terminal / changes / executions）").arg(tab)}};
+        setSidebarTab(idx);
+        emit liveMonitorRequested();
+        return {{QStringLiteral("ok"), true}, {QStringLiteral("tab"), lower}, {QStringLiteral("index"), idx}};
+    }
     Q_PROPERTY(QObject* workspacePractices READ workspacePractices CONSTANT)
     QObject* workspacePractices() { return &practices; }
     quint64 connectionEpoch() const { return generation_; }
@@ -546,7 +1227,7 @@ public:
         if (value) pet_.activity(activity_);
     }
     bool practiceAvailable() const {
-        return ready_ && !busy_ && current_>=0 && profile_.value("mode").toInt()==1 &&
+        return ready_ && !busy_ && profile_.value("mode").toInt()==1 &&
                profile_.value("provider").toInt()==0 && directories::valid(directory());
     }
     Q_INVOKABLE void loadRemotePractices() {
@@ -557,6 +1238,7 @@ public:
     AiController(QSettings& settings,PetController& pet) : settings_(settings),pet_(pet) {
         connect(this,&QAbstractItemModel::modelReset,this,&AiController::executionsUpdated);
         connect(this,&QAbstractItemModel::modelReset,this,&AiController::changesUpdated);
+        connect(this,&QAbstractItemModel::modelReset,this,[this]{ notifyDisplayUpdated(true); });
         connect(&practices,&WorkspacePractices::remoteRequest,this,[this](QJsonObject data) {
             if (!practiceAvailable() || practiceChat_!=current_ || directory()!=data["root"].toString() ||
                 !request("practices",data)) return practices.disconnectRemote();
@@ -572,15 +1254,23 @@ public:
                 (!ready_ || current_!=practiceChat_ || directory()!=practices.folder()))
                 practices.disconnectRemote();
         });
-        for (auto key : {"mode","provider","host","user","port","url","cwd","model"}) {
+        for (auto key : {"mode","provider","host","user","port","url","cwd","model","platformMode","employeeNumber"}) {
             auto value=settings.value(QString("ai/")+key);
-            if (value.isValid()) profile_[key]=value;
+            if (!value.isValid()) continue;
+            if (strcmp(key,"mode")==0 || strcmp(key,"provider")==0 || strcmp(key,"port")==0)
+                profile_[key]=value.toInt();
+            else if (strcmp(key,"platformMode")==0)
+                profile_[key]=value.toBool();
+            else
+                profile_[key]=value;
         }
         uploadTimer_.setTimerType(Qt::PreciseTimer);
         uploadTimer_.setSingleShot(true);
         connect(&uploadTimer_,&QTimer::timeout,this,[this]{
             if (uploadToken_) failUpload(tr("附件上传超时"));
         });
+        displayTimer_.setSingleShot(true);
+        connect(&displayTimer_, &QTimer::timeout, this, [this] { notifyDisplayUpdated(false); });
         connect(&terminal_,&AiTerminal::revoked,this,[this]{
             append("notice",tr("本轮绑定的终端已断开，授权已撤销"));
             emit changed();
@@ -618,10 +1308,16 @@ public:
         });
         connect(&worker_,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this]{
             if (!closing_) status_=tr("AI 组件已退出");
-            reset(!closing_);
+            const bool triggerAuth = authRetryPending_;
+            const QString authMsg = authRetryMessage_;
+            authRetryPending_ = false;
+            authRetryMessage_.clear();
+            reset(!closing_ || triggerAuth);
+            if (triggerAuth) emit authFailed(authMsg);
         });
     }
     ~AiController() override {
+        clearPendingSecret();
         close();
         worker_.disconnect(this);
         if (worker_.state()!=QProcess::NotRunning && !worker_.waitForFinished(5000)) {
@@ -643,14 +1339,156 @@ public:
     QString terminalLabel() const { return terminal_.label(); }
     bool connected() const { return ready_; }
     bool active() const { return active_; }
+    bool canReconnect() const {
+        if (active_ || profile_.isEmpty()) return false;
+        const int mode = profile_.value("mode", -1).toInt();
+        if (mode == 0) return !profile_.value("url").toString().trimmed().isEmpty();
+        if (mode == 1) return !profile_.value("host").toString().trimmed().isEmpty() &&
+                              !profile_.value("user").toString().trimmed().isEmpty() &&
+                              profile_.value("port", 0).toInt() > 0;
+        if (mode == 2) return !profile_.value("cwd").toString().trimmed().isEmpty();
+        return false;
+    }
+    Q_INVOKABLE void reconnect() {
+        if (!canReconnect()) return;
+        open(profile_, {}, true);
+    }
     bool busy() const { return busy_; }
     int current() const { return current_; }
     QString status() const { return status_; }
     QStringList models() const { return models_; }
+    QString selectedModel() const { return selectedModel_; }
     QString modelName() const {
         if (!ready_) return {};
+        if (!selectedModel_.isEmpty()) return selectedModel_;
         if (current_>=0 && (!chats_[current_].model.isEmpty() || antigravity())) return chats_[current_].model;
         return connectionModel_;
+    }
+    Q_INVOKABLE void selectModel(const QString& modelId) {
+        const QString clean = modelId.trimmed();
+        if (!ready_ || busy_ || clean.isEmpty() || !models_.contains(clean)) return;
+        selectedModel_ = clean;
+        if (current_ >= 0) {
+            chats_[current_].model = clean;
+            if (antigravity())
+                request("setConfig", {{"conversationId", chats_[current_].id}, {"configId", "model"}, {"value", clean}});
+        }
+        emit changed();
+    }
+    void setLazyInitialChat(bool value) { lazyInitialChat_ = value; }
+    bool trackRemoteChanges() const { return trackRemoteChanges_; }
+    void setTrackRemoteChanges(bool value) {
+        if (trackRemoteChanges_ == value) return;
+        trackRemoteChanges_ = value;
+        emit changed();
+    }
+    QVariantList remoteGitEntries() const { return remoteGitEntries_; }
+    QString remoteGitNotice() const { return remoteGitNotice_; }
+    QString remoteGitPreview() const { return remoteGitPreview_; }
+    bool remoteGitBusy() const { return remoteGitToken_ != 0; }
+    bool remoteGitIsRepo() const { return remoteGitIsRepo_; }
+    Q_INVOKABLE void clearRemoteGit() {
+        if (remoteGitToken_) { requests_.remove(remoteGitToken_); remoteGitToken_ = 0; }
+        remoteGitEntries_.clear();
+        remoteGitNotice_.clear();
+        remoteGitPreview_.clear();
+        remoteGitIsRepo_ = false;
+        emit remoteGitUpdated();
+    }
+    Q_INVOKABLE void refreshRemoteGit(const QString& previewPath = QString()) {
+        if (remoteGitToken_) { requests_.remove(remoteGitToken_); remoteGitToken_ = 0; }
+        if (!ready_ || profile_.value("mode").toInt() != 1 || profile_.value("provider").toInt() != 0 ||
+            !directories::valid(directory())) {
+            remoteGitEntries_.clear();
+            remoteGitIsRepo_ = false;
+            remoteGitNotice_ = tr("当前连接不支持远程 Git 查询");
+            emit remoteGitUpdated();
+            return;
+        }
+        if (!request("remoteGit", {{"cwd", directory()}, {"preview", previewPath}})) {
+            remoteGitNotice_ = tr("无法提交远程 Git 查询");
+            emit remoteGitUpdated();
+            return;
+        }
+        remoteGitToken_ = token_;
+        emit remoteGitUpdated();
+        QTimer::singleShot(15000, this, [this, tok = token_] {
+            if (remoteGitToken_ != tok) return;
+            requests_.remove(remoteGitToken_);
+            remoteGitToken_ = 0;
+            remoteGitNotice_ = tr("远程 Git 查询超时");
+            emit remoteGitUpdated();
+        });
+    }
+    QObject* displayModel() { return &displayModel_; }
+    QVector<QVariantMap> buildDisplayItems() const {
+        QVector<QVariantMap> out;
+        if (current_ < 0 || current_ >= chats_.size()) return out;
+        const auto& chat = chats_[current_];
+        const auto& rows = chat.rows;
+        int i = 0;
+        while (i < rows.size()) {
+            const auto& r = rows[i];
+            if (r.role == QStringLiteral("user") || r.role == QStringLiteral("assistant")) {
+                out.append(QVariantMap{
+                    {QStringLiteral("kind"), r.role},
+                    {QStringLiteral("key"), chat.id + QStringLiteral(":%1").arg(i)},
+                    {QStringLiteral("body"), r.body}
+                });
+                ++i;
+                continue;
+            }
+            if (r.role == QStringLiteral("thinking")) {
+                const int start = i;
+                QStringList parts;
+                while (i < rows.size() && rows[i].role == QStringLiteral("thinking")) {
+                    if (!rows[i].body.trimmed().isEmpty()) parts.append(rows[i].body);
+                    ++i;
+                }
+                if (!parts.isEmpty()) {
+                    out.append(QVariantMap{
+                        {QStringLiteral("kind"), QStringLiteral("thinking")},
+                        {QStringLiteral("key"), chat.id + QStringLiteral(":t%1").arg(start)},
+                        {QStringLiteral("body"), parts.join(QStringLiteral("\n\n"))}
+                    });
+                }
+                continue;
+            }
+            const int start = i;
+            QVariantList steps;
+            bool hasError = false;
+            QString summary;
+            while (i < rows.size() && rows[i].role != QStringLiteral("user") &&
+                   rows[i].role != QStringLiteral("assistant") && rows[i].role != QStringLiteral("thinking")) {
+                if (looksLikeFailureNotice(rows[i].body)) hasError = true;
+                const QString preview = stepPreviewText(rows[i].body);
+                if (!preview.isEmpty()) summary = preview;
+                steps.append(QVariantMap{
+                    {QStringLiteral("role"), rows[i].role},
+                    {QStringLiteral("label"), tr("执行")},
+                    {QStringLiteral("body"), rows[i].body}
+                });
+                ++i;
+            }
+            const bool active = busy_ && (i == rows.size());
+            out.append(QVariantMap{
+                {QStringLiteral("kind"), QStringLiteral("execution")},
+                {QStringLiteral("key"), chat.id + QStringLiteral(":e%1").arg(start)},
+                {QStringLiteral("count"), steps.size()},
+                {QStringLiteral("active"), active},
+                {QStringLiteral("hasError"), hasError},
+                {QStringLiteral("summary"), summary},
+                {QStringLiteral("steps"), steps}
+            });
+        }
+        return out;
+    }
+    QVariantList displayItems() const {
+        QVariantList out;
+        const auto items = buildDisplayItems();
+        out.reserve(items.size());
+        for (const auto& item : items) out.append(item);
+        return out;
     }
     QStringList history() const {
         QStringList list;
@@ -663,7 +1501,46 @@ public:
         return list;
     }
     Q_INVOKABLE QVariantList searchRecent(const QString& query) const {
-        return ready_ ? recent_.search(query,directory()) : QVariantList{};
+        if (!ready_) return {};
+        const auto visible = recent_.visible();
+        QVariantList here, other;
+        const QString needle = query.trimmed();
+        for (int source = 0; source < visible.size(); ++source) {
+            const auto item = visible.at(source).toObject();
+            const auto id = item["id"].toString();
+            const QString rawTitle = item["title"].toString();
+            QString title = rawTitle;
+            const auto path = item["directory"].toString();
+            int changeCount = 0;
+            bool inMemory = false;
+            for (int c = 0; c < chats_.size(); ++c) {
+                if (chats_[c].id == id) {
+                    inMemory = true;
+                    changeCount = chats_[c].changes.size();
+                    if (isGeneratedRecentTitle(title) && !chats_[c].title.isEmpty() &&
+                        chats_[c].title != tr("新对话 %1").arg(c + 1) && !isGeneratedRecentTitle(chats_[c].title)) {
+                        title = chats_[c].title;
+                    }
+                    break;
+                }
+            }
+            if (!inMemory || isGeneratedRecentTitle(title) || changeCount == 0) {
+                const auto snap = AiHistoryStore::load(settings_, recent_.profileId(), id);
+                if (changeCount == 0) changeCount = snap.value(QStringLiteral("changes")).toArray().size();
+                if (isGeneratedRecentTitle(title)) {
+                    const QString better = firstUserTitleFromSnap(snap);
+                    if (!better.isEmpty()) title = better;
+                }
+            }
+            const QString timestamp = isGeneratedRecentTitle(rawTitle) ? rawTitle.section(QStringLiteral(" · "), 0, 0) : QString();
+            if ((title + " " + path + " " + timestamp).contains(needle, Qt::CaseInsensitive)) {
+                auto& list = (path == directory()) ? here : other;
+                list.append(QVariantMap{{"sourceIndex", source}, {"title", title}, {"directory", path},
+                                        {"changeCount", changeCount}, {"timestamp", timestamp}});
+            }
+        }
+        here.append(other);
+        return here;
     }
     Q_INVOKABLE void refreshRecent() { if (ready_ && !busy_ && !importToken_) recent_.load(profile_); }
     Q_INVOKABLE bool importHistory() {
@@ -687,7 +1564,33 @@ public:
         if (!ready_ || busy_ || entry.isEmpty() || (!remove && (title.isEmpty() || title.size()>80))) return false;
         const auto id=entry["id"].toString();
         if (!recent_.update(id,title,remove)) return false;
-        if (!remove) for (auto& chat: chats_) if (chat.id==id) chat.title=title;
+        if (!remove) {
+            for (auto& chat: chats_) if (chat.id==id) chat.title=title;
+            auto snap = AiHistoryStore::load(settings_, recent_.profileId(), id);
+            if (!snap.isEmpty()) {
+                AiHistoryStore::save(settings_, recent_.profileId(), id, title,
+                                     snap.value(QStringLiteral("directory")).toString(),
+                                     snap.value(QStringLiteral("model")).toString(),
+                                     quint64(qMax<qint64>(0, snap.value(QStringLiteral("turnSeq")).toVariant().toLongLong())),
+                                     snap.value(QStringLiteral("rows")).toArray(),
+                                     snap.value(QStringLiteral("changes")).toArray().toVariantList(),
+                                     snap.value(QStringLiteral("executions")).toArray().toVariantList());
+            }
+        } else {
+            AiHistoryStore::remove(settings_, recent_.profileId(), id);
+            int removed = -1;
+            for (int c = 0; c < chats_.size(); ++c) {
+                if (chats_[c].id == id) { removed = c; break; }
+            }
+            if (removed >= 0) {
+                beginResetModel();
+                chats_.removeAt(removed);
+                if (chats_.isEmpty()) current_ = -1;
+                else if (current_ == removed) current_ = qMin(removed, chats_.size() - 1);
+                else if (current_ > removed) --current_;
+                endResetModel();
+            }
+        }
         emit changed();
         return true;
     }
@@ -717,8 +1620,87 @@ public:
             finish(tr("服务未及时响应，当前对话保持不变"),pet::Activity::Failed);
         });
     }
-    Q_INVOKABLE void open(QVariantMap profile,QString secret) {
+    QVariantList savedGateways() const { return savedGateways_; }
+    QVariantList savedSsh() const { return savedSsh_; }
+    Q_INVOKABLE void refreshSavedConfigs() {
+        QVariantList gws;
+        for (const auto& item : AiVault::entries(QStringLiteral("gw"))) {
+            auto row=item.toMap();
+            const auto url=row.value(QStringLiteral("url")).toString();
+            row.insert(QStringLiteral("model"),settings_.value(vaultMetaKey("ai/gwModel/",url)).toString());
+            gws.append(row);
+        }
+        QVariantList sshs;
+        for (const auto& item : AiVault::entries(QStringLiteral("ssh"))) {
+            auto row=item.toMap();
+            const auto id=row.value(QStringLiteral("host")).toString()+":"+
+                          QString::number(row.value(QStringLiteral("port")).toInt())+"/"+
+                          row.value(QStringLiteral("user")).toString();
+            const auto metaKey=vaultMetaKey("ai/sshMeta/",id);
+            row.insert(QStringLiteral("provider"),settings_.value(metaKey+"/provider",0).toInt());
+            row.insert(QStringLiteral("cwd"),settings_.value(metaKey+"/cwd").toString());
+            row.insert(QStringLiteral("platformMode"),settings_.value(metaKey+"/platformMode",false).toBool());
+            row.insert(QStringLiteral("employeeNumber"),settings_.value(metaKey+"/employeeNumber").toString());
+            sshs.append(row);
+        }
+        savedGateways_=std::move(gws);
+        savedSsh_=std::move(sshs);
+        emit savedConfigsChanged();
+    }
+    Q_INVOKABLE bool hasSavedGatewayKey(const QString& url) const {
+        return AiVault::gateway(url).exists();
+    }
+    Q_INVOKABLE bool hasSavedSshPassword(const QString& host,int port,const QString& user) const {
+        return AiVault::ssh(host,port,user).exists();
+    }
+    Q_INVOKABLE bool forgetSavedGateway(const QString& url) {
+        const auto norm=AiVault::normalizeGatewayUrl(url);
+        if (!AiVault::gateway(norm).forget()) return false;
+        settings_.remove(vaultMetaKey("ai/gwModel/",norm));
+        settings_.sync();
+        refreshSavedConfigs();
+        return true;
+    }
+    Q_INVOKABLE bool forgetSavedSsh(const QString& host,int port,const QString& user) {
+        const auto normHost=AiVault::normalizeHost(host);
+        if (!AiVault::ssh(normHost,port,user).forget()) return false;
+        const auto metaKey=vaultMetaKey("ai/sshMeta/",normHost+":"+QString::number(port)+"/"+user.trimmed());
+        settings_.remove(metaKey+"/provider");
+        settings_.remove(metaKey+"/cwd");
+        settings_.remove(metaKey+"/platformMode");
+        settings_.remove(metaKey+"/employeeNumber");
+        settings_.sync();
+        refreshSavedConfigs();
+        return true;
+    }
+    Q_INVOKABLE void open(QVariantMap profile,QString secret,bool saveSecret = false) {
         if (active_) return;
+        authRetryPending_ = false;
+        authRetryMessage_.clear();
+        const int mode=profile.value("mode").toInt();
+        auto storeProfile = [&] {
+            profile_.clear();
+            for (auto key : {"mode","provider","host","user","port","url","cwd","model","platformMode","employeeNumber"})
+                if (profile.contains(key)) profile_.insert(key,profile.value(key));
+        };
+        if (secret.isEmpty() && mode==0) {
+            if (!AiVault::gateway(profile.value("url").toString()).load(secret)) {
+                storeProfile();
+                const QString msg = tr("未找到已保存的 API 密钥，请重新输入");
+                status(msg,pet::Activity::Failed);
+                emit authFailed(msg);
+                return;
+            }
+        } else if (secret.isEmpty() && mode==1) {
+            if (!AiVault::ssh(profile.value("host").toString(),profile.value("port",22).toInt(),
+                              profile.value("user").toString()).load(secret)) {
+                storeProfile();
+                const QString msg = tr("未找到已保存的 SSH 密码，请重新输入");
+                status(msg,pet::Activity::Failed);
+                emit authFailed(msg);
+                return;
+            }
+        }
         beginResetModel();
         ++generation_;
         chats_.clear();
@@ -726,16 +1708,20 @@ public:
         endResetModel();
         models_.clear();
         connectionModel_.clear();
-        profile_.clear();
-        for (auto key : {"mode","provider","host","user","port","url","cwd","model"})
-            if (profile.contains(key)) profile_.insert(key,profile.value(key));
+        clearPendingSecret();
+        storeProfile();
         cwd_=profile.value("cwd").toString();
         requestedModel_=profile.value("model").toString();
         active_=true;
         startAiHost(worker_);
         auto msg=QJsonObject::fromVariantMap(profile_);
         if (buildServer && profile_["mode"].toInt()==1) joiningSecret_=secret.toUtf8();
+        if (saveSecret && !secret.isEmpty() && (mode==0 || mode==1)) {
+            pendingSaveSecret_=true;
+            pendingSecret_=secret.toUtf8();
+        }
         msg["secret"]=secret;
+        if (!secret.isEmpty()) secret.fill(QChar(0));
         msg["op"]="connect";
         if (!write(msg)) { close(); return; }
         status(tr("正在连接 AI…"),pet::Activity::Connecting);
@@ -747,10 +1733,16 @@ public:
         emit changed();
     }
     Q_INVOKABLE void close() {
+        authRetryPending_ = false;
+        authRetryMessage_.clear();
         if (!active_ || closing_) return;
         closing_=true;
+        displayTimer_.stop();
+        cancelActiveLocalCmd();
         endExecTracking();
+        saveCurrentHistorySnapshot();
         clearUpload();
+        clearPendingSecret();
         clearBuildServer();
         terminal_.release();
         workspace_.release();
@@ -783,6 +1775,33 @@ public:
     Q_INVOKABLE void cancelBrowse() {
         if (browseToken_) requests_.remove(browseToken_);
         browseToken_=0;
+        if (mkdirToken_) requests_.remove(mkdirToken_);
+        mkdirToken_=0;
+    }
+    Q_INVOKABLE void createDirectory(QString parentPath, QString name) {
+        if (mkdirToken_) { requests_.remove(mkdirToken_); mkdirToken_=0; }
+        name = name.trimmed();
+        if (!ready_ || busy_ || profile_.value("mode").toInt()!=1 || profile_.value("provider").toInt()!=0 ||
+            !directories::valid(parentPath) || name.isEmpty() || name == "." || name == ".." ||
+            name.contains('/') || name.contains('\\') || name.toUtf8().size() > 255) {
+            return emit directoryCreated({}, tr("目录名称无效，不能包含路径分隔符或特殊字符"));
+        }
+        for (const QChar ch : name) {
+            if (ch.unicode() < 32 || ch.unicode() == 127)
+                return emit directoryCreated({}, tr("目录名称不能包含控制字符"));
+        }
+        while (parentPath.size() > 1 && parentPath.endsWith('/')) parentPath.chop(1);
+        const QString fullPath = parentPath == "/" ? ("/" + name) : (parentPath + "/" + name);
+        if (!directories::valid(fullPath)) return emit directoryCreated({}, tr("目标路径超出长度限制"));
+        mkdirPath_ = fullPath;
+        if (!request("mkdir", {{"path", fullPath}})) return emit directoryCreated({}, tr("无法提交创建目录请求"));
+        mkdirToken_ = token_;
+        QTimer::singleShot(8000, this, [this, token = token_] {
+            if (mkdirToken_ != token) return;
+            requests_.remove(mkdirToken_);
+            mkdirToken_ = 0;
+            emit directoryCreated(mkdirPath_, tr("创建目录超时"));
+        });
     }
     Q_INVOKABLE void browseDirectory(QString path) {
         cancelBrowse();
@@ -797,8 +1816,16 @@ public:
         if (!ready_ || busy_) return;
         if (!path.isEmpty() && (profile_.value("mode").toInt()!=1 || !directories::valid(path)))
             return status(tr("请填写有效的 Linux 绝对路径"),pet::Activity::Failed);
+        if (lazyInitialChat_ && current_ < 0 && !deferredSend_.active) {
+            if (!path.isEmpty()) cwd_ = path;
+            clearRemoteGit();
+            emit changed();
+            return;
+        }
         creatingAt_=path.isEmpty() ? directory() : path;
-        if (!request("new",{{"cwd",creatingAt_},{"defaultModel",models_.value(0)}})) return;
+        const QString useModel = !selectedModel_.isEmpty() ? selectedModel_
+            : (!connectionModel_.isEmpty() ? connectionModel_ : models_.value(0));
+        if (!request("new",{{"cwd",creatingAt_},{"defaultModel",useModel}})) return;
         busy_=true;
         status(tr("正在创建对话"),pet::Activity::Connecting);
     }
@@ -807,19 +1834,20 @@ public:
         beginResetModel();
         current_=i;
         endResetModel();
+        clearRemoteGit();
         emit changed();
-        emit updated();
     }
-    QStringList images() const { return current_<0 ? QStringList{} : chats_[current_].images.names(); }
+    QStringList images() const { return current_<0 ? draftImages_.names() : chats_[current_].images.names(); }
     bool gatewayReferences() const {
-        if (current_<0 || profile_.value("mode").toInt()!=0) return false;
-        for (const auto& file: chats_[current_].images.files)
+        if (profile_.value("mode").toInt()!=0) return false;
+        const auto& files = current_<0 ? draftImages_.files : chats_[current_].images.files;
+        for (const auto& file: files)
             if (!file.url.startsWith("data:image/")) return true;
         return false;
     }
-    bool loadingImages() const { return current_>=0 && chats_[current_].loading; }
+    bool loadingImages() const { return current_<0 ? draftLoading_ : chats_[current_].loading; }
     Q_INVOKABLE void chooseImages() {
-        if (!ready_ || busy_ || current_<0 || loadingImages()) return;
+        if (!ready_ || busy_ || loadingImages() || (!lazyInitialChat_ && current_<0)) return;
         const auto start=generation_;
         const int index=current_;
         auto paths=QFileDialog::getOpenFileUrls(nullptr,tr("添加附件"),{},
@@ -827,23 +1855,28 @@ public:
         if (start==generation_ && index==current_) addImages(paths);
     }
     Q_INVOKABLE void removeImage(int i) {
-        if (!ready_ || busy_ || current_<0 || loadingImages()) return;
-        auto& files=chats_[current_].images.files;
+        if (!ready_ || busy_ || loadingImages() || (!lazyInitialChat_ && current_<0)) return;
+        auto& files = current_<0 ? draftImages_.files : chats_[current_].images.files;
         if (i<0 || i>=files.size()) return;
         files.removeAt(i);
         emit changed();
     }
     Q_INVOKABLE void addImages(QList<QUrl> paths) {
         const auto mode=profile_.value("mode",-1).toInt();
-        if (!ready_ || busy_ || current_<0 || loadingImages() || paths.isEmpty() || (mode!=0 && mode!=2 && (mode!=1 || profile_.value("provider").toInt()!=0))) return;
-        auto draft=std::make_shared<AiImages>(chats_[current_].images);
+        if (!ready_ || busy_ || (!lazyInitialChat_ && current_<0) || loadingImages() || paths.isEmpty() || (mode!=0 && mode!=2 && (mode!=1 || profile_.value("provider").toInt()!=0))) return;
+        auto draft=std::make_shared<AiImages>(current_<0 ? draftImages_ : chats_[current_].images);
         auto error=std::make_shared<QString>();
         auto* loader=QThread::create([draft,error,paths]{ *error=draft->load(paths,true); });
         connect(loader,&QThread::finished,loader,&QObject::deleteLater);
         connect(loader,&QThread::finished,this,[this,draft,error,epoch=generation_,i=current_] {
             if (epoch!=generation_) return;
-            chats_[i].loading=false;
-            if (error->isEmpty()) chats_[i].images=std::move(*draft);
+            if (i < 0) {
+                draftLoading_ = false;
+                if (error->isEmpty()) draftImages_ = std::move(*draft);
+            } else if (i < chats_.size()) {
+                chats_[i].loading = false;
+                if (error->isEmpty()) chats_[i].images = std::move(*draft);
+            }
             if (ready_ && !busy_ && i==current_) status_=!error->isEmpty() ? *error :
                 profile_.value("mode").toInt()==2 ? tr("发送时暂存附件并提供给本地 CLI") :
                 profile_.value("mode").toInt()==1 ? tr("发送时将附件上传到 SSH 服务器") :
@@ -851,7 +1884,8 @@ public:
                     tr("普通文件只发送文件名和暂存路径，图片会上传") : tr("发送时将图片提交给网关");
             emit changed();
         });
-        chats_[current_].loading=true;
+        if (current_<0) draftLoading_=true;
+        else chats_[current_].loading=true;
         loader->start();
         emit changed();
     }
@@ -860,9 +1894,23 @@ public:
         return QFileDialog::getExistingDirectory(nullptr,tr("选择本轮允许访问的本地工作区"));
     }
     Q_INVOKABLE bool send(QString text,QString model,QString effort,TerminalSession* target=nullptr,
-                          int permission=0,QString folder=QString(),int access=0) {
+                          int permission=0,QString folder=QString(),int access=0,QString remoteDir=QString()) {
         if (access<0 || access>3 || (access && folder.trimmed().isEmpty())) return false;
-        if (!ready_ || busy_ || current_<0 || loadingImages()) return false;
+        if (!ready_ || busy_ || loadingImages()) return false;
+        if (current_<0) {
+            if (!lazyInitialChat_) return false;
+            if (text.trimmed().isEmpty() && images().isEmpty()) return false;
+            deferredSend_ = {true, text, model, effort, folder, remoteDir, target, permission, access};
+            creatingAt_ = directory();
+            const QString useModel = !model.isEmpty() ? model : (!selectedModel_.isEmpty() ? selectedModel_ : models_.value(0));
+            if (!request("new", {{"cwd", creatingAt_}, {"defaultModel", useModel}})) {
+                deferredSend_ = {};
+                return false;
+            }
+            busy_ = true;
+            status(tr("正在创建对话…"), pet::Activity::Thinking);
+            return true;
+        }
         if (text.trimmed().isEmpty()) {
             if (images().isEmpty()) return false;
             text=tr("请分析我添加的附件。");
@@ -874,15 +1922,35 @@ public:
         }
         auto& chat=chats_[current_];
         QString payload=text;
+        const QString cleanRemoteDir=remoteDir.trimmed();
         if (permission!=0) {
             if (!target || !target->connected() || permission<1 || permission>2) {
                 status_=tr("终端已断开，请重新选择本轮授权");
                 emit changed();
                 return false;
             }
-            terminal_.bind(target,permission==2);
+            const int numId = hostHooks.sessionId ? hostHooks.sessionId(target) : 0;
+            terminal_.bind(target,permission==2,numId);
             payload+="\n\n[SerialCtl associated terminal session: "+terminal_.id()+
                      (permission==2 ? "; read/write enabled for this turn only.]" : "; read only for this turn.]");
+            if (!cleanRemoteDir.isEmpty() && directories::valid(cleanRemoteDir)) {
+                payload+="\n[SerialCtl active remote workspace: SSH "+target->address()+
+                         ", directory: "+cleanRemoteDir+". "+
+                         (permission==2
+                              ? "Read, write, modify, transfer and command execution are enabled in this directory: use serialctl_command/serialctl_observe/serialctl_read on "+terminal_.id()+" (cd to this directory) and mcp_sftp_* tools (sessionId="+terminal_.id()+") to read, create, edit, delete, transfer or build files.]"
+                              : "Read-only mode for this turn: only serialctl_read/serialctl_screen/serialctl_observe and mcp_sftp_list are permitted; do not modify files or execute mutating commands.]");
+            }
+        } else if (hostHooks.sessionId) {
+            if (monitorTarget_ && monitorTarget_->connected()) {
+                const bool canWrite = !(hostHooks.mcpReadOnly && hostHooks.mcpReadOnly());
+                const int numId = hostHooks.sessionId(monitorTarget_);
+                terminal_.bind(monitorTarget_, canWrite, numId);
+                payload += "\n\n[SerialCtl AI live terminal: " + terminal_.id() + " (" + monitorTarget_->address() + "); " +
+                           (canWrite ? "read/write enabled." : "read only.") +
+                           " Use mcp_ai_list_terminals and mcp_ai_select_terminal to switch the right-side live terminal without switching left-side session cards.]";
+            } else if (hostHooks.connectedSessions && !hostHooks.connectedSessions(nullptr).isEmpty()) {
+                payload += "\n\n[SerialCtl AI live terminal: none selected; call mcp_ai_list_terminals and mcp_ai_select_terminal to pick a connected terminal without switching left-side session cards.]";
+            }
         }
         if (access) {
 #ifndef Q_OS_WIN
@@ -893,7 +1961,8 @@ public:
             payload+=access==1 ? "Read only.]" : access==2 ? "File read/write, no execution.]" : "File read/write and execution.]";
         }
         QJsonObject params{{"conversationId",chat.id},{"text",payload},{"defaultModel",model},
-                           {"effort",effort},{"cwd",directory()}};
+                           {"effort",effort},{"cwd",directory()},
+                           {"trackRemoteChanges",trackRemoteChanges_}};
         const bool upload=!chat.images.files.isEmpty() && profile_.value("mode").toInt()==1;
         if (upload) pendingTurn_=params;
         else if (!chat.images.files.isEmpty()) {
@@ -915,14 +1984,16 @@ public:
         remembered_=false;
         if (!chat.images.files.isEmpty()) {
             pendingText_=text;
+            pendingRemoteDir_=cleanRemoteDir;
             pendingAccess_=access!=0;
             pendingPermission_=permission!=0;
-        } else showTurn(text,access!=0,permission!=0);
+        } else showTurn(text,access!=0,permission!=0,cleanRemoteDir);
         status(upload ? tr("正在准备 SSH 附件…") : tr("正在思考…"),pet::Activity::Thinking);
         return true;
     }
     Q_INVOKABLE void stop() {
         if (!ready_ || !busy_ || stopping_ || current_<0 || !restoring_.isEmpty() || requests_.values().contains("compact") || requests_.values().contains("new")) return;
+        cancelActiveLocalCmd();
         if (uploadToken_) return failUpload(tr("已停止上传"),true);
         stopping_=true;
         terminal_.release();
@@ -931,11 +2002,18 @@ public:
         stopRequest();
     }
 signals:
+    void monitorTargetChanged();
+    void sidebarTabChanged();
+    void liveMonitorRequested();
+    void savedConfigsChanged();
     void executionsUpdated();
     void importFinished(const QString& note);
     void attachmentsAccepted();
     void changesUpdated();
+    void remoteGitUpdated();
     void directoryResult(QString path,QStringList children,QString error);
+    void directoryCreated(QString path,QString error);
+    void authFailed(QString message);
     void changed();
     void updated();
 };

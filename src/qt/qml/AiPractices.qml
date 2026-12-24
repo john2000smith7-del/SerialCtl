@@ -1,23 +1,25 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
+import SerialCtl 1.0
 
 Popup {
     id: dialog
     parent: Overlay.overlay
-    anchors.centerIn: parent
-    width: Math.min(550,parent.width-16)
-    height: Math.min(440,parent.height-16)
-    padding: 18
+    x: parent ? theme.snap((parent.width - width) / 2) : 0
+    y: parent ? theme.snap((parent.height - height) / 2) : 0
+    width: Math.min(550, parent.width - 16)
+    height: Math.min(440, parent.height - 16)
+    padding: theme.dialogPadding
     modal: true
     focus: true
-    background: Rectangle { color: theme.panel; border.color: theme.border; radius: 12 }
+    background: RoundedBox { color: theme.panel; borderWidth: theme.hairline; borderColor: theme.border; radius: theme.cardRadius }
     property string pending: ""
     property var assistantChat
     property var workspacePractices
     readonly property bool idle: !workspacePractices.busy
     closePolicy: idle ? Popup.CloseOnEscape : Popup.NoAutoClose
     onClosed: {
-        pending=""
+        pending = ""
         draft.clear()
         workspacePractices.clear()
     }
@@ -25,82 +27,152 @@ Popup {
         target: workspacePractices
         function onSaved() { draft.clear() }
     }
-    readonly property bool ssh: assistantChat.connected && assistantChat.profile.mode===1 &&
+    readonly property bool ssh: assistantChat.connected && assistantChat.profile.mode === 1 &&
                                 !assistantChat.profile.provider && assistantChat.directory.startsWith("/")
-    Text { text: workspacePractices.remote ? "SSH 项目经验" : "本地项目经验"; color: theme.ink; font.pixelSize: 19 }
-    Tool { anchors.right: parent.right; y: -4; glyph: 29; hint: "关闭项目经验"; enabled: dialog.idle; onClicked: dialog.close() }
-    Tool {
-        visible: dialog.ssh; width: 130; y: -4; anchors.right: parent.right; anchors.rightMargin: 38
-        enabled: dialog.idle && !assistantChat.busy; opacity: enabled ? 1 : 0.45
-        label: "读取 SSH 项目"; ink: theme.accent
-        onClicked: { dialog.pending=""; assistantChat.loadRemotePractices() }
-    }
-    Text {
-        y: 34; width: parent.width; color: theme.muted; font.pixelSize: 13
-        text: workspacePractices.remote ? "当前 SSH 对话项目 · "+assistantChat.profile.user+"@"+assistantChat.profile.host+":"+assistantChat.profile.port : "仅编辑本地 AGENTS.md。此操作不会发送给 AI 或授予目录访问权限。"
-        textFormat: Text.PlainText; maximumLineCount: 2; elide: Text.ElideRight; wrapMode: Text.Wrap
-    }
-    Tool {
-        id: choose; y: 73; width: 86; label: "本地目录"; ink: theme.accent
-        enabled: dialog.idle
-        onClicked: { dialog.pending=""; workspacePractices.choose() }
-    }
-    Text {
-        anchors.left: choose.right; anchors.right: reload.left; anchors.verticalCenter: choose.verticalCenter
-        text: workspacePractices.folder ? workspacePractices.folder.replace(/\/$/,"")+"/AGENTS.md" : "尚未选择本地项目"
-        elide: Text.ElideMiddle; textFormat: Text.PlainText; color: theme.ink; font.pixelSize: 13
-        ToolTip.visible: hovered.containsMouse && truncated
-        ToolTip.text: text.replace(/&/g,"&amp;").replace(/</g,"&lt;")
-        MouseArea { id: hovered; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
-    }
-    Tool {
-        id: reload; y: 73; anchors.right: parent.right; width: 80; label: "重新读取"
-        enabled: dialog.idle && !!workspacePractices.folder; opacity: enabled ? 1 : 0.4
-        onClicked: { dialog.pending=""; if (workspacePractices.remote) assistantChat.loadRemotePractices(); else workspacePractices.load(workspacePractices.folder) }
-    }
-    ScrollView {
-        anchors.top: choose.bottom; anchors.bottom: draft.top; anchors.margins: 8
-        width: parent.width; clip: true
-        TextArea {
-            readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText
-            text: workspacePractices.content; color: theme.ink; font.pixelSize: 14
-            placeholderText: workspacePractices.loaded ? "暂无项目经验" : "选择项目目录后在这里查看经验"
-            placeholderTextColor: theme.muted
-            background: Rectangle { color: theme.field; border.color: theme.border; radius: 8 }
+
+    Item {
+        id: headerRow
+        width: parent.width; height: 28
+        Text {
+            height: 28; verticalAlignment: Text.AlignVCenter
+            text: workspacePractices.remote ? "SSH 项目经验" : "本地项目经验"
+            color: theme.ink; font: titleFont
+        }
+        Tool {
+            visible: dialog.ssh; height: 28
+            anchors.right: closeBtn.left; anchors.rightMargin: 8
+            enabled: dialog.idle && !assistantChat.busy; opacity: enabled ? 1 : 0.45
+            selected: true; label: "读取 SSH 项目"; ink: theme.accent
+            onClicked: { dialog.pending = ""; assistantChat.loadRemotePractices() }
+        }
+        Tool {
+            id: closeBtn
+            anchors.right: parent.right; width: 28; height: 28; glyph: 29
+            hint: "关闭项目经验"; enabled: dialog.idle; onClicked: dialog.close()
         }
     }
-    TextField {
-        id: draft; width: parent.width; height: 34; y: parent.height-124
-        enabled: dialog.idle; selectByMouse: true
-        color: theme.ink; placeholderTextColor: theme.muted
-        placeholderText: "输入一条经验，最多 300 个 UTF-8 字节"
-        background: Rectangle { color: theme.field; border.color: activeFocus ? theme.accent : theme.border; radius: 8 }
-        onTextEdited: dialog.pending=""
-    }
+
     Text {
-        y: draft.y+39; width: parent.width; color: theme.muted; font.pixelSize: 13
+        id: remoteSub
+        anchors.top: headerRow.bottom; anchors.topMargin: visible ? 8 : 0
+        width: parent.width
+        visible: workspacePractices.remote
+        height: visible ? implicitHeight : 0
+        color: theme.muted; font.pixelSize: 13
+        text: workspacePractices.remote
+              ? "当前 SSH 对话项目 · " + assistantChat.profile.user + "@" + assistantChat.profile.host + ":" + assistantChat.profile.port
+              : ""
+        textFormat: Text.PlainText; maximumLineCount: 2; elide: Text.ElideRight; wrapMode: Text.Wrap
+    }
+
+    Item {
+        id: folderRow
+        anchors.top: remoteSub.bottom; anchors.topMargin: 12
+        width: parent.width; height: 28
+        Tool {
+            id: choose; height: 28; selected: true; label: "本地目录"; ink: theme.accent
+            enabled: dialog.idle
+            onClicked: { dialog.pending = ""; workspacePractices.choose() }
+        }
+        Text {
+            id: practicePath
+            anchors.left: choose.right; anchors.leftMargin: 10
+            anchors.right: reload.left; anchors.rightMargin: 10
+            anchors.verticalCenter: choose.verticalCenter
+            text: workspacePractices.folder ? workspacePractices.folder.replace(/\/$/, "") + "/AGENTS.md" : "未选择目录"
+            elide: Text.ElideMiddle; textFormat: Text.PlainText
+            color: workspacePractices.folder ? theme.ink : theme.muted; font.pixelSize: 13
+            AppToolTip { visible: hovered.containsMouse && practicePath.truncated; text: practicePath.text }
+            MouseArea { id: hovered; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+        }
+        Tool {
+            id: reload; anchors.right: parent.right; height: 28; selected: true; label: "重新读取"
+            enabled: dialog.idle && !!workspacePractices.folder; opacity: enabled ? 1 : 0.45
+            onClicked: {
+                dialog.pending = ""
+                if (workspacePractices.remote) assistantChat.loadRemotePractices()
+                else workspacePractices.load(workspacePractices.folder)
+            }
+        }
+    }
+
+    RoundedBox {
+        id: viewerBox
+        anchors.top: folderRow.bottom; anchors.topMargin: 10
+        anchors.bottom: draft.top; anchors.bottomMargin: 10
+        width: parent.width
+        color: theme.field; borderWidth: theme.hairline; borderColor: theme.border; radius: theme.cardRadius
+        ScrollView {
+            anchors.fill: parent; anchors.margins: 4; clip: true
+            contentWidth: availableWidth
+            ScrollBar.vertical: AppScrollBar {}
+            ScrollBar.horizontal: AppScrollBar { policy: ScrollBar.AlwaysOff }
+            TextArea {
+                width: parent.width
+                readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText
+                text: workspacePractices.content; color: theme.ink; font.family: uiFontFamily; font.pixelSize: 14
+                placeholderText: workspacePractices.loaded ? "暂无项目经验" : "未选择目录"
+                placeholderTextColor: theme.muted
+                background: null
+            }
+        }
+    }
+
+    TextField {
+        id: draft
+        anchors.bottom: noticeLabel.top; anchors.bottomMargin: noticeLabel.visible ? 8 : 12
+        width: parent.width; height: 32
+        leftPadding: 10; rightPadding: 10; topPadding: 0; bottomPadding: 0
+        verticalAlignment: TextInput.AlignVCenter
+        enabled: dialog.idle; selectByMouse: true; hoverEnabled: true
+        color: enabled ? theme.ink : theme.muted; placeholderTextColor: theme.muted
+        font.family: uiFontFamily; font.pixelSize: 14
+        selectedTextColor: "white"; selectionColor: theme.accent
+        placeholderText: "输入一条经验…"
+        background: RoundedBox {
+            color: draft.enabled ? theme.field : theme.raised
+            borderWidth: theme.hairline
+            borderColor: draft.activeFocus ? theme.accent : (draft.hovered && draft.enabled ? theme.borderHover : theme.border)
+            radius: theme.fieldRadius
+        }
+        onTextEdited: dialog.pending = ""
+    }
+
+    Text {
+        id: noticeLabel
+        anchors.bottom: footerRow.top; anchors.bottomMargin: visible ? 10 : 0
+        width: parent.width
+        visible: text.length > 0
+        height: visible ? implicitHeight : 0
+        color: theme.muted; font.pixelSize: 13
         wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight; textFormat: Text.PlainText
-        text: dialog.pending==="undo" ? "将恢复上次写入前的文件。若当时文件不存在，将删除新建的文件。" :
-              dialog.pending==="append" ? "请核对上方路径和内容。确认后将写入项目的 AGENTS.md。" : workspacePractices.notice
+        text: dialog.pending === "undo" ? "将恢复上次写入前的文件。若当时文件不存在，将删除新建的文件。" :
+              dialog.pending === "append" ? "请核对上方路径和内容。确认后将写入项目的 AGENTS.md。" : workspacePractices.notice
     }
-    Tool {
-        anchors.bottom: parent.bottom; width: 108
-        label: dialog.pending ? "取消" : "撤销上次写入"
-        enabled: dialog.idle && (dialog.pending!=="" || workspacePractices.canUndo)
-        opacity: enabled ? 1 : 0.4
-        onClicked: dialog.pending=dialog.pending ? "" : "undo"
-    }
-    Tool {
-        anchors.bottom: parent.bottom; anchors.right: parent.right; width: 110; primary: true
-        anchors.rightMargin: dialog.pending ? 116 : 0
-        label: dialog.pending==="undo" ? "确认撤销" : dialog.pending ? "确认写入" : "添加经验"
-        enabled: dialog.idle && workspacePractices.loaded && (dialog.pending==="undo" || !!draft.text.trim())
-        opacity: enabled ? 1 : 0.4
-        onClicked: {
-            if (!dialog.pending) { dialog.pending="append"; return }
-            if (dialog.pending==="undo") workspacePractices.undo()
-            else workspacePractices.append(draft.text)
-            dialog.pending=""
+
+    Item {
+        id: footerRow
+        anchors.bottom: parent.bottom
+        width: parent.width; height: 32
+        Tool {
+            selected: true
+            label: dialog.pending ? "取消" : "撤销上次写入"
+            enabled: dialog.idle && (dialog.pending !== "" || workspacePractices.canUndo)
+            opacity: enabled ? 1 : 0.45
+            onClicked: dialog.pending = dialog.pending ? "" : "undo"
+        }
+        Tool {
+            anchors.right: parent.right
+            primary: enabled; selected: !enabled
+            ink: enabled ? theme.ink : theme.muted
+            label: dialog.pending === "undo" ? "确认撤销" : dialog.pending ? "确认写入" : "添加经验"
+            enabled: dialog.idle && workspacePractices.loaded && (dialog.pending === "undo" || !!draft.text.trim())
+            onClicked: {
+                if (!dialog.pending) { dialog.pending = "append"; return }
+                if (dialog.pending === "undo") workspacePractices.undo()
+                else workspacePractices.append(draft.text)
+                dialog.pending = ""
+            }
         }
     }
 }

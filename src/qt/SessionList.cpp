@@ -136,13 +136,12 @@ void SessionList::finishDiscovery(bool success) {
 
 bool SessionList::openShared(const QString& address, int index, bool all, int encoding, int ending, bool echo) {
     if (discovery_ || address.trimmed() != sharedHost_ || index < 0 || index >= sharedNames_.size() ||
-        encoding < 0 || encoding > 2 || ending < 0 || ending > 3) return false;
+        encoding < 0 || encoding > 3 || ending < 0 || ending > 3) return false;
     for (int i = 0; i < sharedNames_.size(); ++i) {
         if (!all && i != index) continue;
         auto* item = append();
-        item->setTextOptions(encoding, ending, echo);
         item->connectSerial({sharedHost_, QString::number(sharedPort_), sharedNames_[i], instance_},
-                            sharedNames_[i] + " @ " + sharedHost_, true);
+                            sharedNames_[i] + " @ " + sharedHost_, true, encoding, ending, echo);
     }
     return true;
 }
@@ -159,16 +158,39 @@ void SessionList::refreshPorts() {
 
 bool SessionList::openSerial(int index, int baud, int bits, int parity, int stop, int flow,
                              int encoding, int ending, bool echo) {
-    if (scanning_ || index < 0 || index >= names_.size() || baud < 1 || bits < 5 || bits > 8 ||
-        parity < 0 || parity > 2 || stop < 0 || stop > 2 || flow < 0 || flow > 2) return false;
+    if (scanning_ || index < 0 || index >= names_.size()) return false;
+    return openSerialByName(names_[index], baud, bits, parity, stop, flow, encoding, ending, echo) != nullptr;
+}
+
+TerminalSession* SessionList::openSerialByName(const QString& portName, int baud, int bits, int parity, int stop, int flow,
+                                               int encoding, int ending, bool echo) {
+    const QString clean = portName.trimmed().toUpper();
+    if (!QRegularExpression(QStringLiteral("^COM[0-9]+$")).match(clean).hasMatch()) return nullptr;
+    if (baud < 1 || bits < 5 || bits > 8 || parity < 0 || parity > 2 || stop < 0 || stop > 2 || flow < 0 || flow > 2)
+        return nullptr;
     if ((bits == 5 && stop == 2) || (bits != 5 && stop == 1) ||
-        encoding < 0 || encoding > 2 || ending < 0 || ending > 3) return false;
+        encoding < 0 || encoding > 3 || ending < 0 || ending > 3) return nullptr;
+    const int knownIdx = names_.indexOf(clean);
+    const QString label = knownIdx >= 0 && knownIdx < labels_.size() ? labels_[knownIdx] : clean;
     auto* item = append();
-    item->setTextOptions(encoding, ending, echo);
     sharing.watch(item);
-    item->connectSerial({names_[index], QString::number(baud), QString::number(bits),
-                             QString::number(parity), QString::number(stop), QString::number(flow)}, labels_[index]);
-    return true;
+    item->connectSerial({clean, QString::number(baud), QString::number(bits),
+                             QString::number(parity), QString::number(stop), QString::number(flow)},
+                        label, false, encoding, ending, echo);
+    return item;
+}
+
+TerminalSession* SessionList::openSharedByParams(const QString& host, int port, const QString& remoteCom,
+                                                 const QString& instance, int encoding, int ending, bool echo) {
+    const QString cleanHost = host.trimmed();
+    const QString cleanCom = remoteCom.trimmed();
+    if (cleanHost.isEmpty() || port < 1 || port > 65535 || cleanCom.isEmpty() ||
+        encoding < 0 || encoding > 3 || ending < 0 || ending > 3) return nullptr;
+    const QString cleanInst = instance.trimmed().isEmpty() ? QStringLiteral("default") : instance.trimmed();
+    auto* item = append();
+    item->connectSerial({cleanHost, QString::number(port), cleanCom, cleanInst},
+                        QStringLiteral("%1 @ %2").arg(cleanCom, cleanHost), true, encoding, ending, echo);
+    return item;
 }
 
 QVariant SessionList::data(const QModelIndex& index, int role) const {
@@ -196,15 +218,42 @@ QObject* SessionList::projectSource(const QVariantMap& profile,const QString& ke
     return nullptr;
 }
 
+QVariantList SessionList::sshProjectSources() const {
+    QVariantList sources;
+    for (int row=0;row<items_.size();++row) {
+        const auto* item=items_[row];
+        const auto key=item->sshProjectKey();
+        if (key.isEmpty()) continue;
+        const auto name=alias(items_[row]);
+        const auto display=name.isEmpty() ? item->address() : name + QStringLiteral(" (") + item->address() + QStringLiteral(")");
+        const auto sftpPath=item->sftp().value(QStringLiteral("loaded")).toBool()
+            ? item->sftp().value(QStringLiteral("path")).toString() : QString();
+        sources.append(QVariantMap{
+            {QStringLiteral("key"), key},
+            {QStringLiteral("label"), tr("SSH · 会话 %1 · %2").arg(row+1).arg(display)},
+            {QStringLiteral("address"), item->address()},
+            {QStringLiteral("path"), sftpPath}
+        });
+    }
+    return sources;
+}
+
+QObject* SessionList::sshProjectSource(const QString& key) const {
+    if (!key.isEmpty())
+        for (auto* item:items_) if (item->sshProjectKey()==key) return item;
+    return nullptr;
+}
+
 bool SessionList::busy() const {
     for (auto* item : items_)
         if (item->connected() || item->connecting()) return true;
     return false;
 }
 
-bool SessionList::updateIdle() const {
-    if (scanning_ || discovery_ || historyProcess_.state()!=QProcess::NotRunning ||
-        sharing.active() || sharing.pending() || sharing.exporting()) return false;
+bool SessionList::updateIdle(bool allowBackgroundSharing) const {
+    const bool sharingBusy = sharing.exporting() || sharing.pending() ||
+                             (sharing.active() && (!allowBackgroundSharing || sharing.count() > 0));
+    if (scanning_ || discovery_ || historyProcess_.state()!=QProcess::NotRunning || sharingBusy) return false;
     for (auto* item:findChildren<TerminalSession*>(QString(),Qt::FindDirectChildrenOnly))
         if (!item->canReconnect() || item->running() || item->transferring() || item->logging() ||
             item->tracing() || item->exporting()) return false;
@@ -226,6 +275,11 @@ TerminalSession* SessionList::append() {
     });
     connect(item,&TerminalSession::passwordNeeded,this,[this,item](QString host,int port,QString user,bool save,QString reason) {
         if (items_.contains(item)) emit passwordNeeded(item,host,port,user,save,reason);
+    });
+    connect(item,&TerminalSession::stateChanged,this,[this,item,wasConnected=false]() mutable {
+        const bool now = item->connected();
+        if (now && !wasConnected && item->ssh()) refreshHistory();
+        wasConnected = now;
     });
     connect(item,&TerminalSession::stateChanged,this,[this,item,key=QString()]() mutable {
         const auto next=item->aliasKey();
@@ -269,20 +323,22 @@ void SessionList::select(int row) {
 }
 
 QString SessionList::alias(TerminalSession* item) const {
+    if (!item) return {};
+    if (!item->customAlias().isEmpty()) return item->customAlias();
     const auto key=item->aliasKey();
-    return settings_ && !key.isEmpty() ? settings_->value("cards/"+key).toString() : QString();
+    if (!settings_ || key.isEmpty()) return {};
+    const bool unique=std::none_of(items_.cbegin(),items_.cend(),
+        [&](const auto* other){return other!=item && other->aliasKey()==key;});
+    return unique ? settings_->value("cards/"+key).toString() : QString();
 }
 
 QVariantMap SessionList::cardInfo(QObject* target) const {
     auto* item=qobject_cast<TerminalSession*>(target);
     if (!item || !items_.contains(item)) return {};
-    const auto key=item->aliasKey();
-    const bool unique=settings_ && !key.isEmpty() && std::none_of(items_.cbegin(),items_.cend(),
-        [&](const auto* other){return other!=item && other->aliasKey()==key;});
     const bool available=!item->boardOwned() && !item->connecting();
     return {{"stamp",item->cardStamp()},{"alias",alias(item)},{"address",item->address()},
             {"close",available},{"disconnect",!item->boardOwned() && (item->connected() || item->connecting())},
-            {"reconnect",available && item->canReconnect()},{"rename",available && unique},
+            {"reconnect",available && item->canReconnect()},{"rename",available},
             {"transfer",item->cardTransfer()}};
 }
 
@@ -295,12 +351,20 @@ QString SessionList::cardAction(QObject* target,QString stamp,QString action,QSt
     if (action=="rename") {
         if (name.size()>64 || name.contains(QRegularExpression("[\\x00-\\x1f\\x7f]")))
             return tr("名称最多 64 个字符，不能包含控制字符");
-        const auto key="cards/"+item->aliasKey();
         name=name.trimmed();
-        if (name.isEmpty()) settings_->remove(key);
-        else settings_->setValue(key,name);
-        settings_->sync();
-        if (settings_->status()!=QSettings::NoError) return tr("无法保存卡片名称");
+        const auto rawKey=item->aliasKey();
+        const bool persist=settings_ && !rawKey.isEmpty() && std::none_of(items_.cbegin(),items_.cend(),
+            [&](const auto* other){return other!=item && other->aliasKey()==rawKey;});
+        if (persist) {
+            item->setCustomAlias({});
+            const auto key="cards/"+rawKey;
+            if (name.isEmpty()) settings_->remove(key);
+            else settings_->setValue(key,name);
+            settings_->sync();
+            if (settings_->status()!=QSettings::NoError) return tr("无法保存卡片名称");
+        } else {
+            item->setCustomAlias(name);
+        }
         emit dataChanged(index(row),index(row),{AliasRole});
     } else if (action=="reconnect") item->reconnect();
     else if (action=="disconnect" || action=="close") {

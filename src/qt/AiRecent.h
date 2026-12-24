@@ -1,9 +1,13 @@
 #pragma once
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSaveFile>
 #include <QSettings>
 #include <QSet>
 
@@ -39,6 +43,7 @@ class AiRecent {
     }
 public:
     explicit AiRecent(QSettings& settings) : settings_(settings) {}
+    QString profileId() const { return profile_; }
     bool unchanged() const {
         settings_.sync();
         return writable_ && settings_.value(key,QByteArray("[]")).toByteArray()==snapshot_;
@@ -134,6 +139,115 @@ public:
             next.prepend(QJsonObject{{"id",id},{"title",title},{"profile",profile_},{"directory",directory}});
         }
         return save(next);
+    }
+};
+
+// Persists bounded local conversation snapshots (messages + file change diffs +
+// command executions) in <dataDir>/ai-history/<sha256>.json — never inside settings.ini
+// and never containing secrets. Enables full Diff / execution inspection when restoring
+// historical chats across both SSH Codex and API Gateway reconnects.
+class AiHistoryStore {
+    static QString historyDir(const QSettings& settings) {
+        const QFileInfo info(settings.fileName());
+        if (info.fileName().isEmpty()) return {};
+        return info.absolutePath() + QStringLiteral("/ai-history");
+    }
+    static QString filePath(const QSettings& settings, const QString& profile, const QString& id) {
+        if (profile.isEmpty() || id.isEmpty() || id.size() > 1024) return {};
+        const QString dir = historyDir(settings);
+        if (dir.isEmpty()) return {};
+        const QByteArray key = QCryptographicHash::hash((profile + QLatin1Char(':') + id).toUtf8(),
+                                                        QCryptographicHash::Sha256).toHex();
+        return dir + QLatin1Char('/') + QString::fromLatin1(key) + QStringLiteral(".json");
+    }
+    static void pruneOld(const QString& dirPath) {
+        QDir dir(dirPath);
+        const auto files = dir.entryInfoList({QStringLiteral("*.json")}, QDir::Files, QDir::Time);
+        for (int i = 100; i < files.size(); ++i) QFile::remove(files.at(i).absoluteFilePath());
+    }
+public:
+    static bool save(const QSettings& settings, const QString& profile, const QString& id,
+                     const QString& title, const QString& directory, const QString& model, quint64 turnSeq,
+                     const QJsonArray& rows, const QVariantList& changes, const QVariantList& executions) {
+        const QString path = filePath(settings, profile, id);
+        if (path.isEmpty()) return false;
+        const QString dirPath = historyDir(settings);
+        if (!QDir().mkpath(dirPath)) return false;
+
+        QJsonArray boundedRows;
+        int rowBytes = 0;
+        const int startRow = qMax(0, rows.size() - 200);
+        for (int i = startRow; i < rows.size(); ++i) {
+            auto obj = rows.at(i).toObject();
+            QString body = obj.value(QStringLiteral("body")).toString();
+            if (body.size() > 32768) body = body.left(32768);
+            const int cost = body.toUtf8().size() + 64;
+            if (rowBytes + cost > 512 * 1024 && !boundedRows.isEmpty()) break;
+            obj[QStringLiteral("body")] = body;
+            boundedRows.append(obj);
+            rowBytes += cost;
+        }
+
+        QJsonArray boundedChanges;
+        int changeBytes = 0;
+        for (int i = 0; i < qMin(changes.size(), 100); ++i) {
+            const auto obj = QJsonObject::fromVariantMap(changes.at(i).toMap());
+            const int cost = QJsonDocument(obj).toJson(QJsonDocument::Compact).size();
+            if (changeBytes + cost > 2 * 1024 * 1024 && !boundedChanges.isEmpty()) break;
+            boundedChanges.append(obj);
+            changeBytes += cost;
+        }
+
+        QJsonArray boundedExecs;
+        int execBytes = 0;
+        for (int i = 0; i < qMin(executions.size(), 40); ++i) {
+            auto map = executions.at(i).toMap();
+            map[QStringLiteral("running")] = false;
+            const auto obj = QJsonObject::fromVariantMap(map);
+            const int cost = QJsonDocument(obj).toJson(QJsonDocument::Compact).size();
+            if (execBytes + cost > 512 * 1024 && !boundedExecs.isEmpty()) break;
+            boundedExecs.append(obj);
+            execBytes += cost;
+        }
+
+        const QJsonObject root{
+            {QStringLiteral("version"), 1},
+            {QStringLiteral("id"), id},
+            {QStringLiteral("profile"), profile},
+            {QStringLiteral("title"), title.left(80)},
+            {QStringLiteral("directory"), directory},
+            {QStringLiteral("model"), model},
+            {QStringLiteral("turnSeq"), qint64(turnSeq)},
+            {QStringLiteral("rows"), boundedRows},
+            {QStringLiteral("changes"), boundedChanges},
+            {QStringLiteral("executions"), boundedExecs}
+        };
+        const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Compact);
+        if (payload.size() > 4 * 1024 * 1024) return false;
+        QSaveFile out(path);
+        if (!out.open(QIODevice::WriteOnly) || out.write(payload) != payload.size() || !out.commit())
+            return false;
+        pruneOld(dirPath);
+        return true;
+    }
+
+    static QJsonObject load(const QSettings& settings, const QString& profile, const QString& id) {
+        const QString path = filePath(settings, profile, id);
+        if (path.isEmpty()) return {};
+        QFile in(path);
+        if (!in.open(QIODevice::ReadOnly) || in.size() > 4 * 1024 * 1024) return {};
+        const auto doc = QJsonDocument::fromJson(in.readAll());
+        if (!doc.isObject()) return {};
+        const auto obj = doc.object();
+        if (obj.value(QStringLiteral("id")).toString() != id ||
+            obj.value(QStringLiteral("profile")).toString() != profile)
+            return {};
+        return obj;
+    }
+
+    static void remove(const QSettings& settings, const QString& profile, const QString& id) {
+        const QString path = filePath(settings, profile, id);
+        if (!path.isEmpty()) QFile::remove(path);
     }
 };
 }

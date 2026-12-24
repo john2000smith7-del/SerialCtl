@@ -2,15 +2,19 @@
 #include "PowerHostEntry.h"
 #include "AuditStore.h"
 #include <QCoreApplication>
+#include <QFile>
 #include <QFileDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QSettings>
 #include <QTimer>
 #include <QPointer>
+#include <QHash>
+#include <functional>
 #include "TerminalSession.h"
 #include "PowerRulesFile.h"
 
@@ -23,6 +27,7 @@ class PowerController : public QObject {
     Q_PROPERTY(bool remote READ remote NOTIFY changed)
     Q_PROPERTY(QVariantMap selfTest READ selfTest NOTIFY changed)
     Q_PROPERTY(QVariantMap keyword READ keyword NOTIFY changed)
+    Q_PROPERTY(QVariantMap discovered READ discovered NOTIFY changed)
     Q_PROPERTY(QString notice READ notice NOTIFY changed)
     Q_PROPERTY(QVariantMap card READ card NOTIFY changed)
 
@@ -35,6 +40,10 @@ class PowerController : public QObject {
     bool cardOpen_ = false, outputUnknown_ = false;
     unsigned cardGeneration_ = 0, cardSequence_ = 0;
     QString cardAlias_, cardRequest_, cardOperation_;
+    QVariantList selectedChannels_;
+    QJsonObject recoveryBinding_;
+    int aiSeq_ = 0;
+    QHash<int, std::function<void(QJsonObject)>> aiCallbacks_;
 
     bool cardLive() const { return remote() || reply_["state"].toObject()["connected"].toBool(); }
     void readCardResult(const QJsonObject& next) {
@@ -117,6 +126,12 @@ class PowerController : public QObject {
         inFlight_ = 0;
         submitting_ = false;
         reply_ = {{"notice", tr("电源组件不可用，授权已失效。请核对设备输出。")}};
+        selectedChannels_.clear();
+        recoveryBinding_ = {};
+        auto callbacks = std::move(aiCallbacks_);
+        aiCallbacks_.clear();
+        for (auto it = callbacks.begin(); it != callbacks.end(); ++it)
+            if (it.value()) it.value()({{QStringLiteral("error"), tr("电源组件已退出，操作结果未知")}});
         emit changed();
     }
     void send(QJsonObject msg) {
@@ -152,7 +167,8 @@ class PowerController : public QObject {
             reset();
             return;
         }
-        if (msg["type"] == "boardWire" || msg["type"] == "board" || msg["type"] == "gateway" || msg["type"] == "cycleReply") return;
+        if (msg["type"] == "boardWire" || msg["type"] == "board" || msg["type"] == "gateway" ||
+            msg["type"] == "cycleReply" || msg["type"] == "aiOutput" || msg["type"] == "aiAction") return;
         ++inFlight_;
         if (!poll) {
             submitting_ = true;
@@ -182,6 +198,16 @@ public:
                 if (next.contains("boardWire")) { emit wireRequest(next["boardWire"].toObject()); continue; }
                 if (next.contains("board")) { emit boardMessage(next["board"].toObject()); continue; }
                 if (next.contains("cycle")) { cycle(next); continue; }
+                if (next.contains("aiReply")) {
+                    const int seq = next["aiReply"].toInt();
+                    auto it = aiCallbacks_.find(seq);
+                    if (it != aiCallbacks_.end()) {
+                        auto cb = std::move(it.value());
+                        aiCallbacks_.erase(it);
+                        if (cb) cb(next["result"].toObject());
+                    }
+                    continue;
+                }
                 if (next.contains("reply")) {
                     emit gatewayReply(next);
                     continue;
@@ -192,6 +218,10 @@ public:
                 if (finished) submitting_ = false;
                 if (started_ && !inFlight_ && next["run"].toInt() != int(token_))
                     release(tr("关键词任务已停止或启动失败"),false);
+                if (!next["authorized"].toBool() || !next["state"].toObject()["connected"].toBool()) {
+                    selectedChannels_.clear();
+                    recoveryBinding_ = {};
+                }
                 if (finished || next != reply_) {
                     readCardResult(next);
                     reply_ = next;
@@ -213,6 +243,279 @@ public:
     }
     QVariantMap state() const { return reply_["state"].toObject().toVariantMap(); }
     bool authorized() const { return reply_["authorized"].toBool(); }
+    Q_INVOKABLE void setSelectedChannels(const QVariantList& channels) {
+        QVariantList clean;
+        for (const auto& v : channels) {
+            const int ch = v.toInt();
+            if (ch >= 1 && ch <= 3 && !clean.contains(ch)) clean.append(ch);
+        }
+        selectedChannels_ = clean;
+    }
+    Q_INVOKABLE void setRecoveryBinding(bool enabled, const QString& targetLabel, const QVariantList& channels) {
+        if (!enabled || !authorized() || remote() || !reply_["state"].toObject()["connected"].toBool() ||
+            targetLabel.trimmed().isEmpty() || channels.isEmpty()) {
+            recoveryBinding_ = {};
+            return;
+        }
+        QJsonArray arr;
+        for (const auto& v : channels) {
+            const int ch = v.toInt();
+            if (ch >= 1 && ch <= 3 && !arr.contains(ch)) arr.append(ch);
+        }
+        if (arr.isEmpty()) {
+            recoveryBinding_ = {};
+            return;
+        }
+        const auto st = reply_["state"].toObject();
+        recoveryBinding_ = {
+            {QStringLiteral("enabled"), true},
+            {QStringLiteral("label"), targetLabel.trimmed()},
+            {QStringLiteral("channels"), arr},
+            {QStringLiteral("identity"), st.value(QStringLiteral("identity")).toString()},
+            {QStringLiteral("mode"), st.value(QStringLiteral("mode")).toString()},
+            {QStringLiteral("minimumOffMs"), 10000}
+        };
+    }
+    Q_INVOKABLE QVariantMap loadTaskDefaults() const {
+        QVariantMap out{
+            {QStringLiteral("onSeconds"), QStringLiteral("5")},
+            {QStringLiteral("offSeconds"), QStringLiteral("5")},
+            {QStringLiteral("count"), QStringLiteral("10")},
+            {QStringLiteral("channels"), 1},
+            {QStringLiteral("keywordEnabled"), false}
+        };
+        if (!settings_) return out;
+        out[QStringLiteral("onSeconds")] = settings_->value(QStringLiteral("powerTask/onSeconds"), QStringLiteral("5")).toString();
+        out[QStringLiteral("offSeconds")] = settings_->value(QStringLiteral("powerTask/offSeconds"), QStringLiteral("5")).toString();
+        out[QStringLiteral("count")] = settings_->value(QStringLiteral("powerTask/count"), QStringLiteral("10")).toString();
+        out[QStringLiteral("channels")] = settings_->value(QStringLiteral("powerTask/channels"), 1).toInt();
+        out[QStringLiteral("keywordEnabled")] = settings_->value(QStringLiteral("powerTask/keywordEnabled"), false).toBool();
+        const auto rulesJson = settings_->value(QStringLiteral("powerTask/keywords")).toByteArray();
+        if (!rulesJson.isEmpty()) {
+            const auto doc = QJsonDocument::fromJson(rulesJson);
+            if (doc.isObject()) {
+                const auto normalized = powerRules::normalize(doc.object());
+                if (!normalized.isEmpty()) out[QStringLiteral("keywords")] = normalized.toVariantMap();
+            }
+        }
+        return out;
+    }
+    Q_INVOKABLE void saveTaskDefaults(const QVariantMap& task) {
+        if (!settings_) return;
+        settings_->setValue(QStringLiteral("powerTask/onSeconds"), task.value(QStringLiteral("onSeconds"), QStringLiteral("5")).toString());
+        settings_->setValue(QStringLiteral("powerTask/offSeconds"), task.value(QStringLiteral("offSeconds"), QStringLiteral("5")).toString());
+        settings_->setValue(QStringLiteral("powerTask/count"), task.value(QStringLiteral("count"), QStringLiteral("10")).toString());
+        settings_->setValue(QStringLiteral("powerTask/channels"), task.value(QStringLiteral("channels"), 0).toInt());
+        settings_->setValue(QStringLiteral("powerTask/keywordEnabled"), task.value(QStringLiteral("keywordEnabled"), false).toBool());
+        if (task.contains(QStringLiteral("keywords"))) {
+            const auto normalized = powerRules::normalize(QJsonObject::fromVariantMap(task.value(QStringLiteral("keywords")).toMap()));
+            if (!normalized.isEmpty())
+                settings_->setValue(QStringLiteral("powerTask/keywords"), QJsonDocument(normalized).toJson(QJsonDocument::Compact));
+        }
+        settings_->sync();
+    }
+    Q_INVOKABLE QString saveTaskFile(const QVariantMap& task) {
+        const auto path = QFileDialog::getSaveFileName(nullptr, tr("保存电源任务"), QStringLiteral("power-task.json"), tr("电源任务 (*.json)"));
+        if (path.isEmpty()) return {};
+        QJsonArray channels;
+        for (const auto& v : task.value(QStringLiteral("channels")).toList()) {
+            const int ch = v.toInt();
+            if (ch >= 1 && ch <= 3 && !channels.contains(ch)) channels.append(ch);
+        }
+        QJsonObject fields{
+            {QStringLiteral("70"), task.value(QStringLiteral("onSeconds"), QStringLiteral("5")).toString()},
+            {QStringLiteral("71"), task.value(QStringLiteral("offSeconds"), QStringLiteral("5")).toString()},
+            {QStringLiteral("72"), task.value(QStringLiteral("count"), QStringLiteral("10")).toString()}
+        };
+        const bool kwEnabled = task.value(QStringLiteral("keywordEnabled"), false).toBool();
+        QJsonObject payload{
+            {QStringLiteral("format"), QStringLiteral("SerialCtl.PowerTask.1")},
+            {QStringLiteral("view"), 0},
+            {QStringLiteral("channels"), channels},
+            {QStringLiteral("fields"), fields},
+            {QStringLiteral("keywordEnabled"), kwEnabled}
+        };
+        if (kwEnabled && task.contains(QStringLiteral("keywords"))) {
+            const auto normalized = powerRules::normalize(QJsonObject::fromVariantMap(task.value(QStringLiteral("keywords")).toMap()));
+            if (!normalized.isEmpty()) payload[QStringLiteral("keywords")] = normalized;
+        }
+        const QByteArray bytes = QJsonDocument(payload).toJson(QJsonDocument::Indented);
+        if (bytes.size() > 1024 * 1024) return tr("任务文件过大，无法保存");
+        QSaveFile out(path);
+        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate) || out.write(bytes) != bytes.size() || !out.commit())
+            return tr("无法保存任务文件");
+        int mask = 0;
+        for (const auto& v : channels) mask |= (1 << (v.toInt() - 1));
+        QVariantMap defaults = task;
+        defaults[QStringLiteral("channels")] = mask;
+        saveTaskDefaults(defaults);
+        return {};
+    }
+    Q_INVOKABLE QVariantMap loadTaskFile() {
+        const auto path = QFileDialog::getOpenFileName(nullptr, tr("载入电源任务"), {}, tr("电源任务 (*.json)"));
+        if (path.isEmpty()) return {};
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) return {{QStringLiteral("error"), tr("无法读取任务文件")}};
+        if (file.size() > 1024 * 1024) return {{QStringLiteral("error"), tr("任务文件过大")}};
+        const auto doc = QJsonDocument::fromJson(file.readAll());
+        if (!doc.isObject()) return {{QStringLiteral("error"), tr("任务格式不正确")}};
+        const auto obj = doc.object();
+        if (obj.value(QStringLiteral("format")).toString() != QStringLiteral("SerialCtl.PowerTask.1") ||
+            !obj.value(QStringLiteral("channels")).isArray() || obj.value(QStringLiteral("channels")).toArray().size() > 3 ||
+            !obj.value(QStringLiteral("fields")).isObject())
+            return {{QStringLiteral("error"), tr("任务格式不正确")}};
+        int mask = 0;
+        for (const auto& v : obj.value(QStringLiteral("channels")).toArray()) {
+            const int ch = v.toInt(-1);
+            if (ch < 1 || ch > 3) return {{QStringLiteral("error"), tr("无效任务通道")}};
+            mask |= (1 << (ch - 1));
+        }
+        const auto fields = obj.value(QStringLiteral("fields")).toObject();
+        auto readField = [&](const char* key) -> QString {
+            const auto val = fields.value(QString::fromLatin1(key));
+            if (!val.isString()) return {};
+            const auto text = val.toString();
+            return text.size() <= 128 ? text : QString();
+        };
+        const QString onSec = readField("70");
+        const QString offSec = readField("71");
+        const QString cnt = readField("72");
+        if (onSec.isEmpty() || offSec.isEmpty() || cnt.isEmpty())
+            return {{QStringLiteral("error"), tr("无效任务字段")}};
+        QVariantMap result{
+            {QStringLiteral("ok"), true},
+            {QStringLiteral("channels"), mask},
+            {QStringLiteral("onSeconds"), onSec},
+            {QStringLiteral("offSeconds"), offSec},
+            {QStringLiteral("count"), cnt},
+            {QStringLiteral("keywordEnabled"), obj.value(QStringLiteral("keywordEnabled")).toBool(obj.contains(QStringLiteral("keywords")))}
+        };
+        if (obj.contains(QStringLiteral("keywords")) && obj.value(QStringLiteral("keywords")).isObject()) {
+            const auto normalized = powerRules::normalize(obj.value(QStringLiteral("keywords")).toObject());
+            if (normalized.isEmpty()) return {{QStringLiteral("error"), tr("关键字配置格式不正确")}};
+            result[QStringLiteral("keywords")] = normalized.toVariantMap();
+        }
+        saveTaskDefaults(result);
+        return result;
+    }
+    QJsonArray selectedChannelsJson() const {
+        QJsonArray arr;
+        for (const auto& v : selectedChannels_) arr.append(v.toInt());
+        return arr;
+    }
+    QJsonObject powerSnapshotForAi() const {
+        const auto st = reply_["state"].toObject();
+        const bool auth = authorized();
+        const bool conn = auth && st["connected"].toBool();
+        const auto selected = conn ? selectedChannelsJson() : QJsonArray{};
+        QJsonObject out{
+            {QStringLiteral("ok"), true},
+            {QStringLiteral("authorized"), auth},
+            {QStringLiteral("testUnlocked"), auth},
+            {QStringLiteral("connected"), conn},
+            {QStringLiteral("remote"), remote()},
+            {QStringLiteral("remoteHost"), st.value(QStringLiteral("remoteHost")).toString()},
+            {QStringLiteral("connectionId"), st.value(QStringLiteral("connectionId")).toString()},
+            {QStringLiteral("model"), QStringLiteral("IT6332A")},
+            {QStringLiteral("identity"), st.value(QStringLiteral("identity")).toString()},
+            {QStringLiteral("mode"), st.value(QStringLiteral("mode")).toString()},
+            {QStringLiteral("channels"), st.value(QStringLiteral("channels")).toArray()},
+            {QStringLiteral("selectedChannels"), selected},
+            {QStringLiteral("recoveryBinding"), conn && !remote() ? recoveryBinding_ : QJsonObject{{QStringLiteral("enabled"), false}}},
+            {QStringLiteral("canControlOutput"), conn && !selected.isEmpty() && !pending() && !st.value(QStringLiteral("readbackStale")).toBool()},
+            {QStringLiteral("pending"), pending()},
+            {QStringLiteral("readbackStale"), st.value(QStringLiteral("readbackStale")).toBool()},
+            {QStringLiteral("task"), st.value(QStringLiteral("task")).toObject()},
+            {QStringLiteral("error"), st.value(QStringLiteral("error")).toString()},
+            {QStringLiteral("notice"), notice()},
+            {QStringLiteral("state"), st}
+        };
+        if (!auth)
+            out[QStringLiteral("hint")] = QStringLiteral("电源未在本机解锁 Test，请先在电源页面输入密码解锁");
+        else if (!conn)
+            out[QStringLiteral("hint")] = remote()
+                ? QStringLiteral("远程电源尚未完成连接或已断开")
+                : QStringLiteral("电源未连接（支持本地串口或远程配对电源）");
+        else if (selected.isEmpty())
+            out[QStringLiteral("hint")] = QStringLiteral("电源已连接，但电源页面尚未勾选任何通道（CH1/CH2/CH3）；勾选后即可控制上下电");
+        return out;
+    }
+    void submitAiPower(const QString& op, const QJsonObject& params, std::function<void(QJsonObject)> callback) {
+        if (!callback) return;
+        if (worker_.state() != QProcess::Running) {
+            callback({{QStringLiteral("error"), tr("电源未解锁或未连接")}});
+            return;
+        }
+        if (op == QStringLiteral("output")) {
+            if (!authorized()) {
+                callback({{QStringLiteral("error"), tr("电源未在本机解锁 Test")}});
+                return;
+            }
+            const auto st = reply_["state"].toObject();
+            if (!st.value(QStringLiteral("connected")).toBool()) {
+                callback({{QStringLiteral("error"), tr("电源设备未连接")}});
+                return;
+            }
+            const auto channels = selectedChannelsJson();
+            if (channels.isEmpty()) {
+                callback({{QStringLiteral("error"), tr("电源页面当前未勾选任何通道（CH1/CH2/CH3）")}});
+                return;
+            }
+            const bool enabled = params.value(QStringLiteral("enabled")).toBool();
+            const bool isRemote = remote();
+            const int seq = ++aiSeq_;
+            aiCallbacks_.insert(seq, [callback = std::move(callback), enabled, channels, isRemote](QJsonObject res) {
+                if (!res.contains(QStringLiteral("error"))) {
+                    res[QStringLiteral("ok")] = true;
+                    res[QStringLiteral("enabled")] = enabled;
+                    res[QStringLiteral("channels")] = channels;
+                    res[QStringLiteral("remote")] = isRemote;
+                }
+                callback(res);
+            });
+            QTimer::singleShot(6000, this, [this, seq] {
+                auto it = aiCallbacks_.find(seq);
+                if (it == aiCallbacks_.end()) return;
+                auto cb = std::move(it.value());
+                aiCallbacks_.erase(it);
+                if (cb) cb({{QStringLiteral("error"), tr("电源控制响应超时，请核对设备输出")}});
+            });
+            send({
+                {QStringLiteral("type"), QStringLiteral("aiOutput")},
+                {QStringLiteral("seq"), seq},
+                {QStringLiteral("enabled"), enabled},
+                {QStringLiteral("channels"), channels},
+                {QStringLiteral("target"), st.value(QStringLiteral("connectionId")).toString()},
+                {QStringLiteral("expectedMode"), st.value(QStringLiteral("mode")).toString()},
+                {QStringLiteral("source"), params.value(QStringLiteral("source")).toString(QStringLiteral("ai:desktop"))}
+            });
+            timer_.start(150);
+            return;
+        }
+        if (op == QStringLiteral("action")) {
+            const QString id = params.value(QStringLiteral("id")).toString().trimmed();
+            if (id.isEmpty()) {
+                callback({{QStringLiteral("error"), tr("缺少电源动作编号 id")}});
+                return;
+            }
+            const int seq = ++aiSeq_;
+            aiCallbacks_.insert(seq, std::move(callback));
+            QTimer::singleShot(6000, this, [this, seq] {
+                auto it = aiCallbacks_.find(seq);
+                if (it == aiCallbacks_.end()) return;
+                auto cb = std::move(it.value());
+                aiCallbacks_.erase(it);
+                if (cb) cb({{QStringLiteral("error"), tr("查询电源动作状态超时")}});
+            });
+            send({
+                {QStringLiteral("type"), QStringLiteral("aiAction")},
+                {QStringLiteral("seq"), seq},
+                {QStringLiteral("id"), id}
+            });
+            return;
+        }
+        callback({{QStringLiteral("error"), tr("不支持的电源操作")}});
+    }
     bool updateIdle() const { return worker_.state()==QProcess::NotRunning && !pending() && !cardLive() &&
         !card()["warning"].toBool(); }
     bool remote() const { return reply_["remote"].toBool(); }
@@ -274,6 +577,7 @@ public:
     }
 
     QVariantMap keyword() const { return keyword_; }
+    QVariantMap discovered() const { return reply_["discovered"].toObject().toVariantMap(); }
     Q_INVOKABLE QVariantMap importRules() {
         const auto path = QFileDialog::getOpenFileName(nullptr,tr("导入关键词规则"),{},tr("规则 (*.json)"));
         if (path.isEmpty()) return {};

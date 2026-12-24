@@ -52,18 +52,38 @@ bool IsIpv6Literal(std::wstring_view address) {
            CountIpv6Groups(address.substr(compression + 2), true, groups) && groups < 8;
 }
 
+bool HasValidOptionalPortAndBoundary(std::wstring_view suffix) {
+    if (suffix.empty()) return true;
+    if (suffix.front() == L':') {
+        suffix.remove_prefix(1);
+        const auto end = suffix.find_first_of(L"/ \t");
+        const auto port = suffix.substr(0, end);
+        if (port.empty() || port.size() > 5 || port.front() == L'0') return false;
+        unsigned value = 0;
+        for (const auto ch : port) {
+            if (ch < L'0' || ch > L'9') return false;
+            value = value * 10 + (ch - L'0');
+        }
+        if (value == 0 || value > 65535) return false;
+        if (end == suffix.npos) return true;
+        suffix.remove_prefix(end);
+    }
+    return suffix.empty() || suffix.front() == L'/' || suffix.front() == L' ' || suffix.front() == L'\t';
+}
+
 bool StartsWithIpPath(std::wstring_view text) {
     if (text.empty()) return false;
     if (text.front() == L'[') {
         // 45 characters covers the longest IPv6 literal with a dotted-decimal tail.
         const auto close = text.substr(0, 47).find(L']');
         if (close == text.npos || !IsIpv6Literal(text.substr(1, close - 1))) return false;
-        text.remove_prefix(close + 1);
-        return text.empty() || text.front() == L'/' || text.front() == L' ' || text.front() == L'\t';
+        return HasValidOptionalPortAndBoundary(text.substr(close + 1));
     }
     // Check one character beyond the longest IPv4 address to distinguish a delimiter from a suffix.
-    const auto host = text.substr(0, 16);
-    return IsIpv4Literal(host.substr(0, host.find_first_of(L"/ \t")));
+    const auto head = text.substr(0, 16);
+    const auto delim = head.find_first_of(L":/ \t");
+    if (!IsIpv4Literal(head.substr(0, delim))) return false;
+    return delim == head.npos ? (text.size() <= 15) : HasValidOptionalPortAndBoundary(text.substr(delim));
 }
 } // namespace
 

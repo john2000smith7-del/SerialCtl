@@ -82,6 +82,7 @@ public:
         root_=root;
         level_=level;
     }
+    QString root() const { return level_ ? root_ : QString(); }
     QString label() const {
         if (!level_) return {};
         return (level_==1 ? tr("只读") : level_==2 ? tr("读写") : tr("读写和执行"))+" · "+root_;

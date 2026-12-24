@@ -87,6 +87,14 @@ int main(int argc, char** argv) {
     Notebook preferred(profile.path());
     CHECK(preferred.interval()==1500 && preferred.doubleClickRun());
     CHECK(read(win32)==preferences && read(profile.filePath("command-notebook.txt"))=="echo old notebook\r\n");
+    CHECK(preferred.remarkColumn("# 帮助") == 0 && !preferred.lineRunnable("# 帮助"));
+    CHECK(preferred.remarkColumn("printenv //sss") == 9 && preferred.lineRunnable("printenv //sss"));
+    CHECK(preferred.remarkColumn("ls //sss") == 3 && preferred.lineRunnable("ls //sss"));
+    CHECK(preferred.remarkColumn("//172.20.160.1:7892") == -1 && preferred.lineRunnable("//172.20.160.1:7892"));
+    CHECK(preferred.remarkColumn("/run/user/1000") == -1 && preferred.lineRunnable("/run/user/1000"));
+    CHECK(preferred.remarkColumn("//172.20.160.1:7892 // 代理") == 20 && preferred.lineRunnable("//172.20.160.1:7892 // 代理"));
+    CHECK(preferred.remarkColumn("curl http://172.20.160.1:7892/api") == -1 && preferred.lineRunnable("curl http://172.20.160.1:7892/api"));
+    CHECK(preferred.remarkColumn("// 备注") == 0 && !preferred.lineRunnable("// 备注"));
 #endif
     return 0;
 }

@@ -21,13 +21,14 @@ Flickable {
         file.text = current.localPath || ""
     }
     clip: true
+    implicitHeight: controls.implicitHeight
     boundsBehavior: Flickable.StopAtBounds
-    contentHeight: controls.height + 12
-    ScrollBar.vertical: ScrollBar {}
+    contentHeight: controls.implicitHeight
+    ScrollBar.vertical: AppScrollBar { id: serialScroll }
     Column {
         id: controls
-        width: pane.width - 4
-        spacing: 8
+        width: pane.width - (serialScroll.shown ? 12 : 0)
+        spacing: theme.rowGap
         Text {
             width: parent.width
             elide: Text.ElideRight
@@ -57,16 +58,16 @@ Flickable {
         }
         Row {
             width: parent.width
-            spacing: 4
+            spacing: theme.rowGap
             enabled: pane.configurable
             ConnectionField {
                 id: file
-                width: parent.width - 32
+                width: parent.width - 36
                 label: pane.receiving ? "接收文件" : "发送文件"
+                elideMiddle: true
                 input.readOnly: true
                 input.placeholderText: pane.receiving ? "选择新文件名" : "选择本地文件"
-                ToolTip.visible: input.hovered && !!file.text
-                ToolTip.text: file.text
+                AppToolTip { visible: file.input.hovered && !!file.text; text: file.text }
             }
             Tool {
                 y: 24; width: 28; height: 28
@@ -122,9 +123,9 @@ Flickable {
             }
         }
         Rectangle {
-            width: parent.width; height: 5; radius: 2
+            width: parent.width; height: 4; radius: 2
             visible: pane.busy || pane.info.bytes>0
-            color: theme.raised
+            color: theme.border
             Rectangle {
                 radius: 2; height: parent.height; color: theme.accent
                 width: parent.width * (pane.info.success ? 1 : pane.info.total ? Math.min(1, pane.info.bytes / pane.info.total) : 0)
@@ -141,11 +142,13 @@ Flickable {
             width: parent.width
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
+            font.pixelSize: 13
             color: theme.muted
-            text: !pane.session.serial || !pane.session.connected ? "串口未连接" : pane.session.running ? "命令发送中" :
-                  pane.info.supported === false ? "远端不支持文件传输" :
-                  (pane.info.note || (pane.busy ? "正在传输…" : "等待传输")) +
-                  (pane.info.partial && !pane.busy && !pane.info.success ? "\n" + pane.info.partial : "")
+            text: pane.session.running ? "命令发送中" :
+                  pane.session.serial && pane.session.connected && pane.info.supported === false ? "远端不支持文件传输" :
+                  (pane.info.note || (pane.busy ? "正在传输…" : "")) +
+                  (pane.info.partial && !pane.busy && !pane.info.success ? (pane.info.note ? "\n" : "") + pane.info.partial : "")
+            visible: !!text.length
         }
     }
 }

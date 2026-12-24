@@ -7,16 +7,22 @@ Column {
     function refresh() { options.refresh() }
     spacing: 5
     Row {
-        width: parent.width
+        width: parent.width; spacing: 5
         Tool {
-            width: 187; label: (selected ? "✓  " : "") + "毫秒时间戳"
+            width: (parent.width - 10) / 3; label: (selected ? "✓ " : "") + "毫秒时间戳"
             selected: root.timestamps
             onClicked: root.timestamps = !root.timestamps
         }
         Tool {
-            width: 187; label: (selected ? "✓  " : "") + "右键直接粘贴"
+            width: (parent.width - 10) / 3; label: (selected ? "✓ " : "") + "右键粘贴"
             selected: root.rightPaste
             onClicked: root.rightPaste = !root.rightPaste
+        }
+        Tool {
+            width: (parent.width - 10) / 3; label: (selected ? "✓ " : "") + "长行显示"
+            selected: root.terminalLongLines
+            hint: "长行不折行，支持 Shift+滚轮 左右查看"
+            onClicked: root.terminalLongLines = !root.terminalLongLines
         }
     }
     TextSettings {
@@ -35,44 +41,21 @@ Column {
         model: ["查找终端","保存日志…","打开上次保存位置","清空当前屏幕"]
         delegate: ItemDelegate {
             width: actions.width; height: 38
-            enabled: !!menu.target
+            enabled: !!menu.target && (index !== 1 || !menu.exporting)
             opacity: enabled ? 1 : 0.45
-            background: Rectangle { radius: 8; color: parent.hovered || parent.down ? theme.raised : "transparent" }
-            Text { x: 10; anchors.verticalCenter: parent.verticalCenter; text: index===1 && menu.exporting ? "取消日志导出" : modelData; color: index===1 && menu.exporting ? theme.danger : theme.ink }
+            readonly property bool activeLog: index === 1 && !!menu.target && menu.target.session.logging
+            background: Rectangle { radius: theme.itemRadius; color: parent.hovered || parent.down ? theme.raised : "transparent" }
+            Text { x: 10; anchors.verticalCenter: parent.verticalCenter; text: parent.activeLog ? "停止保存日志" : modelData; color: parent.activeLog ? theme.danger : theme.ink }
             Text { anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
-                   text: index===1 && menu.exporting ? "" : terminalKeys.labels[index]; color: theme.muted; font.pixelSize: 13 }
+                   text: terminalKeys.labels[index]; color: theme.muted; font.pixelSize: 13 }
             onClicked: {
                 const view = menu.target
                 menu.close()
                 if (index === 0) searchBar.openFor(view)
-                if (index === 1) {
-                    if (view.session.exporting) view.session.cancelExport()
-                    else view.saveLog()
-                }
+                if (index === 1) view.toggleLogging()
                 if (index === 2) view.openLogFolder()
                 if (index === 3) view.clearScreen()
             }
-        }
-    }
-    Row {
-        spacing: 5
-        Tool {
-            width: 175
-            enabled: !!menu.target && (menu.target.session.connected || menu.target.session.logging)
-            selected: !!menu.target && menu.target.session.logging
-            opacity: enabled ? 1 : 0.45
-            ink: selected ? theme.danger : theme.accent
-            label: selected ? "停止持续保存" : "持续保存日志…"
-            onClicked: { const view = menu.target; menu.close(); view.toggleLogging() }
-        }
-        Tool {
-            width: 195
-            enabled: !!menu.target && (menu.target.session.connected || menu.target.session.tracing)
-            selected: !!menu.target && menu.target.session.tracing
-            opacity: enabled ? 1 : 0.45
-            ink: selected ? theme.danger : theme.accent
-            label: selected ? "停止 RX/TX 记录" : "记录 RX/TX 原始字节…"
-            onClicked: { const view = menu.target; menu.close(); view.toggleTrace() }
         }
     }
     Row {
@@ -92,14 +75,23 @@ Column {
         }
         Tool {
             width: 195
-            label: serialSharing.exporting ? "正在导出网络诊断…" : "保存网络连接诊断…"
-            enabled: serialSharing.active && !serialSharing.exporting
+            enabled: !!menu.target && (menu.target.session.connected || menu.target.session.tracing)
+            selected: !!menu.target && menu.target.session.tracing
             opacity: enabled ? 1 : 0.45
-            hint: "导出当前共享服务的连接记录，包含客户端地址和请求标识"
-            onClicked: {
-                menu.close()
-                serialSharing.saveDiagnostics(sftpDialogs.diagnosticsPath())
-            }
+            ink: selected ? theme.danger : theme.accent
+            label: selected ? "停止 RX/TX 记录" : "记录 RX/TX 原始字节…"
+            onClicked: { const view = menu.target; menu.close(); view.toggleTrace() }
+        }
+    }
+    Tool {
+        width: parent.width
+        label: serialSharing.exporting ? "正在导出网络诊断…" : "保存网络连接诊断…"
+        enabled: serialSharing.active && !serialSharing.exporting
+        opacity: enabled ? 1 : 0.45
+        hint: "导出当前共享服务的连接记录，包含客户端地址和请求标识"
+        onClicked: {
+            menu.close()
+            serialSharing.saveDiagnostics(sftpDialogs.diagnosticsPath())
         }
     }
 }

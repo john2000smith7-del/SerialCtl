@@ -36,6 +36,7 @@ struct SshLogin {
     serialctl::qt::SshVault vault;
     SftpController::Endpoint endpoint;
     bool save;
+    bool passwordProvided = false;
     void clear() {
         auto& password = endpoint.password;
         if (!password.empty()) SecureZeroMemory(password.data(), password.size()*sizeof(wchar_t));
@@ -60,38 +61,57 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
     TerminalDecoder decoder;
     serialctl::qt::TextOptions options;
     options.ending = cmd ? 2 : login ? 1 : 0;
+    std::mutex decodeMutex, stdoutMutex;
+    std::wstring startWarning;
+    serialctl::qt::RawTrace trace;
+    serialctl::qt::SerialEndpoint endpoint;
+    serialctl::qt::KeywordEndpoint keywords;
+    auto owner = std::make_shared<QueuedConnection>(std::move(transport));
+    auto& connection = *owner;
+    serialctl::qt::DeviceEndpoint device;
+    serialctl::qt::BoardEndpoint board;
+    struct CancelKeywords { serialctl::qt::KeywordEndpoint& run; ~CancelKeywords() { run.cancel(); } } cancelKeywords{keywords};
+    const bool serial = dynamic_cast<SerialConnection*>(connection.Transport()) != nullptr;
+    const bool shared = dynamic_cast<SharedSerialConnection*>(connection.Transport()) != nullptr;
     wchar_t initial[16]{};
     const auto count = GetEnvironmentVariableW(L"SERIALCTL_QT_PAGE", initial, 16);
     if (count && count < 16) {
         const auto requested = std::wcstoul(initial, nullptr, 10);
         if (requested == 936 || requested == 20936) options.page = serialctl::qt::TextOptions::resolve(requested);
+        else if (requested == 0 && (serial || shared)) options.page = TerminalDecoder::AutoChineseCodePage;
     }
-    std::mutex decodeMutex;
-    std::wstring startWarning;
-    serialctl::qt::RawTrace trace;
-    serialctl::qt::SerialEndpoint endpoint;
-    serialctl::qt::KeywordEndpoint keywords;
-    serialctl::qt::DeviceEndpoint device;
-    serialctl::qt::BoardEndpoint board;
-    auto owner = std::make_shared<QueuedConnection>(std::move(transport));
-    auto& connection = *owner;
-    struct CancelKeywords { serialctl::qt::KeywordEndpoint& run; ~CancelKeywords() { run.cancel(); } } cancelKeywords{keywords};
-    const bool serial = dynamic_cast<SerialConnection*>(connection.Transport()) != nullptr;
     struct Detach { serialctl::qt::SerialEndpoint& endpoint; ~Detach() { endpoint.detach(); } } detach{endpoint};
     std::wstring error;
+    const auto writeStdout = [&](const std::wstring& decoded) {
+        if (decoded.empty()) return;
+        const auto text = WideToMultiByte(decoded, CP_UTF8);
+        std::lock_guard<std::mutex> lock(stdoutMutex);
+        std::fwrite(text.data(), 1, text.size(), stdout);
+        std::fflush(stdout);
+    };
     const auto receive = [&](const Bytes& bytes) {
+        device.receiveRaw(bytes, owner);
         keywords.feed(bytes);
         trace.record("RX", bytes);
         if (serial) endpoint.output(bytes);
         const auto cmdPage = cmd ? connection.OutputCodePage() : 0;
-        std::lock_guard<std::mutex> lock(decodeMutex);
-        auto decoded = decoder.Decode(bytes, cmd ? cmdPage : options.page);
+        std::wstring decoded;
+        unsigned detectedChanged = 0;
+        {
+            std::lock_guard<std::mutex> lock(decodeMutex);
+            decoded = decoder.Decode(bytes, cmd ? cmdPage : options.page);
+            if (!cmd && options.page == TerminalDecoder::AutoChineseCodePage) {
+                const unsigned detected = decoder.DetectedCodePage();
+                if (options.detectedPage.exchange(detected) != detected) detectedChanged = detected;
+            }
+        }
+        if (detectedChanged) {
+            std::fprintf(stderr, "ENCODING %u\n", detectedChanged);
+            std::fflush(stderr);
+        }
         device.receive(decoded);
-        auto text = WideToMultiByte(decoded, CP_UTF8);
-        std::fwrite(text.data(), 1, text.size(), stdout);
-        std::fflush(stdout);
+        writeStdout(decoded);
     };
-    const bool shared = dynamic_cast<SharedSerialConnection*>(connection.Transport()) != nullptr;
     if (shared) options.maxBytes = 65536;
     const auto status = [&connection, serial, shared, &startWarning](const std::wstring& message, bool failed) {
         // The gateway can recover synchronously during Start by subscribing at the current cursor.
@@ -114,7 +134,7 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
     bool saveFailed = false;
     if (login) {
         if (!connection.IsAuthenticated()) return 1;
-        if (login->save) saveFailed = !login->vault.save(login->endpoint.password);
+        if (login->save && login->passwordProvided) saveFailed = !login->vault.save(login->endpoint.password);
     }
     audit.start(serial ? "serial" : shared ? "shared" : cmd ? "cmd" : login ? "ssh" : "telnet");
     std::fputs("CONNECTED\n", stderr);
@@ -122,7 +142,8 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
     if (saveFailed) std::fputs("SAVE_FAILED\n", stderr);
     std::fflush(stderr);
     namespace wire = serialctl::qt::protocol;
-    serialctl::qt::NotebookRun notebook(connection, cmd, options, trace);
+    serialctl::qt::NotebookRun notebook(connection, cmd, options, trace,
+        writeStdout, [&](const std::wstring& decoded) { device.receive(decoded); });
     serialctl::qt::SftpBridge sftp;
     serialctl::qt::TransferBridge transfer;
     std::uint32_t length;
@@ -141,7 +162,7 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
                 board.handle(Json::parse(data),connection,receive,notebook.running());
             } else if (length == wire::Device) {
                 device.handle(Json::parse(data),owner,cmd ? 4 : login ? 0 : serial ? 1 : shared ? 3 : 2,
-                              options,notebook.running());
+                              options,notebook.running(), writeStdout);
             } else if (length == wire::Keyword) {
                 auto keywordOptions = options;
                 if (login) keywordOptions.ending = 0; // Win32 CreatePowerKeywordRun uses CR for SSH.
@@ -156,14 +177,19 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
         if (length == wire::Options) {
             std::uint32_t fields[3];
             if (std::fread(fields, sizeof fields, 1, stdin) != 1 || fields[1] > 3 || fields[2] > 1 ||
-                !(fields[0] == CP_UTF8 || fields[0] == 936 || fields[0] == 20936 || (cmd && !fields[0]))) return 2;
-            const unsigned page = serialctl::qt::TextOptions::resolve(fields[0]);
+                !(fields[0] == CP_UTF8 || fields[0] == 936 || fields[0] == 20936 || ((cmd || serial || shared) && !fields[0]))) return 2;
+            const unsigned page = (!cmd && (serial || shared) && !fields[0])
+                ? TerminalDecoder::AutoChineseCodePage
+                : serialctl::qt::TextOptions::resolve(fields[0]);
             const auto ending = cmd ? 2u : login ? 1u : fields[1];
             if (page != options.page || options.ending != ending) keywords.cancel();
             if (cmd) connection.OverrideTextCodePage(page);
             {
                 std::lock_guard<std::mutex> lock(decodeMutex);
-                if (page != options.page) decoder.Reset();
+                if (page != options.page) {
+                    decoder.Reset();
+                    options.detectedPage.store(CP_UTF8);
+                }
                 options.page = page;
             }
             options.ending = ending;
@@ -176,7 +202,7 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
             Bytes input(size), bytes;
             if (std::fread(input.data(), 1, size, stdin) != size) return 2;
             const auto text = MultiByteToWide(input.data(), input.size(), CP_UTF8);
-            if (!serialctl::qt::TextOptions::encode(text, options.page, bytes)) {
+            if (!serialctl::qt::TextOptions::encode(text, options.effectivePage(), bytes)) {
                 std::fputs("WARN 当前编码无法无损表示输入，未发送\n", stderr);
                 std::fflush(stderr);
                 continue;
@@ -206,7 +232,14 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
             if (std::fread(&size, sizeof size, 1, stdin) != 1 || size > 1024 * 1024) return 2;
             std::string request(size, '\0');
             if (std::fread(request.data(), 1, size, stdin) != size || !connection.IsAuthenticated()) break;
-            if (login) sftp.handle(request, login->endpoint);
+            if (login) {
+                if (login->save) {
+                    std::wstring latest;
+                    if (login->vault.load(latest) && !latest.empty()) login->endpoint.password = std::move(latest);
+                    if (!latest.empty()) SecureZeroMemory(latest.data(), latest.size() * sizeof(wchar_t));
+                }
+                sftp.handle(request, login->endpoint);
+            }
             else transfer.handle(request, owner);
             continue;
         }
@@ -249,7 +282,9 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
             // Validate incomplete clipboard text too, before any prefix can run.
             if (!tail.empty() && serialctl::qt::cmdInput(lines + tail + L"\r\n", page).empty()) data.clear();
             if (data.empty()) error = L"当前 CMD 代码页无法表示输入或命令过长";
-            if (!data.empty() && connection.Send(data, error)) {
+            const auto echoed = data.empty() ? std::wstring{} : MultiByteToWide(data.data(), data.size(), page);
+            if (!data.empty() && connection.SendObserved(data, error, [&] { writeStdout(echoed); })) {
+                device.receive(echoed);
                 trace.record("TX", data);
                 std::fputs("SUBMITTED\n", stderr);
             }
@@ -337,7 +372,7 @@ static int openSsh(wchar_t** args) {
     if (host.empty() || host.front() == L'-' || host.size() > 253 ||
         host.find_first_of(L" \r\n\t@") != std::wstring::npos ||
         port < 1 || port > 65535 || user.empty() || user.size() > 128) return 2;
-    SshLogin login{{host, static_cast<unsigned>(port), user}, {host, static_cast<unsigned short>(port), user, {}}, std::wstring(args[7]) == L"1"};
+    SshLogin login{{host, static_cast<unsigned>(port), user}, {host, static_cast<unsigned short>(port), user, {}}, std::wstring(args[7]) == L"1", false};
     std::uint32_t size = 0;
     if (std::fread(&size, sizeof size, 1, stdin) != 1 || size > 4096) return 2;
     if (size) {
@@ -346,7 +381,8 @@ static int openSsh(wchar_t** args) {
         if (complete) login.endpoint.password = MultiByteToWide(bytes.data(), bytes.size(), CP_UTF8);
         SecureZeroMemory(bytes.data(), bytes.size());
         if (!complete || login.endpoint.password.empty()) return 2;
-    } else if (!login.save || !login.vault.load(login.endpoint.password)) {
+        login.passwordProvided = true;
+    } else if (!login.vault.load(login.endpoint.password)) {
         std::fputs("NEED_PASSWORD\n", stderr);
         return 1;
     }
@@ -364,12 +400,14 @@ int serialctl::qt::RunTerminalWorker(int count, wchar_t** args) {
         return RunCmdConsoleBridge();
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
-    if (count == 4 && std::wstring(args[1]) == L"--mcp-readonly") {
+    if ((count == 4 && std::wstring(args[1]) == L"--mcp-readonly") ||
+        (count == 5 && std::wstring(args[1]) == L"--mcp-server")) {
         wchar_t* end = nullptr;
         const auto port = std::wcstoul(args[2],&end,10);
         WSADATA startup{};
         if (end==args[2] || *end || port>65535 || WSAStartup(MAKEWORD(2,2),&startup)) return 2;
-        const auto result = serialctl::qt::runMcp(static_cast<unsigned short>(port), WideToMultiByte(args[3],CP_UTF8));
+        const bool readOnly = count == 4 || std::wstring(args[4]) == L"ro";
+        const auto result = serialctl::qt::runMcp(static_cast<unsigned short>(port), WideToMultiByte(args[3],CP_UTF8), readOnly);
         WSACleanup();
         return result;
     }

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="pine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#38926a"/>
+      <stop offset="100%" stop-color="#1d5842"/>
+    </linearGradient>
+  </defs>
+  <rect x="54" y="96" width="20" height="22" rx="3" fill="#825634"/>
+  <polygon points="64,26 94,56 80,56 104,80 88,80 112,102 16,102 40,80 24,80 48,56 34,56"
+           fill="url(#pine)" stroke="#1a4635" stroke-width="5" stroke-linejoin="round"/>
+  <circle cx="64" cy="58" r="6" fill="#d63a3e"/>
+  <circle cx="48" cy="86" r="6" fill="#f5c248"/>
+  <circle cx="80" cy="88" r="6" fill="#d63a3e"/>
+  <polygon points="64,4 68.1,14.3 79.2,15.1 70.7,22.2 73.4,33 64,27 54.6,33 57.3,22.2 48.8,15.1 59.9,14.3"
+           fill="#f2b636" stroke="#a86e16" stroke-width="3" stroke-linejoin="round"/>
+</svg>

@@ -1,7 +1,8 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
+import SerialCtl 1.0
 
-Rectangle {
+RoundedBox {
     id: tool
     property string label: ""
     property string hint: label
@@ -13,9 +14,14 @@ Rectangle {
     property bool compact: false
     property color ink: theme.ink
     property real turn: 0
+    property int padX: height <= 28 ? theme.buttonPadXCompact : theme.buttonPadX
+    readonly property bool hasText: !compact && label.length > 0
+    readonly property alias hovered: area.containsMouse
     signal clicked()
-    width: 32
-    height: 32
+    implicitHeight: 32
+    implicitWidth: hasText ? Math.ceil(contentRow.implicitWidth) + padX * 2 : height
+    width: implicitWidth
+    height: implicitHeight
     radius: height / 2
     color: primary || area.pressed ? theme.accent : selected || area.containsMouse ? theme.raised : "transparent"
     Accessible.role: Accessible.Button
@@ -24,10 +30,12 @@ Rectangle {
     activeFocusOnTab: enabled
     Keys.onSpacePressed: clicked()
     Keys.onReturnPressed: clicked()
-    border.width: activeFocus ? 1 : 0
-    border.color: theme.accent
+    borderWidth: activeFocus && !primary ? theme.hairline : 0
+    borderColor: theme.accent
     Row {
-        anchors.centerIn: parent
+        id: contentRow
+        x: theme.snap((parent.width - width) / 2)
+        y: theme.snap((parent.height - height) / 2)
         spacing: 6
         Icon {
             visible: tool.glyph >= 0
@@ -56,7 +64,9 @@ Rectangle {
         hoverEnabled: true
         onClicked: tool.clicked()
     }
-    ToolTip.visible: area.containsMouse && hint.length > 0 && (compact || !label)
-    ToolTip.delay: 550
-    ToolTip.text: hint
+    AppToolTip {
+        visible: area.containsMouse && tool.hint.length > 0 && (tool.compact || !tool.label || tool.hint !== tool.label)
+        delay: 550
+        text: tool.hint
+    }
 }

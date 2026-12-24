@@ -22,8 +22,8 @@ class KeywordEndpoint {
     static std::shared_ptr<Run> compile(const Json& msg, const std::shared_ptr<QueuedConnection>& queue,
                                         const TextOptions& options, bool cmd) {
         if (!queue->IsConnected() || queue->TransferActive()) throw std::runtime_error(u8"终端未连接或正在传输");
-        const auto input = queue->InputCodePage() ? queue->InputCodePage() : options.page;
-        const auto output = queue->OutputCodePage() ? queue->OutputCodePage() : options.page;
+        const auto input = queue->InputCodePage() ? queue->InputCodePage() : options.effectivePage();
+        const auto output = queue->OutputCodePage() ? queue->OutputCodePage() : options.effectivePage();
         auto encode = [](const std::wstring& value, unsigned page) {
             Bytes bytes;
             if (!value.empty() && !TextOptions::encode(value, page, bytes))

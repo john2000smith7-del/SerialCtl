@@ -1,16 +1,19 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
+import SerialCtl 1.0
 
 Column {
     id: field
     property string label
     property bool showLabel: true
+    property int popupMinWidth: 0
     signal aboutToOpen()
     property alias input: box
     property alias model: box.model
     property alias index: box.currentIndex
     width: 177
-    Text { visible: field.showLabel; text: field.label; height: 24; color: theme.ink; font.family: uiFontFamily; font.pixelSize: 15 }
+    spacing: field.showLabel ? 4 : 0
+    Text { visible: field.showLabel; text: field.label; height: 20; verticalAlignment: Text.AlignVCenter; color: theme.ink; font.family: uiFontFamily; font.pixelSize: 14 }
     ComboBox {
         id: box
         width: field.width
@@ -18,7 +21,7 @@ Column {
         font.family: uiFontFamily
         font.pixelSize: 15
         Accessible.name: field.label
-        leftPadding: 8
+        leftPadding: 10
         rightPadding: 30
         topPadding: 0
         bottomPadding: 0
@@ -49,10 +52,11 @@ Column {
             x: box.width-25; y: Math.round((box.height-height)/2)
             width: 15; height: width; glyph: 12; tint: box.enabled ? theme.ink : theme.muted
         }
-        background: Rectangle {
-            radius: 8
+        background: RoundedBox {
+            radius: theme.fieldRadius
             color: !box.enabled || box.down ? theme.raised : theme.field
-            border.color: box.activeFocus || box.hovered || box.down ? theme.accent : theme.border
+            borderWidth: theme.hairline
+            borderColor: (box.activeFocus || box.down || box.popup.visible) ? theme.accent : (box.hovered && box.enabled ? theme.borderHover : theme.border)
         }
         delegate: ItemDelegate {
             width: choices.width-(scrollbar.visible ? 11 : 0); height: 28
@@ -66,27 +70,25 @@ Column {
                 elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter
             }
             background: Rectangle {
-                anchors.fill: parent; anchors.margins: 1; radius: 6
+                anchors.fill: parent; anchors.margins: 1; radius: theme.itemRadius
                 color: parent.highlighted || (parent.selected && box.highlightedIndex<0) ? theme.accent :
                        parent.hovered ? theme.raised : "transparent"
             }
         }
         popup: Popup {
             onAboutToShow: field.aboutToOpen()
-            y: box.height+2; width: box.width; padding: 3
+            y: box.height+4; width: Math.max(box.width, field.popupMinWidth); padding: 6
             implicitHeight: choices.implicitHeight+2*padding
-            background: Rectangle { radius: 8; color: theme.field; border.color: theme.border }
+            background: RoundedBox { radius: theme.cardRadius; color: theme.panel; borderWidth: theme.hairline; borderColor: theme.border }
             contentItem: ListView {
                 id: choices
                 implicitHeight: Math.min(box.count*28,224)
                 clip: true; boundsBehavior: Flickable.StopAtBounds
                 model: box.popup.visible ? box.delegateModel : null
                 currentIndex: box.highlightedIndex
-                ScrollBar.vertical: ScrollBar {
+                ScrollBar.vertical: AppScrollBar {
                     id: scrollbar
                     policy: box.count>8 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
-                    width: 10; padding: 2
-                    contentItem: Rectangle { radius: 3; color: scrollbar.pressed ? theme.muted : theme.border }
                 }
             }
         }

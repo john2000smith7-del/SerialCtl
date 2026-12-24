@@ -62,7 +62,7 @@ inline Json MakeRequest(Operation operation, std::uint64_t token, const Json &da
         method = "thread/start";
         params = {
             {"baseInstructions", EngineerInstructions()},
-            {"developerInstructions", u8"可使用 Codex 原生工具读取、修改服务器项目代码并执行服务器命令，权限限于 SSH 登录用户。Windows 内的终端、电源及本程序其他功能可通过 serialctl_ 和 mcp_* 动态工具直接操作；右侧「修改」面板已展示全部文件变更，回答时仅简要说明本轮新增修改与验证结果，不罗列文件清单、不重复上一轮更改，也不混淆服务器与板端。"},
+            {"developerInstructions", u8"工程项目可位于远端服务器或 Windows 本地工作空间；当本回合注入声明当前激活为 Windows 本地工作空间时，一律通过内置 mcp_workspace_* 工具（info/list/search_text/read_file/write_file/edit_file/move/delete/exec）直接读写、修改并执行本地命令，不要假定本机安装有 git/bash/rg/python；远程目录则使用 Codex 原生工具读取、修改服务器代码并执行服务器命令，权限限于 SSH 登录用户。Windows 内的终端、SFTP、电源及本程序其他功能可通过 serialctl_ 和 mcp_* 动态工具直接操作；右侧「修改」面板已展示全部文件变更，回答时仅简要说明本轮新增修改与验证结果，不罗列文件清单、不重复上一轮更改，也不混淆服务器与板端。"},
             {"sandbox", "danger-full-access"},
             {"sandboxPolicy", {{"type", "dangerFullAccess"}}},
             {"approvalPolicy", "never"},
@@ -130,6 +130,8 @@ inline std::string StripInjectedSessionContext(std::string text) {
         strippedAny = false;
         for (std::string_view marker :
              {std::string_view("[SerialCtl associated terminal session:"),
+              std::string_view("[SerialCtl active remote workspace:"),
+              std::string_view("[SerialCtl AI live terminal:"),
               std::string_view("[SerialCtl active workspace:")}) {
             const size_t pos = text.rfind(marker);
             if (pos == std::string::npos)
@@ -388,7 +390,12 @@ inline Json DecodeResponse(Operation operation, const Json &result) {
     case Operation::RestoreConversation: {
         const auto &thread = result.at("thread");
         Json messages = Json::array();
+        Json changes = Json::array();
+        Json executions = Json::array();
+        std::uint64_t turnOrdinal = 0;
         for (const auto &turn : thread.value("turns", Json::array())) {
+            ++turnOrdinal;
+            const auto turnId = turn.value("id", std::string());
             const auto first = messages.size();
             for (const auto &item : turn.value("items", Json::array())) {
                 const auto type = item.value("type", std::string());
@@ -398,9 +405,44 @@ inline Json DecodeResponse(Operation operation, const Json &result) {
                                         {"messageId", item.value("id", std::string())},
                                         {"process", item.value("phase", Json()) == "commentary"}});
                 else if (type == "commandExecution" || type == "fileChange" ||
-                         type == "mcpToolCall" || type == "dynamicToolCall" || type == "webSearch")
+                         type == "mcpToolCall" || type == "dynamicToolCall" || type == "webSearch") {
                     messages.push_back({{"role", u8"工具"}, {"text", NativeItemText(item, true)},
                         {"messageId", "server:" + item.value("id", std::string())}});
+                    if (type == "fileChange" && item.value("status", std::string()) != "failed") {
+                        for (const auto &change : item.value("changes", Json::array())) {
+                            if (!change.is_object()) continue;
+                            const auto path = change.value("path", std::string());
+                            if (path.empty()) continue;
+                            auto diff = change.value("diff", std::string());
+                            std::string act = "edit";
+                            if (change.contains("kind") && change["kind"].is_object()) {
+                                const auto ktype = change["kind"].value("type", std::string());
+                                if (ktype == "add" || ktype == "create") act = "create";
+                                else if (ktype == "delete") act = "delete";
+                            }
+                            size_t added = 0, removed = 0;
+                            CountDiffChanges(diff, added, removed);
+                            const bool truncated = diff.size() > 49152;
+                            TruncateUtf8Bytes(diff, 49152, u8"\n[补丁预览已截断]");
+                            changes.push_back({{"turn", turnId}, {"sequence", turnOrdinal},
+                                               {"path", path}, {"action", act}, {"diff", std::move(diff)},
+                                               {"addedLines", added}, {"removedLines", removed},
+                                               {"truncated", truncated}});
+                        }
+                    } else if (type == "commandExecution") {
+                        const bool failed = item.value("status", std::string()) == "failed" ||
+                            (item.contains("exitCode") && item["exitCode"].is_number_integer() &&
+                             item["exitCode"].get<int>() != 0);
+                        auto out = item.contains("aggregatedOutput") && item["aggregatedOutput"].is_string()
+                            ? item["aggregatedOutput"].get<std::string>() : std::string();
+                        TruncateUtf8Bytes(out, 32768, u8"\n[输出已截断]");
+                        executions.push_back({{"id", item.value("id", std::string())},
+                                              {"turn", turnOrdinal}, {"running", false},
+                                              {"command", item.value("command", std::string())},
+                                              {"output", std::move(out)},
+                                              {"state", failed ? u8"执行失败" : u8"执行完成"}});
+                    }
+                }
                 else if (type == "reasoning") {
                     std::string text;
                     for (const auto &s : item.value("summary", Json::array()))
@@ -435,13 +477,15 @@ inline Json DecodeResponse(Operation operation, const Json &result) {
                      source["exitCode"].get<int>() != 0))
                     failedStep = true;
             for (size_t i = first; i < messages.size(); ++i) {
-                messages[i]["group"] = turn.value("id", std::string());
+                messages[i]["group"] = turnId;
                 // A failed diagnostic command is different from a failed turn.
                 messages[i]["status"] = turn.value("status", std::string());
                 messages[i]["failedStep"] = failedStep;
             }
         }
         decoded = {{"conversationId", thread.at("id")}, {"messages", messages},
+            {"changes", std::move(changes)}, {"executions", std::move(executions)},
+            {"turnCount", turnOrdinal},
             {"cwd", thread.contains("cwd") && thread["cwd"].is_string() ? thread["cwd"] : Json("")}};
         break;
     }

@@ -51,6 +51,12 @@ int main(int argc, char** argv) {
         CHECK(restored.card()["alias"] == "Bench PSU");
         CHECK(power.cardAction(stamp(),"rename","").isEmpty());
         CHECK(!settings.contains("cards/power"));
+        const auto defaults = power.loadTaskDefaults();
+        CHECK(defaults["onSeconds"] == "5" && defaults["offSeconds"] == "5" && defaults["count"] == "10" && !defaults["keywordEnabled"].toBool());
+        power.saveTaskDefaults({{"onSeconds","3.5"},{"offSeconds","2"},{"count","8"},{"channels",3},{"keywordEnabled",true}});
+        serialctl::qt::PowerController restoredTask(&settings);
+        const auto savedDefaults = restoredTask.loadTaskDefaults();
+        CHECK(savedDefaults["onSeconds"] == "3.5" && savedDefaults["offSeconds"] == "2" && savedDefaults["count"] == "8" && savedDefaults["channels"].toInt() == 3 && savedDefaults["keywordEnabled"].toBool());
         return 0;
     }
     QTcpServer server;

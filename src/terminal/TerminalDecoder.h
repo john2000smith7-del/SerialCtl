@@ -60,6 +60,10 @@ inline size_t IncompleteUtf8Tail(const std::vector<std::uint8_t> &bytes) {
 #ifdef _WIN32
 class TerminalDecoder {
   public:
+    static constexpr UINT AutoChineseCodePage = 0xFFFFFFFFu;
+
+    UINT DetectedCodePage() const { return autoResolvedPage_; }
+
     std::wstring Decode(const std::vector<std::uint8_t> &data, UINT page) {
         std::wstring result;
         if (page_ && page_ != page && !pending_.empty()) {
@@ -127,24 +131,45 @@ class TerminalDecoder {
             }
         }
 
+        if (page == AutoChineseCodePage) {
+            result += DecodeAutoPending();
+            return result;
+        }
+
         UINT effective = page == 20936 && !IsValidCodePage(20936) ? 936 : page;
         size_t tail = effective == CP_UTF8 ? IncompleteUtf8Tail(pending_)
                                            : IncompleteDbcsTail(pending_, [effective](std::uint8_t b) {
                                                  return IsDBCSLeadByteEx(effective, b) != FALSE;
                                              });
         size_t n = pending_.size() - tail;
+        result += DecodeFixedRange(pending_.data(), n, effective);
+        pending_.erase(pending_.begin(), pending_.begin() + n);
+        return result;
+    }
+    void Reset() {
+        pending_.clear();
+        page_ = 0;
+        autoResolvedPage_ = CP_UTF8;
+        zmodemScanState_ = ZmodemScan::Idle;
+        zmodemHexCount_ = 0;
+    }
+
+  private:
+    static std::wstring DecodeFixedRange(const std::uint8_t* ptr, size_t n, UINT effective) {
+        std::wstring result;
+        if (n == 0) return result;
         if (effective == CP_UTF8) {
-            result += MultiByteToWide(pending_.data(), n, effective);
+            result += MultiByteToWide(ptr, n, effective);
         } else {
             size_t chunkStart = 0;
             size_t i = 0;
             while (i < n) {
-                if (IsDBCSLeadByteEx(effective, pending_[i])) {
-                    if (i + 1 < n && IsValidDbcsTrailByte(pending_[i + 1])) {
+                if (IsDBCSLeadByteEx(effective, ptr[i])) {
+                    if (i + 1 < n && IsValidDbcsTrailByte(ptr[i + 1])) {
                         i += 2;
                     } else {
                         if (i > chunkStart)
-                            result += MultiByteToWide(pending_.data() + chunkStart, i - chunkStart, effective);
+                            result += MultiByteToWide(ptr + chunkStart, i - chunkStart, effective);
                         result += L'\xfffd';
                         ++i;
                         chunkStart = i;
@@ -154,19 +179,155 @@ class TerminalDecoder {
                 }
             }
             if (n > chunkStart)
-                result += MultiByteToWide(pending_.data() + chunkStart, n - chunkStart, effective);
+                result += MultiByteToWide(ptr + chunkStart, n - chunkStart, effective);
         }
-        pending_.erase(pending_.begin(), pending_.begin() + n);
         return result;
     }
-    void Reset() {
-        pending_.clear();
-        page_ = 0;
-        zmodemScanState_ = ZmodemScan::Idle;
-        zmodemHexCount_ = 0;
+
+    std::wstring DecodeAutoPending() {
+        std::wstring result;
+        const size_t total = pending_.size();
+        size_t pos = 0;
+        while (pos < total) {
+            if (pending_[pos] < 0x80) {
+                size_t end = pos + 1;
+                while (end < total && pending_[end] < 0x80) ++end;
+                result.reserve(result.size() + (end - pos));
+                for (size_t k = pos; k < end; ++k) result.push_back(static_cast<wchar_t>(pending_[k]));
+                pos = end;
+                continue;
+            }
+            // Scan a non-ASCII token up to a byte < 0x40 (unambiguous delimiter in both UTF-8 and GBK)
+            // or two consecutive ASCII bytes (since GBK trail bytes consume at most one 0x40..0x7E byte).
+            size_t tokenEnd = pos + 1;
+            while (tokenEnd < total && (tokenEnd - pos) < 512) {
+                const std::uint8_t b = pending_[tokenEnd];
+                if (b < 0x40) break;
+                if (b < 0x80 && pending_[tokenEnd - 1] < 0x80) break;
+                ++tokenEnd;
+            }
+            const bool atStreamEnd = (tokenEnd == total) && ((tokenEnd - pos) < 512);
+            const std::uint8_t* slice = pending_.data() + pos;
+            const size_t len = tokenEnd - pos;
+
+            // Analyze UTF-8 structural validity & trailing incomplete prefix.
+            bool utf8Ok = true;
+            size_t utf8Long = 0;
+            size_t utf8Two = 0;
+            size_t utf8Tail = 0;
+            for (size_t j = 0; j < len;) {
+                const std::uint8_t b = slice[j];
+                if (b < 0x80) {
+                    ++j;
+                    continue;
+                }
+                const size_t seqLen = (b >= 0xc2 && b <= 0xdf) ? 2
+                                    : (b >= 0xe0 && b <= 0xef) ? 3
+                                    : (b >= 0xf0 && b <= 0xf4) ? 4
+                                                               : 0;
+                if (seqLen == 0) {
+                    utf8Ok = false;
+                    break;
+                }
+                const size_t avail = len - j;
+                const size_t checkCount = avail < seqLen ? avail : seqLen;
+                for (size_t k = 1; k < checkCount; ++k) {
+                    if (!IsValidUtf8TrailByte(b, k, slice[j + k])) {
+                        utf8Ok = false;
+                        break;
+                    }
+                }
+                if (!utf8Ok) break;
+                if (avail < seqLen) {
+                    utf8Tail = avail;
+                    break;
+                }
+                if (seqLen >= 3) ++utf8Long;
+                else ++utf8Two;
+                j += seqLen;
+            }
+
+            // Analyze GBK/CP936 DBCS validity & trailing incomplete lead byte.
+            bool gbkOk = true;
+            size_t gbkPairs = 0;
+            size_t gb2312C4PlusPairs = 0;
+            size_t gbkTail = 0;
+            for (size_t j = 0; j < len;) {
+                const std::uint8_t b = slice[j];
+                if (b >= 0x81 && b <= 0xfe) {
+                    if (j + 1 == len) {
+                        gbkTail = 1;
+                        break;
+                    }
+                    const std::uint8_t trail = slice[j + 1];
+                    if (IsValidDbcsTrailByte(trail)) {
+                        ++gbkPairs;
+                        if (b >= 0xc4 && b <= 0xdf && trail >= 0xa1 && trail <= 0xbf)
+                            ++gb2312C4PlusPairs;
+                        j += 2;
+                    } else {
+                        gbkOk = false;
+                        ++j;
+                    }
+                } else if (b >= 0x80) {
+                    gbkOk = false;
+                    ++j;
+                } else {
+                    ++j;
+                }
+            }
+
+            if (atStreamEnd) {
+                if (utf8Ok && utf8Tail > 0) {
+                    if (utf8Long > 0 && len > utf8Tail) {
+                        autoResolvedPage_ = CP_UTF8;
+                        result += DecodeFixedRange(slice, len - utf8Tail, CP_UTF8);
+                        pos += len - utf8Tail;
+                    }
+                    break;
+                }
+                if (!utf8Ok && gbkTail > 0) {
+                    if (len > gbkTail) {
+                        if (gbkPairs > 0) autoResolvedPage_ = 936;
+                        result += DecodeFixedRange(slice, len - gbkTail, 936);
+                        pos += len - gbkTail;
+                    }
+                    break;
+                }
+            }
+
+            UINT chosen = CP_UTF8;
+            if (utf8Ok && utf8Tail == 0 && utf8Long > 0) {
+                chosen = CP_UTF8;
+                autoResolvedPage_ = CP_UTF8;
+            } else if (!utf8Ok || utf8Tail > 0) {
+                chosen = 936;
+                if (gbkPairs > 0) autoResolvedPage_ = 936;
+            } else if (utf8Two > 0) {
+                // Disambiguate pure 2-byte sequences (C2..DF + 80..BF) where GB2312 Hanzi can overlap UTF-8 Latin-Ext.
+                if (autoResolvedPage_ == 936 && gbkOk && gbkPairs > 0) {
+                    chosen = 936;
+                } else if (gbkOk && gbkPairs == utf8Two && gb2312C4PlusPairs == gbkPairs) {
+                    chosen = 936;
+                    autoResolvedPage_ = 936;
+                } else {
+                    chosen = CP_UTF8;
+                }
+            }
+
+            size_t emitLen = len;
+            if (atStreamEnd) {
+                const size_t tail = chosen == CP_UTF8 ? utf8Tail : gbkTail;
+                if (tail > 0 && tail < len) emitLen = len - tail;
+            }
+            result += DecodeFixedRange(slice, emitLen, chosen);
+            pos += emitLen;
+            if (emitLen < len) break;
+        }
+        pending_.erase(pending_.begin(), pending_.begin() + pos);
+        return result;
     }
 
-  private:
     static int HexDigit(std::uint8_t byte) {
         if (byte >= '0' && byte <= '9') return byte - '0';
         if (byte >= 'a' && byte <= 'f') return byte - 'a' + 10;
@@ -180,6 +341,7 @@ class TerminalDecoder {
     size_t zmodemHexCount_ = 0;
     std::vector<std::uint8_t> pending_;
     UINT page_ = 0;
+    UINT autoResolvedPage_ = CP_UTF8;
 };
 #endif
 } // namespace serialctl

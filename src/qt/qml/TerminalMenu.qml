@@ -1,5 +1,6 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
+import SerialCtl 1.0
 
 Popup {
     id: menuBox
@@ -13,9 +14,9 @@ Popup {
     }
     modal: true
     focus: true
-    width: 403; height: 486; padding: 14
+    width: 403; height: menuColumn.implicitHeight + theme.dialogPadding * 2; padding: theme.dialogPadding
     Overlay.modal: Rectangle { color: "transparent" }
-    background: Rectangle { color: theme.panel; radius: 12; border.color: theme.border }
+    background: RoundedBox { color: theme.panel; radius: theme.cardRadius; borderWidth: theme.hairline; borderColor: theme.border }
     function show(view, point) {
         target = view
         selection = view ? view.selectionText() : ""
@@ -25,21 +26,19 @@ Popup {
         open()
     }
     Column {
+        id: menuColumn
         width: parent.width
         spacing: 5
         Row {
-            Tool { width: 80; height: 26; label: "宠物设置"; ink: theme.accent; onClicked: { menuBox.close(); petOptions.present() } }
+            width: parent.width
+            spacing: 4
+            Tool { height: 26; label: "宠物设置"; ink: theme.accent; onClicked: { menuBox.close(); petOptions.present() } }
             Tool {
-                width: 80; height: 26; label: serialSharing.active ? "共享中" : "串口共享"
-                selected: serialSharing.active; ink: theme.accent
-                onClicked: { menuBox.close(); serialShareDialog.open() }
-            }
-            Tool {
-                width: 80; height: 26; label: "快捷键设置"; ink: theme.accent
+                height: 26; label: "快捷键设置"; ink: theme.accent
                 onClicked: { menuBox.close(); settingsDialog.present(terminals.itemAt(sessions.selected),1) }
             }
-            Tool { width: 80; height: 26; label: "操作审计"; ink: theme.accent; onClicked: { menuBox.close(); auditDialog.open() } }
-            Tool { width: 55; height: 26; label: "MCP"; selected: mcpService.active; ink: theme.accent; onClicked: { menuBox.close(); settingsDialog.present(terminals.itemAt(sessions.selected),2) } }
+            Tool { height: 26; label: "操作审计"; ink: theme.accent; onClicked: { menuBox.close(); auditDialog.open() } }
+            Tool { height: 26; label: "MCP"; selected: mcpService.active; ink: theme.accent; onClicked: { menuBox.close(); settingsDialog.present(terminals.itemAt(sessions.selected),2) } }
         }
         TerminalActions { id: actions; width: parent.width; menu: menuBox }
     }

@@ -20,6 +20,7 @@ public:
     bool ready() const { return !stage_.empty(); }
     Q_INVOKABLE void install();
     std::function<bool()> idle;
+    std::function<void()> beforeInstall;
 signals:
     void changed();
     void notice(QString message);

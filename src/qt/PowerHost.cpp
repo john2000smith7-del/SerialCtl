@@ -29,6 +29,7 @@ class PowerHost {
     std::string notice_;
     std::string cardAction_;
     Json cardResult_;
+    Json discovered_;
     bool paired_ = false;
 
     std::string sharedId_;
@@ -79,7 +80,30 @@ class PowerHost {
             unshare();
             local_.DisableTest();
             detach();
+            discovered_ = nullptr;
             notice_ = u8"Test 已关闭，通信将断开，请核对设备输出";
+            return;
+        }
+        if (op == "discover") {
+            if (!PowerService::ConnectionAvailable()) throw std::runtime_error(PowerService::ConnectionUnavailableMessage());
+            const auto host = request.value("host", std::string());
+            if (host.empty()) {
+                discovered_ = {{"host", ""}, {"ok", false}, {"error", u8"请输入远端电脑 IPv4 地址"}};
+                return;
+            }
+            std::atomic_bool cancel{false};
+            try {
+                auto target = RemotePowerClient::Discover(wide(host), cancel);
+                discovered_ = {
+                    {"host", host},
+                    {"port", target.port},
+                    {"connectionId", target.connectionId},
+                    {"ok", true},
+                    {"message", std::string(u8"已发现 IT6332A · RS232 · ") + host + ":" + std::to_string(target.port) + u8"，请输入配对码后连接"}
+                };
+            } catch (const std::exception& e) {
+                discovered_ = {{"host", host}, {"ok", false}, {"error", e.what()}};
+            }
             return;
         }
         if (op == "unlock") {
@@ -185,6 +209,50 @@ public:
             }
             return nullptr;
         }
+        if (request.value("type","") == "aiOutput") {
+            Json result;
+            try {
+                if (!PowerService::ConnectionAvailable()) throw std::runtime_error(PowerService::ConnectionUnavailableMessage());
+                if (board_.hardware()) throw std::runtime_error(u8"板卡测试占用电源，请先停止测试并等待下电确认");
+                if (check_.running()) throw std::runtime_error(u8"电源自检中，请先停止自检");
+                const auto snapshot = state();
+                if (!snapshot.value("connected", false)) throw std::runtime_error(u8"电源未连接");
+                if (request.value("target", "") != snapshot.value("connectionId", ""))
+                    throw std::runtime_error(u8"电源连接已变化，请先重新查询电源状态");
+                const bool enabled = request.at("enabled").get<bool>();
+                if (enabled && request.value("expectedMode", "") != snapshot.value("mode", ""))
+                    throw std::runtime_error(u8"电源工作模式已变化，请先重新查询电源状态");
+                if (enabled && !pending_.empty())
+                    throw std::runtime_error(u8"正在等待上一条电源操作反馈");
+                if (!request.contains("channels") || !request["channels"].is_array() || request["channels"].empty())
+                    throw std::runtime_error(u8"电源页面当前未勾选电源通道");
+                Json cmd{
+                    {"type", "output"},
+                    {"enabled", enabled},
+                    {"channels", request["channels"]},
+                    {"source", request.value("source", std::string("ai:desktop"))}
+                };
+                result = paired_ ? remote_.Submit(cmd, snapshot.at("mode")) : local_.Submit(cmd);
+                if (!result.contains("error") && result.contains("id") && result["id"].is_string()) {
+                    pending_.insert(result["id"].get<std::string>());
+                    notice_ = u8"已提交，等待设备反馈";
+                }
+            } catch (const std::exception& e) {
+                result = {{"error", e.what()}};
+            }
+            return {{"aiReply", request.value("seq", 0)}, {"result", result}};
+        }
+        if (request.value("type","") == "aiAction") {
+            Json result;
+            try {
+                const auto id = request.at("id").get<std::string>();
+                if (id.empty()) throw std::runtime_error(u8"缺少电源动作编号 id");
+                result = (id.rfind("remote-power-", 0) == 0 || paired_) ? remote_.Action(id) : local_.Action(id);
+            } catch (const std::exception& e) {
+                result = {{"error", e.what()}};
+            }
+            return {{"aiReply", request.value("seq", 0)}, {"result", result}};
+        }
         if (request.value("type","") == "gateway") {
             Json result;
             try {
@@ -218,7 +286,7 @@ public:
         }
         const auto active = cycle_.lock();
         return {{"run",active && active->Healthy() ? active->run : 0u},{"state",state()}, {"selfTest",check_.status()}, {"authorized",PowerService::ConnectionAvailable()},
-                {"pending",!pending_.empty()}, {"remote",paired_}, {"notice",notice_}, {"cardResult",cardResult_}};
+                {"pending",!pending_.empty()}, {"remote",paired_}, {"notice",notice_}, {"cardResult",cardResult_}, {"discovered",discovered_}};
     }
 };
 }

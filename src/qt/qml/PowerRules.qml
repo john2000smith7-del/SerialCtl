@@ -1,16 +1,18 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
+import SerialCtl 1.0
 
 Popup {
     id: editor
     parent: Overlay.overlay
-    anchors.centerIn: parent
+    x: parent ? theme.snap((parent.width - width) / 2) : 0
+    y: parent ? theme.snap((parent.height - height) / 2) : 0
     width: Math.min(674, parent.width - 24)
     height: Math.min(560, parent.height - 24)
     modal: true
     focus: true
-    padding: 18
-    background: Rectangle { color: theme.panel; border.color: theme.border; radius: 12 }
+    padding: theme.dialogPadding
+    background: RoundedBox { color: theme.panel; borderWidth: theme.hairline; borderColor: theme.border; radius: theme.cardRadius }
     property var config: ({ready:"",rules:[]})
     property var draft: []
     property string problem
@@ -49,7 +51,11 @@ Popup {
         applied()
         close()
     }
-    Text { text: "关键词联动  ·  本地电源循环"; font.pixelSize: 19; font.bold: true; color: theme.ink }
+    Item {
+        width: parent.width; height: 28
+        Text { height: 28; verticalAlignment: Text.AlignVCenter; text: "关键词联动 · 本地电源循环"; font: titleFont; color: theme.ink }
+        Tool { anchors.right: parent.right; width: 28; height: 28; glyph: 29; hint: "关闭"; onClicked: editor.close() }
+    }
     Flickable {
         id: scroll
         anchors.fill: parent
@@ -58,15 +64,16 @@ Popup {
         contentHeight: rows.implicitHeight + 8
         contentWidth: Math.max(width, 555)
         boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: ScrollBar {}
+        ScrollBar.vertical: AppScrollBar {}
+        ScrollBar.horizontal: AppScrollBar {}
         Column {
             id: rows
             spacing: 12
             width: scroll.contentWidth - 12
             Row {
                 spacing: 8
-                ConnectionField { id: marker; width: rows.width - 200; label: "上电完成标志（可选，仅用于统计）" }
-                Tool { y: 20; width: 92; label: "导入规则"; selected: true
+                ConnectionField { id: marker; width: rows.width - importRuleBtn.width - exportRuleBtn.width - 16; label: "上电完成标志（可选）" }
+                Tool { id: importRuleBtn; y: 24; height: 28; label: "导入规则"; selected: true
                     onClicked: {
                         var incoming = powerController.importRules()
                         editor.problem = incoming.error || ""
@@ -75,7 +82,7 @@ Popup {
                         editor.draft = JSON.parse(JSON.stringify(incoming.rules))
                     }
                 }
-                Tool { y: 20; width: 92; label: "导出规则"; selected: true; onClicked: editor.apply(true) }
+                Tool { id: exportRuleBtn; y: 24; height: 28; label: "导出规则"; selected: true; onClicked: editor.apply(true) }
             }
             Repeater {
                 model: editor.draft
@@ -104,13 +111,13 @@ Popup {
                         ConnectionChoice { width: 166; label: "未命中时"; model: editor.titles
                             index: editor.actions.indexOf(rule.dataRow.missAction)
                             input.onActivated: rule.dataRow.missAction = editor.actions[index] }
-                        Tool { y: 21; width: 90; label: "+ 命令"; selected: true
+                        Tool { y: 24; height: 28; label: "+ 命令"; selected: true
                             onClicked: {
                                 rule.dataRow.commands = rule.commands.concat([{text:"",delayMs:0,intervalMs:0,trigger:"hit"}])
                                 rule.commands = rule.dataRow.commands
                             }
                         }
-                        Tool { y: 21; width: 88; label: "删除规则"; ink: theme.danger
+                        Tool { y: 24; height: 28; selected: true; label: "删除规则"; ink: theme.danger
                             enabled: editor.draft.length > 1
                             onClicked: editor.draft = editor.draft.filter(function(r,i){ return i !== rule.number }) }
                     }
@@ -133,7 +140,7 @@ Popup {
                             ConnectionChoice { width: 98; label: "触发条件"; model: ["命中","未命中","两者"]
                                 index: editor.triggers.indexOf(cmd.entry.trigger)
                                 input.onActivated: cmd.entry.trigger = editor.triggers[index] }
-                            ConnectionField { width: rule.width - 350; label: "命令（自动换行）"
+                            ConnectionField { width: rule.width - 98 - 86 - 86 - delCmdBtn.width - 24; label: "命令"
                                 text: cmd.entry.text; input.onTextEdited: cmd.entry.text = text }
                             ConnectionField { width: 86; label: "延迟 ms"; text: cmd.entry.delayMs
                                 input.validator: IntValidator { bottom: 0; top: 604800000 }
@@ -141,7 +148,7 @@ Popup {
                             ConnectionField { width: 86; label: "间隔 ms"; text: cmd.entry.intervalMs
                                 input.validator: IntValidator { bottom: 0; top: 604800000 }
                                 input.onTextEdited: cmd.entry.intervalMs = input.acceptableInput ? Number(text) : -1 }
-                            Tool { width: 50; y: 21; label: "删除"; ink: theme.danger
+                            Tool { id: delCmdBtn; y: 24; height: 28; selected: true; label: "删除"; ink: theme.danger
                                 onClicked: {
                                     rule.dataRow.commands = rule.commands.filter(function(c,i){ return i !== cmd.number })
                                     rule.commands = rule.dataRow.commands
@@ -151,7 +158,7 @@ Popup {
                     }
                 }
             }
-            Tool { width: 108; label: "+ 添加规则"; selected: true; enabled: editor.draft.length < 64
+            Tool { label: "+ 添加规则"; selected: true; enabled: editor.draft.length < 64
                 onClicked: {
                     editor.draft = editor.draft.concat([editor.blank()])
                     Qt.callLater(function(){ scroll.contentY = Math.max(0,scroll.contentHeight - scroll.height) })
@@ -160,14 +167,16 @@ Popup {
         }
     }
     Text {
-        anchors.bottom: parent.bottom; anchors.bottomMargin: 8
-        width: parent.width - 202; wrapMode: Text.Wrap
-        text: editor.problem || "导出可保留方案。开始循环后绑定当时的终端。"
-        color: editor.problem ? theme.danger : theme.muted
+        anchors.bottom: parent.bottom; anchors.bottomMargin: 6
+        width: parent.width - footerButtons.width - 12; wrapMode: Text.Wrap
+        visible: !!editor.problem
+        text: editor.problem
+        color: theme.danger
     }
     Row {
+        id: footerButtons
         anchors.right: parent.right; anchors.bottom: parent.bottom; spacing: 8
-        Tool { width: 64; label: "取消"; onClicked: editor.close() }
-        Tool { width: 118; label: "应用并启用"; primary: true; onClicked: editor.apply(false) }
+        Tool { label: "取消"; selected: true; onClicked: editor.close() }
+        Tool { label: "应用并启用"; primary: true; onClicked: editor.apply(false) }
     }
 }

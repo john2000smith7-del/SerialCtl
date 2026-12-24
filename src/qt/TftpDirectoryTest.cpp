@@ -41,6 +41,8 @@ int main(int argc,char** argv) {
     panel.inspect(dir.filePath("missing"));
     CHECK(ready(panel) && !panel.directory()["error"].toString().isEmpty());
     panel.inspect({});
-    CHECK(panel.directory().isEmpty() && !panel.listening() && !panel.busy());
-    qInfo()<<"PASS TFTP browse, stale response, regular files, size, empty and missing directory";
+    CHECK(panel.directory().isEmpty() && !panel.listening() && !panel.busy() && panel.error().isEmpty());
+    panel.start("relative", "127.0.0.1", 69);
+    CHECK(!panel.error().isEmpty() && !panel.listening());
+    qInfo()<<"PASS TFTP browse, stale response, regular files, size, empty, error separation and missing directory";
 }

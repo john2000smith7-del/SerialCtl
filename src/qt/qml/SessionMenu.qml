@@ -1,20 +1,22 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
+import SerialCtl 1.0
 
 Popup {
     id: menu
     parent: Overlay.overlay
     modal: true
     focus: true
-    padding: 8
+    padding: operation ? theme.dialogPadding : theme.menuPadding
     width: operation ? Math.min(390,root.width-24) : 182
-    height: operation ? 174 : 190
+    height: operation ? 186 : 190
     Overlay.modal: Rectangle { color: "transparent" }
-    background: Rectangle { radius: 12; color: theme.panel; border.color: theme.border }
+    background: RoundedBox { radius: theme.cardRadius; color: theme.panel; borderWidth: theme.hairline; borderColor: theme.border }
     property var owner: null
     property var info: ({})
     property bool powerTarget: false
     property bool aiTarget: false
+    property bool boardTarget: false
     property var groupPower: ({})
     property var groupAi: ({})
     property string operation: ""
@@ -24,8 +26,8 @@ Popup {
         (boardTest.fullRun || boardTest.state.running===true) &&
         (operation==="all" || (!powerTarget && !aiTarget && owner && owner===boardTest.target))
     function place(point) {
-        x=Math.max(8,Math.min(point.x,root.width-width-8))
-        y=Math.max(8,Math.min(point.y,root.height-height-8))
+        x=theme.snap(Math.max(8,Math.min(point.x,root.width-width-8)))
+        y=theme.snap(Math.max(8,Math.min(point.y,root.height-height-8)))
     }
     function move(step) {
         let next=step>0 ? -1 : choices.count
@@ -38,11 +40,20 @@ Popup {
             }
         }
     }
-    function present(item,point,isAi) {
+    function present(item,point,isAi,isBoard) {
         owner=item
-        aiTarget=!!isAi
-        powerTarget=!item && !aiTarget
-        info=aiTarget ? aiCards.cardInfo(item) : powerTarget ? powerController.card : sessions.cardInfo(item)
+        boardTarget=!!isBoard
+        aiTarget=!!isAi && !boardTarget
+        powerTarget=!item && !aiTarget && !boardTarget
+        info=boardTarget ? ({
+            stamp: "board:" + (root.boardAlias || "") + ":" + (!!boardTest.state.running),
+            address: "板卡测试",
+            alias: root.boardAlias || "",
+            close: !boardTest.pending && !boardTest.state.running && !boardTest.fullRun,
+            disconnect: false,
+            reconnect: false,
+            rename: !boardTest.pending && !boardTest.state.running && !boardTest.fullRun
+        }) : aiTarget ? aiCards.cardInfo(item) : powerTarget ? powerController.card : sessions.cardInfo(item)
         if (!info.stamp) return
         error=operation=""
         place(point)
@@ -86,6 +97,20 @@ Popup {
     }
     function apply(confirmed) {
         if (blocked) { close(); statusPopup.show("板卡测试正在使用连接"); return }
+        if (boardTarget) {
+            if (operation === "rename") {
+                const trimmed = name.text.trim()
+                if (trimmed.length > 64 || /[\x00-\x1f\x7f]/.test(trimmed)) { error = "名称最多 64 个字符，不能包含控制字符"; return }
+                root.boardAlias = trimmed
+                close()
+                return
+            }
+            if (operation === "close") {
+                if (!boardTest.pending && !boardTest.state.running && !boardTest.fullRun) root.boardVisited = root.boardVisible = false
+                close()
+                return
+            }
+        }
         const failure=operation==="all" ? applyGroup(confirmed) : aiTarget ? aiCards.cardAction(owner,info.stamp,operation,name.text) : powerTarget ?
               powerController.cardAction(info.stamp,operation,name.text) :
               sessions.cardAction(owner,info.stamp,operation,name.text,confirmed)
@@ -93,7 +118,7 @@ Popup {
         close()
         if (failure) statusPopup.show(failure)
     }
-    onClosed: { owner=null; powerTarget=aiTarget=false; groupPower=groupAi=info=({}); name.clear(); error=operation="" }
+    onClosed: { owner=null; powerTarget=aiTarget=boardTarget=false; groupPower=groupAi=info=({}); name.clear(); error=operation="" }
     Column {
         id: actions
         Keys.onDownPressed: menu.move(1)
@@ -122,7 +147,7 @@ Popup {
         visible: !!menu.operation
         anchors.fill: parent
         Text {
-            x: 10; y: 4; color: theme.ink; font.pixelSize: 17
+            x: 10; y: 4; color: theme.ink; font: titleFont
             text: menu.operation==="rename" ? "重命名连接卡片" : "确认中断文件传输"
         }
         Text {
@@ -135,7 +160,8 @@ Popup {
             x: 10; y: 57; height: 34; width: parent.width-20
             maximumLength: 64; selectByMouse: true; color: theme.ink
             placeholderText: "留空恢复默认名称"; placeholderTextColor: theme.muted
-            background: Rectangle { color: theme.field; radius: 7; border.color: theme.accent }
+            hoverEnabled: true
+            background: RoundedBox { color: theme.field; radius: theme.fieldRadius; borderWidth: theme.hairline; borderColor: name.activeFocus ? theme.accent : (name.hovered ? theme.borderHover : theme.border) }
             onAccepted: menu.apply(true)
         }
         Text {
@@ -145,9 +171,9 @@ Popup {
         }
         Row {
             anchors.right: parent.right; anchors.bottom: parent.bottom; spacing: 8
-            Tool { id: cancel; width: 80; label: "取消"; onClicked: menu.close() }
+            Tool { id: cancel; selected: true; label: "取消"; onClicked: menu.close() }
             Tool {
-                width: 116; primary: true
+                primary: true
                 label: menu.operation==="rename" ? "保存" : menu.operation==="close" ? "确认关闭" :
                        menu.operation==="all" ? "全部断开" : "确认断开"
                 onClicked: menu.apply(true)

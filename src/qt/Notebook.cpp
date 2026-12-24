@@ -171,4 +171,24 @@ bool Notebook::exportFile(const QUrl& file) {
     if (!document(file.toLocalFile(), text_, true)) return false;
     return report(tr("命令笔记已导出"), true);
 }
+
+int Notebook::remarkColumn(const QString& line) const {
+#ifdef Q_OS_WIN
+    const std::wstring w = line.toStdWString();
+    const size_t pos = FindCommandRemark(w);
+    return pos == std::wstring_view::npos ? -1 : int(pos);
+#else
+    Q_UNUSED(line);
+    return -1;
+#endif
+}
+
+bool Notebook::lineRunnable(const QString& line) const {
+#ifdef Q_OS_WIN
+    const std::wstring w = line.toStdWString();
+    return !CommandLineText(w, {0, w.size(), w.size()}).empty();
+#else
+    return !line.trimmed().isEmpty();
+#endif
+}
 }

@@ -28,6 +28,8 @@ public:
     QString historyError() const { return historyError_; }
     Q_INVOKABLE QVariantList projectSources(const QVariantMap& profile) const;
     Q_INVOKABLE QObject* projectSource(const QVariantMap& profile,const QString& key) const;
+    Q_INVOKABLE QVariantList sshProjectSources() const;
+    Q_INVOKABLE QObject* sshProjectSource(const QString& key) const;
     Q_INVOKABLE void refreshHistory();
     Q_INVOKABLE void forget(int index);
     Q_INVOKABLE void openSsh(const QString& host, int port, const QString& user, const QString& password,
@@ -37,6 +39,8 @@ public:
     bool discovering() const { return discovery_ != nullptr; }
     Q_INVOKABLE void discoverShared(const QString& address);
     Q_INVOKABLE bool openShared(const QString& address, int index, bool all, int encoding, int ending, bool echo);
+    TerminalSession* openSharedByParams(const QString& host, int port, const QString& remoteCom,
+                                        const QString& instance, int encoding = 3, int ending = 0, bool echo = false);
     QStringList ports() const { return labels_; }
     QStringList portNames() const { return names_; }
     bool scanning() const { return scanning_; }
@@ -44,6 +48,8 @@ public:
     Q_INVOKABLE void refreshPorts();
     Q_INVOKABLE bool openSerial(int index, int baud, int bits, int parity, int stop, int flow,
                                 int encoding = 0, int ending = 0, bool echo = false);
+    TerminalSession* openSerialByName(const QString& portName, int baud, int bits, int parity, int stop, int flow,
+                                      int encoding = 3, int ending = 0, bool echo = false);
     int rowCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : items_.size(); }
     enum { UnreadRole=Qt::UserRole+1, AliasRole };
     QHash<int, QByteArray> roleNames() const override {
@@ -53,7 +59,7 @@ public:
     TerminalSession* current() { return items_.value(selected_, &empty_); }
     int selected() const { return selected_; }
     bool busy() const;
-    bool updateIdle() const;
+    bool updateIdle(bool allowBackgroundSharing = false) const;
     QVariantList monitorTargets() const {
         QVariantList result{QVariantMap{{"label",tr("选择实时终端…")},{"target",QVariant::fromValue(static_cast<QObject*>(nullptr))}}};
         for (auto* item:items_) if (item->connected())
@@ -78,7 +84,7 @@ signals:
     void challenge(TerminalSession* session, const QString& previous, const QString& next);
     void currentChanged();
     void availabilityChanged();
-    void passwordNeeded(QObject* target,QString server,int port,QString user,bool save,QString reason);
+    void passwordNeeded(QObject* target, QString serverHost, int serverPort, QString serverUser, bool savePassword, QString reason);
 private:
     QSettings* settings_;
     QString alias(TerminalSession* item) const;

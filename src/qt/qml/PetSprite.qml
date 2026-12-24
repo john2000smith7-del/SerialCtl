@@ -1,4 +1,5 @@
 import QtQuick 2.15
+import SerialCtl 1.0
 
 Item {
     id: sprite
@@ -6,11 +7,11 @@ Item {
     property int side: 180
     property bool floating: false
     readonly property bool interacting: pointer.containsMouse || pointer.pressed
-    Rectangle {
+    RoundedBox {
         width: parent.width
-        height: 28; radius: 12
+        height: 28; radius: theme.cardRadius
         visible: !!label.text
-        color: theme.panel; border.color: theme.border
+        color: theme.panel; borderWidth: theme.hairline; borderColor: theme.border
         Text {
             id: label
             anchors.centerIn: parent

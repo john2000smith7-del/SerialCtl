@@ -78,7 +78,7 @@ const std::vector<McpToolDefinition>& McpProtocol::ToolDefinitions() {
                 {"command", {{"type", "string"}, {"description", "Initial command or empty for interactive shell"}}}
             }}
         }},
-        {"session.switch", "Switch active session tab in GUI", {
+        {"session.switch", "Switch active session card in the left sidebar (WARNING: during AI multi-terminal debugging, ALWAYS use ai.select_terminal instead so the user stays in the AI pane)", {
             {"type", "object"}, {"properties", {
                 {"sessionId", {{"type", "string"}, {"description", "Session ID, e.g. session-1"}}}
             }}, {"required", {"sessionId"}}
@@ -172,12 +172,28 @@ const std::vector<McpToolDefinition>& McpProtocol::ToolDefinitions() {
             }}, {"required", {"sessionId"}}
         }},
 
-        // --- U-Boot Interrupt ---
-        {"boot.enter", "Trigger U-Boot / bootloader interrupt sequence", {
+        // --- Local Windows CMD / PowerShell Execution (No Terminal Card Required) ---
+        {"cmd.exec", "Execute a single-line Windows command via cmd.exe directly on the local PC without requiring an open CMD card or active local workspace (respects MCP read-only mode, bounded timeout and output)", {
+            {"type", "object"}, {"properties", {
+                {"command", {{"type", "string"}, {"minLength", 1}, {"maxLength", 4096}, {"description", "Single-line Windows command executed via cmd.exe (e.g. wsl.exe, docker, compiler, dir)"}}},
+                {"cwd", {{"type", "string"}, {"description", "Optional local Windows working directory (defaults to active local workspace or user home)"}}},
+                {"timeoutMs", {{"type", "integer"}, {"minimum", 100}, {"maximum", 120000}, {"description", "Timeout in milliseconds (default 30000, max 120000)"}}}
+            }}, {"required", {"command"}}
+        }},
+        {"ps.exec", "Execute a Windows PowerShell command or script directly on the local PC without requiring an open terminal card or active local workspace (Win7 PS 2.0+ and Win10/11 compatible; respects MCP read-only mode, bounded timeout and output)", {
+            {"type", "object"}, {"properties", {
+                {"command", {{"type", "string"}, {"minLength", 1}, {"maxLength", 8192}, {"description", "PowerShell command or multi-line script executed via powershell.exe -EncodedCommand"}}},
+                {"cwd", {{"type", "string"}, {"description", "Optional local Windows working directory (defaults to active local workspace or user home)"}}},
+                {"timeoutMs", {{"type", "integer"}, {"minimum", 100}, {"maximum", 120000}, {"description", "Timeout in milliseconds (default 30000, max 120000)"}}}
+            }}, {"required", {"command"}}
+        }},
+
+        // --- U-Boot & UEFI Interrupt ---
+        {"boot.enter", "Trigger U-Boot or UEFI bootloader interrupt sequence", {
             {"type", "object"}, {"properties", {
                 {"sessionId", {{"type", "string"}, {"description", "Session ID"}}},
-                {"preset", {{"type", "string"}, {"description", "Boot preset name, e.g. 'uboot'"}}},
-                {"timeoutSeconds", {{"type", "integer"}, {"description", "Timeout in seconds (1..120)"}}}
+                {"preset", {{"type", "string"}, {"description", "Boot preset: uboot_stop, uboot_ctrl_c, phytium_uefi_f2, uefi_f2, uefi_f10, uefi_f12, uefi_del, uefi_esc"}}},
+                {"timeoutSeconds", {{"type", "integer"}, {"description", "Timeout in seconds (0..120)"}}}
             }}, {"required", {"sessionId"}}
         }},
         {"boot.stop", "Stop active U-Boot interrupt polling sequence", {
@@ -273,7 +289,8 @@ const std::vector<McpToolDefinition>& McpProtocol::ToolDefinitions() {
             {"type", "object"}, {"properties", {
                 {"sessionId", {{"type", "string"}, {"description", "Optional SSH session ID"}}},
                 {"remotePath", {{"type", "string"}, {"description", "Target path to delete"}}},
-                {"confirm", {{"type", "boolean"}, {"description", "Explicit confirmation"}}}
+                {"confirm", {{"type", "boolean"}, {"description", "Explicit confirmation"}}},
+                {"directory", {{"type", "boolean"}, {"description", "Set true when deleting a directory"}}}
             }}, {"required", {"remotePath", "confirm"}}
         }},
         {"sftp.chmod", "Change remote file permissions", {
@@ -303,10 +320,13 @@ const std::vector<McpToolDefinition>& McpProtocol::ToolDefinitions() {
             }}, {"required", {"remotePath", "localPath"}}
         }},
         {"sftp.transfers", "List active SFTP transfer jobs", {
-            {"type", "object"}, {"properties", Json::object()}
+            {"type", "object"}, {"properties", {
+                {"sessionId", {{"type", "string"}, {"description", "Optional SSH session ID"}}}
+            }}
         }},
         {"sftp.cancel_transfer", "Cancel an SFTP transfer job", {
             {"type", "object"}, {"properties", {
+                {"sessionId", {{"type", "string"}, {"description", "Optional SSH session ID"}}},
                 {"transferId", {{"type", "integer"}, {"description", "Transfer job ID"}}}
             }}, {"required", {"transferId"}}
         }},
@@ -318,7 +338,9 @@ const std::vector<McpToolDefinition>& McpProtocol::ToolDefinitions() {
             }}, {"required", {"transferId"}}
         }},
         {"sftp.clear_transfers", "Clear completed SFTP transfers from queue", {
-            {"type", "object"}, {"properties", Json::object()}
+            {"type", "object"}, {"properties", {
+                {"sessionId", {{"type", "string"}, {"description", "Optional SSH session ID"}}}
+            }}
         }},
 
         // --- Xfer ---
@@ -404,6 +426,17 @@ const std::vector<McpToolDefinition>& McpProtocol::ToolDefinitions() {
                 {"sessionId", {{"type", "string"}, {"description", "Session ID"}}}
             }}
         }},
+        {"log.start", "Start continuous logging on a connected session to an absolute local file path (survives disconnect/reconnect)", {
+            {"type", "object"}, {"properties", {
+                {"sessionId", {{"type", "string"}, {"description", "Optional Session ID (defaults to active session)"}}},
+                {"filePath", {{"type", "string"}, {"description", "Absolute local destination file path for continuous log"}}}
+            }}, {"required", {"filePath"}}
+        }},
+        {"log.stop", "Stop continuous logging on a session", {
+            {"type", "object"}, {"properties", {
+                {"sessionId", {{"type", "string"}, {"description", "Optional Session ID (defaults to active session)"}}}
+            }}
+        }},
         {"log.export", "Export session log to file", {
             {"type", "object"}, {"properties", {
                 {"path", {{"type", "string"}, {"description", "Destination file path"}}},
@@ -433,8 +466,25 @@ const std::vector<McpToolDefinition>& McpProtocol::ToolDefinitions() {
         }},
 
         // --- Built-in AI ---
-        {"ai.status", "Query built-in AI assistant status", {
+        {"ai.status", "Query built-in AI assistant status and currently selected AI live terminal", {
             {"type", "object"}, {"properties", Json::object()}
+        }},
+        {"ai.list_terminals", "List connected terminal sessions available in the AI right-side live terminal selector and show which one is currently selected", {
+            {"type", "object"}, {"properties", {
+                {"cardIndex", {{"type", "integer"}, {"minimum", 0}, {"description", "Optional AI card index (defaults to current AI card)"}}}
+            }}
+        }},
+        {"ai.select_terminal", "Switch the right-side live terminal shown in the AI pane without switching the left-side active session card, and bind it as the active terminal for this AI turn", {
+            {"type", "object"}, {"properties", {
+                {"sessionId", {{"type", "string"}, {"description", "Target connected session ID (e.g. 'session-1'), or empty string to clear selection"}}},
+                {"cardIndex", {{"type", "integer"}, {"minimum", 0}, {"description", "Optional AI card index (defaults to current AI card)"}}}
+            }}, {"required", {"sessionId"}}
+        }},
+        {"ai.switch_tab", "Switch the AI right-side panel tab between terminal, changes, and executions", {
+            {"type", "object"}, {"properties", {
+                {"tab", {{"type", "string"}, {"enum", {"terminal", "changes", "executions"}}, {"description", "Right-side AI panel tab"}}},
+                {"cardIndex", {{"type", "integer"}, {"minimum", 0}, {"description", "Optional AI card index (defaults to current AI card)"}}}
+            }}, {"required", {"tab"}}
         }},
         {"ai.workspace", "Get AI workspace instructions and context", {
             {"type", "object"}, {"properties", Json::object()}
@@ -538,6 +588,11 @@ const std::vector<McpToolDefinition>& McpProtocol::ToolDefinitions() {
 }
 
 Json McpProtocol::HandleInitialize(const Json& id) {
+#ifdef SERIALCTL_APP_VERSION
+    constexpr const char* kMcpAppVersion = SERIALCTL_APP_VERSION;
+#else
+    constexpr const char* kMcpAppVersion = "3.0.0";
+#endif
     return MakeSuccessResponse(id, {
         {"protocolVersion", "2025-03-26"},
         {"capabilities", {
@@ -545,7 +600,7 @@ Json McpProtocol::HandleInitialize(const Json& id) {
         }},
         {"serverInfo", {
             {"name", "serialctl-mcp"},
-            {"version", "2.0.20"}
+            {"version", kMcpAppVersion}
         }}
     });
 }

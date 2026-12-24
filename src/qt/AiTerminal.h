@@ -47,6 +47,14 @@ public:
         connect(&timer_,&QTimer::timeout,this,[this]{ fail(tr("终端未及时确认，执行结果未知，不能自动重试")); });
     }
     void release() {
+        if (target_ && target_->connected() && session_ > 0) {
+            target_->deviceRequest({{"method", QStringLiteral("release")},
+                                    {"args", QJsonObject{{QStringLiteral("sessionId"), id()}}},
+                                    {"session", session_},
+                                    {"instance", instance_},
+                                    {"name", target_->address()},
+                                    {"noReply", true}});
+        }
         disconnect(receive_);
         disconnect(state_);
         disconnect(destroyed_);
@@ -55,14 +63,17 @@ public:
         fail(tr("终端授权已失效，不会转发给其他会话"));
     }
     QString id() const { return "session-"+QString::number(session_); }
+    TerminalSession* target() const { return target_; }
+    bool writable() const { return write_; }
     QString label() const {
         return target_ ? (write_ ? tr("读写 · ") : tr("只读 · "))+target_->address() : QString();
     }
-    void bind(TerminalSession* target,bool write) {
+    void bind(TerminalSession* target,bool write,int sessionId = 0) {
         release();
         if (!target || !target->connected()) return;
         target_=target;
-        ++session_;
+        if (sessionId > 0) session_ = sessionId;
+        else ++session_;
         write_=write;
         state_=connect(target,&TerminalSession::stateChanged,this,[this] {
             if (!target_ || !target_->connected()) { release(); emit revoked(); }
@@ -79,15 +90,21 @@ public:
                     args["after"]=data["cursor"];
                     frame_["args"]=args;
                 }
-                if (data["cursor"].toDouble()<=args["after"].toDouble() || data["lastOutputAgeMs"].toInt()<150) {
-                    poll_.start(100);
+                const bool hasNew = data["cursor"].toDouble() > args["after"].toDouble();
+                const int idleMs = data["lastOutputAgeMs"].toInt(0);
+                const bool promptReady = data["promptDetected"].toBool() && idleMs >= 150;
+                const bool bootEnded = data["bootEntered"].toBool() || data["bootState"].toString() == QStringLiteral("failed");
+                const bool largeStreamChunk = data["bytes"].toInt(0) >= 4096;
+                const bool settled = hasNew && (promptReady || idleMs >= 600 || largeStreamChunk);
+                if (!settled && !bootEnded) {
+                    poll_.start(120);
                     return;
                 }
             }
             reply(result,ok);
         });
     }
-    void dispatch(const QJsonObject& event) {
+    void dispatch(const QJsonObject& event, const QString& mismatchHint = {}) {
         auto request=event["requestId"];
         auto reject=[&](const QString& reason) {
             emit finished(request,QJsonObject{{"error",reason}},false);
@@ -98,21 +115,24 @@ public:
         if (!tool.startsWith("serialctl_") || !event["arguments"].isObject())
             return reject(tr("当前对话不支持此工具"));
         auto args=event["arguments"].toObject();
-        const bool read=method=="sessions" || method=="read" || method=="screen" || method=="observe";
-        if (!read && (!write_ || (method!="key" && method!="text" && method!="command")))
+        const bool read = method == "sessions" || method == "read" || method == "screen" ||
+                          method == "observe" || method == "boot_status";
+        const bool writeAllowed = method == "key" || method == "text" || method == "command" ||
+                                  method == "boot_enter" || method == "boot_stop" || method == "boot_arm";
+        if (!read && (!write_ || !writeAllowed))
             return reject(tr("本轮未授权此操作"));
         if (method!="sessions" && args["sessionId"].toString()!=id())
-            return reject(tr("请求的终端与本轮授权不符"));
+            return reject(mismatchHint.isEmpty() ? tr("请求的终端与本轮授权不符") : mismatchHint);
         if (waiting_) return reject(tr("上一条终端请求尚未确认"));
         pending_=request;
         waiting_=true;
         observing_=method=="observe";
-        const int duration=observing_ ? 1000*qBound(1,args["seconds"].toInt(3),10) : 0;
+        const int duration=observing_ ? 1000*qBound(1,args["seconds"].toInt(5),60) : 0;
         if (observing_) {
             deadline_=QDeadlineTimer(duration);
             args["lines"]=500;
         }
-        timer_.start(duration+5000);
+        timer_.start(duration+8000);
         frame_={{"method",observing_ ? QStringLiteral("read") : method},{"args",args},{"write",write_},
                 {"session",session_},{"instance",instance_},{"name",target_->address()}};
         issue();

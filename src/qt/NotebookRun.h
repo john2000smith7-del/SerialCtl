@@ -15,8 +15,11 @@ namespace serialctl::qt {
 // next to its queue. Only the Qt UI owns the inter-step timer.
 class NotebookRun {
 public:
-    explicit NotebookRun(QueuedConnection& connection, bool cmd, const TextOptions& options, RawTrace& trace)
-        : connection_(connection), cmd_(cmd), options_(options), trace_(trace) {}
+    explicit NotebookRun(QueuedConnection& connection, bool cmd, const TextOptions& options, RawTrace& trace,
+                         std::function<void(const std::wstring&)> cmdEcho = {},
+                         std::function<void(const std::wstring&)> cmdDeviceEcho = {})
+        : connection_(connection), cmd_(cmd), options_(options), trace_(trace),
+          cmdEcho_(std::move(cmdEcho)), cmdDeviceEcho_(std::move(cmdDeviceEcho)) {}
     ~NotebookRun() { cancel(); }
     bool running() { return macro_.Running(); }
 
@@ -36,7 +39,7 @@ public:
         if (fingerprint == previous_ && now - previousAt_ < std::max<DWORD>(350, GetDoubleClickTime()))
             return done(L"已忽略重复提交");
         echo_ = options_.echo;
-        if (!macro_.BeginPlan(std::move(plan), Session, cmd_ ? connection_.InputCodePage() : options_.page, options_.suffix()))
+        if (!macro_.BeginPlan(std::move(plan), Session, cmd_ ? connection_.InputCodePage() : options_.effectivePage(), options_.suffix()))
             return done(L"无法建立发送计划");
         submitted_ = 0;
         round_ = repeat ? 1 : 0;
@@ -52,18 +55,29 @@ public:
         if (!macro_.Next(Session, connection_.IsConnected(), command))
             return interrupt(L"连接已变化");
         Bytes bytes;
+        std::wstring cmdEchoText;
         if (cmd_) {
-            bytes = cmdInput(command, connection_.InputCodePage());
+            const auto page = connection_.InputCodePage();
+            bytes = cmdInput(command, page);
             if (bytes.empty()) return interrupt(L"CMD 编码或命令长度无效");
+            cmdEchoText = MultiByteToWide(bytes.data(), bytes.size(), page);
         } else {
             if (!TextOptions::encode(command, macro_.CodePage(), bytes))
                 return interrupt(L"当前编码无法无损表示命令，未发送");
         }
         if (bytes.size() > options_.maxBytes)
             return interrupt(L"共享串口单次最多发送 65536 字节，未发送");
-        if (!connection_.SendConditional(bytes, error,
-                                        [permit = permit_] { return permit->load(); }))
+        bool acceptedCmd = false;
+        if (!connection_.SendObserved(bytes, error,
+                [&] {
+                    if (cmd_) {
+                        acceptedCmd = true;
+                        if (cmdEcho_) cmdEcho_(cmdEchoText);
+                    }
+                },
+                [permit = permit_] { return permit->load(); }))
             return interrupt(error);
+        if (acceptedCmd && cmdDeviceEcho_) cmdDeviceEcho_(cmdEchoText);
         trace_.record("TX", bytes);
         if (echo_) TextOptions::show(command);
         macro_.Accept();
@@ -109,6 +123,8 @@ private:
     bool cmd_;
     const TextOptions& options_;
     RawTrace& trace_;
+    std::function<void(const std::wstring&)> cmdEcho_;
+    std::function<void(const std::wstring&)> cmdDeviceEcho_;
     bool echo_ = false;
     CommandMacroController macro_;
     std::shared_ptr<std::atomic_bool> permit_;

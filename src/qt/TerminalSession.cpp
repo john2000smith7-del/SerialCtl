@@ -76,6 +76,8 @@ TerminalSession::TerminalSession(QObject* parent) : QObject(parent) {
     connect(&next_, &QTimer::timeout, this, [this] {
         if (connected_ && running_ && !stopping_) control(protocol::Next);
     });
+    flushTimer_.setSingleShot(true);
+    connect(&flushTimer_, &QTimer::timeout, this, &TerminalSession::flushOutput);
     connect(&host_, &QProcess::readyReadStandardOutput, this, &TerminalSession::readOutput);
     connect(&host_, &QProcess::readyReadStandardError, this, &TerminalSession::readStatus);
     connect(&host_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
@@ -83,6 +85,7 @@ TerminalSession::TerminalSession(QObject* parent) : QObject(parent) {
     });
     connect(&host_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [this] {
         readOutput();
+        flushOutput();
         readStatus();
         tracePending_ = traceStopping_ = false;
         trace_.stop();
@@ -160,13 +163,13 @@ QJsonObject TerminalSession::mcpSummary(int id) const {
             {"connected",connected_},{"remoteCom",mode==3 ? serialArgs_.value(3) : QString()},
             {"host",serial() ? serialArgs_.value(1) : cmd() ? QString() : hostName_},
             {"port",mode==3 ? serialArgs_.value(2).toInt() : cmd() || serial() ? 0 : port_},
-            {"codePage",int(codePage())}};
+            {"codePage",int(reportedCodePage())}};
 }
 
 QJsonObject TerminalSession::serialResource(const QString& id) const {
     return {{"id",id},{"kind","serial"},{"name",address_},{"com",serialArgs_.value(1)},
             {"friendlyName",address_},{"baudRate",serialArgs_.value(2).toInt()},
-            {"connected",true},{"xfer",true},{"codePage",int(codePage())},
+            {"connected",true},{"xfer",true},{"codePage",int(reportedCodePage())},
             {"operations",QJsonArray{"session.get","input","subscribe","unsubscribe","events"}}};
 }
 
@@ -211,11 +214,18 @@ bool TerminalSession::shareRequest(const QJsonObject& message) {
     return host_.write(frame) == frame.size();
 }
 
-void TerminalSession::connectSerial(const QStringList& settings, const QString& label, bool shared) {
+void TerminalSession::connectSerial(const QStringList& settings, const QString& label, bool shared,
+                                    int encoding, int ending, bool echo) {
     if (connected_ || connecting_ || settings.size() != (shared ? 4 : 6)) return;
     user_.clear();
     serialArgs_ = QStringList{shared ? "--shared" : "--serial"} + settings;
     cmd_ = false;
+    if (encoding >= 0 && encoding <= 3) {
+        encoding_ = encoding;
+        detectedEncoding_ = 0;
+    }
+    if (ending >= 0 && ending <= 3) ending_ = ending;
+    echo_ = echo;
     address_ = label;
     start();
 }
@@ -293,7 +303,8 @@ void TerminalSession::start(const QString& password) {
     }
 #endif
     ++connectionEpoch_;
-    draft_ = {};
+    if (cmd_) draft_ = {};
+    else draft_.Clear();
     deferred_.clear();
     pendingInput_.reset();
     status_ = tr("正在连接");
@@ -331,6 +342,8 @@ void TerminalSession::launch(QProcess& process, const QStringList& args) {
 }
 
 void TerminalSession::finish(const QString& reason) {
+    flushOutput();
+    bootInterruptActive_ = false;
     boardRun_.clear();
     verifying_ = false;
     poll_.stop();
@@ -444,6 +457,32 @@ void TerminalSession::browseProject(const QString& path) {
     });
 }
 
+void TerminalSession::createProjectDirectory(const QString& parentPath, const QString& rawName) {
+    cancelProject();
+    const QString name = rawName.trimmed();
+    QString base = parentPath;
+    if (!ssh() || !connected_ || !directories::valid(base) || name.isEmpty() || name == "." || name == ".." ||
+        name.contains('/') || name.contains('\\') || name.toUtf8().size() > 255) {
+        return emit projectDirectoryCreated({}, tr("目录名称无效，不能包含路径分隔符或特殊字符"));
+    }
+    for (const QChar ch : name) {
+        if (ch.unicode() < 32 || ch.unicode() == 127)
+            return emit projectDirectoryCreated({}, tr("目录名称不能包含控制字符"));
+    }
+    while (base.size() > 1 && base.endsWith('/')) base.chop(1);
+    const QString fullPath = base == "/" ? ("/" + name) : (base + "/" + name);
+    if (!directories::valid(fullPath)) return emit projectDirectoryCreated({}, tr("目标路径超出长度限制"));
+    if (!++projectSerial_) ++projectSerial_;
+    projectToken_ = projectSerial_;
+    projectCreatePath_ = fullPath;
+    fileAction({{"op","projectMkdir"},{"token",projectToken_},{"target",fullPath}});
+    QTimer::singleShot(12000, this, [this, token = projectToken_] {
+        if (token != projectToken_) return;
+        cancelProject();
+        emit projectDirectoryCreated(projectCreatePath_, tr("创建 SFTP 目录超时"));
+    });
+}
+
 void TerminalSession::fileAction(QVariantMap request) {
     if (!ssh() || !connected_) return;
     if (!request.contains("path")) request.insert("path", sftp_.value("path", "."));
@@ -487,8 +526,16 @@ void TerminalSession::readStatus() {
             emit keywordMessage(QJsonDocument::fromJson(line.mid(8)).object());
         } else if (localSerial() && connected_ && line.startsWith("SHARE ")) {
             auto msg = QJsonDocument::fromJson(line.mid(6)).object();
-            if (msg.contains("event")) msg["codePage"] = int(codePage());
+            if (msg.contains("event")) msg["codePage"] = int(reportedCodePage());
             emit shareMessage(msg);
+        } else if (serial() && connected_ && line.startsWith("BOOT ")) {
+            bootInterruptActive_ = line.mid(5).toInt() != 0;
+        } else if (serial() && connected_ && line.startsWith("ENCODING ")) {
+            const int next = line.mid(9).toInt() == 936 ? 1 : 0;
+            if (detectedEncoding_ != next) {
+                detectedEncoding_ = next;
+                emit stateChanged();
+            }
         } else if (tracePending_ && line.startsWith("TRACE ")) {
             trace_.append(line.mid(6) + "\r\n");
         } else if (tracePending_ && line == "TRACE_END") {
@@ -511,6 +558,12 @@ void TerminalSession::readStatus() {
                 continue;
             }
             projectToken_=0;
+            if (reply.contains("created")) {
+                emit projectDirectoryCreated(projectCreatePath_, reply["created"].toBool()
+                    ? QString()
+                    : reply["error"].toString(tr("创建目录失败")));
+                continue;
+            }
             const auto path=reply["path"].toString();
             if (!directories::valid(path) || !reply["children"].isArray())
                 emit projectResult({}, {}, reply["error"].toString(tr("目录响应无效")));
@@ -603,6 +656,7 @@ void TerminalSession::readStatus() {
 }
 
 void TerminalSession::clearScreen() {
+    flushOutput();
     model_.ClearCurrentScreen();
     emit modelChanged();
 }
@@ -623,6 +677,7 @@ void TerminalSession::stopTrace() {
 
 bool TerminalSession::startLog(const QString& path) {
     if (!connected_ || logging()) return false;
+    flushOutput();
     auto initial = QString::fromStdWString(model_.PlainText(true)).toUtf8();
     if (!initial.isEmpty() && !model_.CursorColumn()) initial.append("\r\n");
     return log_.start(path, initial);
@@ -671,6 +726,7 @@ void TerminalSession::cancelExport() {
 
 bool TerminalSession::exportLog(const QString& path,bool timestamps) {
     if (exporting()) return false;
+    flushOutput();
     const auto key=ContinuousLog::reserveExport(path);
     if (key.isEmpty()) return false;
     auto job=export_=std::make_shared<Export>();
@@ -722,6 +778,21 @@ void TerminalSession::observeDirectory() {
 void TerminalSession::readOutput() {
     const QByteArray bytes = host_.readAllStandardOutput();
     if (bytes.isEmpty() || (!connected_ && !connecting_)) return;
+    pendingOutput_.append(bytes);
+    if (!lastFlush_.isValid() || lastFlush_.elapsed() >= 16 || pendingOutput_.size() >= 65536) {
+        flushOutput();
+    } else if (!flushTimer_.isActive()) {
+        flushTimer_.start(16);
+    }
+}
+
+void TerminalSession::flushOutput() {
+    flushTimer_.stop();
+    if (pendingOutput_.isEmpty()) return;
+    QByteArray bytes;
+    bytes.swap(pendingOutput_);
+    lastFlush_.restart();
+    if (!decoder_) return;
     const auto result = model_.Feed(decoder_->toUnicode(bytes).toStdWString(),
                                     QTime::currentTime().toString("hh:mm:ss.zzz").toStdWString());
     if (logging() && !result.logText.empty())
@@ -731,6 +802,7 @@ void TerminalSession::readOutput() {
         if (sftp_.contains("loaded") && !observe_.isActive()) observe_.start(100);
     }
     if (!cmd_ && !result.response.empty()) send(QByteArray::fromStdString(result.response));
+    if (!cmd_ && model_.AlternateScreen() && !draft_.Text().empty()) draft_.Clear();
     emit modelChanged();
 }
 
@@ -785,8 +857,122 @@ void TerminalSession::submitCmd(CmdLineEditor::PastePlan plan) {
     if (host_.write(frame) == frame.size()) pendingInput_ = std::move(plan);
 }
 
+void TerminalSession::setLineEditor(bool enabled) {
+    if (testHelperLineEditor_ == enabled) return;
+    testHelperLineEditor_ = enabled;
+    if (!cmd_ && !draft_.Text().empty()) {
+        draft_.Clear();
+        emit modelChanged();
+    }
+    emit stateChanged();
+}
+
+bool TerminalSession::isPasswordPrompt() const {
+    const QString line = QString::fromStdWString(model_.CurrentLineText()).trimmed().toLower();
+    return line.contains(QStringLiteral("password")) ||
+           line.contains(QStringLiteral("passphrase")) ||
+           line.contains(QStringLiteral("密码"));
+}
+
 void TerminalSession::insertCmd(const QString& text) {
     cmdKey(0, text, {});
+}
+
+void TerminalSession::insertLineEditor(const QString& text) {
+    if (cmd_) return insertCmd(text);
+    lineEditorKey(0, text, {});
+}
+
+void TerminalSession::lineEditorKey(int key, const QString& text, Qt::KeyboardModifiers flags) {
+    if (cmd_) return cmdKey(key, text, flags);
+    if (!connected_ || !lineEditorActive()) return;
+    if (key == Qt::Key_C && flags == Qt::ControlModifier) {
+        draft_.Clear();
+        stopSelection();
+        send(QByteArray(1, '\x03'));
+        emit modelChanged();
+        return;
+    }
+    if (flags == Qt::ControlModifier) {
+        if (key == Qt::Key_D) { draft_.Clear(); send(QByteArray(1, '\x04')); emit modelChanged(); return; }
+        if (key == Qt::Key_Z) { draft_.Clear(); send(QByteArray(1, '\x1a')); emit modelChanged(); return; }
+        if (key == Qt::Key_Backslash) { draft_.Clear(); send(QByteArray(1, '\x1c')); emit modelChanged(); return; }
+        return;
+    }
+    if (running_ || (flags & Qt::AltModifier)) return;
+    if (text.size() > 65536) {
+        status_ = tr("粘贴内容过长，未发送");
+        emit stateChanged();
+        return;
+    }
+    static const QByteArray endings[] = {"\r", "\n", "\r\n", ""};
+    const QByteArray eol = endings[ending()];
+    using Key = CmdLineEditor::Key;
+    switch (key) {
+    case Qt::Key_Return:
+    case Qt::Key_Enter: {
+        if (draft_.Text().empty()) {
+            sendEnter();
+            return;
+        }
+        const std::wstring line = draft_.Text();
+        draft_.Submitted();
+        emit modelChanged();
+        QByteArray out = QString::fromStdWString(line).toUtf8();
+        out.append(eol);
+        if (!out.isEmpty()) sendText(out);
+        return;
+    }
+    case Qt::Key_Tab:
+        if (draft_.Text().empty()) {
+            send(QByteArray(1, '\t'));
+            return;
+        }
+        return;
+    case Qt::Key_Escape:
+        if (draft_.Text().empty()) {
+            send(QByteArray(1, '\x1b'));
+            return;
+        }
+        draft_.Clear();
+        break;
+    case Qt::Key_Left: draft_.Edit(Key::Left); break;
+    case Qt::Key_Right: draft_.Edit(Key::Right); break;
+    case Qt::Key_Up: draft_.Edit(Key::Up); break;
+    case Qt::Key_Down: draft_.Edit(Key::Down); break;
+    case Qt::Key_Home: draft_.Edit(Key::Home); break;
+    case Qt::Key_End: draft_.Edit(Key::End); break;
+    case Qt::Key_Backspace: draft_.Edit(Key::Backspace); break;
+    case Qt::Key_Delete: draft_.Edit(Key::Delete); break;
+    default: {
+        if (text.isEmpty()) return;
+        CmdLineEditor::PastePlan plan;
+        if (!draft_.PreparePaste(text.toStdWString(), plan)) {
+            status_ = tr("输入含控制字符或超长行，已保留草稿");
+            emit stateChanged();
+            return;
+        }
+        if (!plan.submitted.empty()) {
+            QString normalized = QString::fromStdWString(plan.submitted);
+            normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+            normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+            const QStringList lines = normalized.split(QLatin1Char('\n'));
+            QByteArray batch;
+            // plan.submitted always ends with a newline, so skip the empty element after the final '\n'.
+            for (int i = 0; i + 1 < lines.size(); ++i) {
+                batch.append(lines.at(i).toUtf8());
+                batch.append(eol);
+            }
+            draft_.CommitPaste(plan);
+            emit modelChanged();
+            if (!batch.isEmpty()) sendText(batch);
+            return;
+        }
+        draft_.CommitPaste(plan);
+        break;
+    }
+    }
+    emit modelChanged();
 }
 
 void TerminalSession::cmdKey(int key, const QString& text, Qt::KeyboardModifiers flags) {
@@ -842,8 +1028,9 @@ void TerminalSession::cmdKey(int key, const QString& text, Qt::KeyboardModifiers
 }
 
 bool TerminalSession::setTextOptions(int encoding, int ending, bool echo) {
-    if (running_ || pendingInput_ || encoding < 0 || encoding > (cmd_ ? 3 : 2) ||
+    if (running_ || pendingInput_ || encoding < 0 || encoding > ((cmd_ || serial()) ? 3 : 2) ||
         ending < 0 || ending > 3 || ((cmd_ || ssh()) && ending != this->ending())) return false;
+    if (encoding_ != encoding) detectedEncoding_ = 0;
     encoding_ = encoding;
     ending_ = ending;
     echo_ = !cmd_ && echo;
@@ -855,6 +1042,11 @@ bool TerminalSession::setTextOptions(int encoding, int ending, bool echo) {
 unsigned TerminalSession::codePage() const {
     static constexpr unsigned pages[] = {65001, 936, 20936, 0};
     return pages[encoding_];
+}
+
+unsigned TerminalSession::reportedCodePage() const {
+    if (encoding_ == 3 && serial()) return detectedEncoding_ == 1 ? 936u : 65001u;
+    return codePage();
 }
 
 void TerminalSession::sendOptions() {

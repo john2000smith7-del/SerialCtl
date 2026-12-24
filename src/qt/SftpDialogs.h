@@ -44,6 +44,12 @@ public:
         return QFileDialog::getSaveFileName(nullptr, tr("保存网络连接诊断"),
             "SerialCtl-network-diagnostics.json", tr("JSON 文件 (*.json)"));
     }
+    Q_INVOKABLE QString petPackDirectory() {
+        return QFileDialog::getExistingDirectory(nullptr, tr("选择宠物资源文件夹（含清单 JSON 或 PNG 图片）"));
+    }
+    Q_INVOKABLE QStringList petPackImages() {
+        return QFileDialog::getOpenFileNames(nullptr, tr("选择宠物 PNG 图片"), {}, tr("PNG 图片 (*.png)"));
+    }
 
     Q_INVOKABLE QString serialFile(bool receive) {
         if (!receive) return QFileDialog::getOpenFileName(nullptr, tr("选择发送文件"));

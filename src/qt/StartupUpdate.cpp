@@ -105,6 +105,7 @@ void StartupUpdate::install() {
         emit notice(tr("请先保存命令笔记，并关闭活动连接、服务和任务，再更新重启。"));
         return;
     }
+    if (beforeInstall) beforeInstall();
     std::wstring error;
     if (update::LaunchUpdateWorker(stage_,version_,error)) {
         stage_.clear();

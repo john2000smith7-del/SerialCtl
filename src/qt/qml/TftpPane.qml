@@ -1,35 +1,43 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
+import SerialCtl 1.0
 
-Flickable {
+Item {
     id: pane
     clip: true
     readonly property var transfers: tftp.progress.transfers || []
     readonly property var files: tftp.directory.files || []
+    readonly property int minFileBoxHeight: 38
+    readonly property int minimumHeight: topFields.implicitHeight + 6 + minFileBoxHeight
     Timer {
         id: inspect; interval: 450
         onTriggered: if (!tftp.busy) tftp.inspect(folder.text)
     }
-    contentHeight: form.implicitHeight
-    boundsBehavior: Flickable.StopAtBounds
-    ScrollBar.vertical: ScrollBar {}
+    Connections {
+        target: tftp
+        function onChanged() {
+            if (tftp.error) statusPopup.show(tftp.error)
+        }
+    }
     Column {
-        id: form
-        width: pane.width
-        spacing: 8
+        id: topFields
+        width: parent.width
+        spacing: theme.rowGap
         Row {
             width: parent.width
-            spacing: 6
+            spacing: theme.rowGap
             enabled: !tftp.busy
             ConnectionField {
                 id: folder
-                width: parent.width - 34
-                label: "下载目录"
+                width: parent.width - 36
+                label: "工作目录"
+                elideMiddle: true
                 onTextChanged: {
                     tftp.inspect("")
                     inspect.restart()
                 }
                 input.placeholderText: "选择专用目录"
+                AppToolTip { visible: folder.input.hovered && !folder.input.activeFocus && !!folder.text; text: folder.text }
             }
             Tool {
                 y: 24; width: 28; height: 28; glyph: 16; hint: "选择本地 TFTP 目录"
@@ -41,20 +49,25 @@ Flickable {
         }
         Row {
             width: parent.width
-            spacing: 8
+            spacing: theme.rowGap
             enabled: !tftp.busy
             ConnectionChoice {
                 id: ip
                 width: parent.width - 88
                 label: "本机 IPv4"
-                model: ["127.0.0.1"]
-                input.editable: true
-                input.inputMethodHints: Qt.ImhFormattedNumbersOnly
+                model: tftp.interfaces()
+                index: 0
+                Component.onCompleted: {
+                    const list = tftp.interfaces()
+                    model = list
+                    index = 0
+                }
                 onAboutToOpen: {
-                    const typed = input.editText
-                    model = tftp.interfaces()
-                    index = model.indexOf(typed)
-                    input.editText = typed
+                    const current = input.currentText
+                    const list = tftp.interfaces()
+                    model = list
+                    const found = list.indexOf(current)
+                    index = found >= 0 ? found : 0
                 }
             }
             ConnectionField {
@@ -63,83 +76,126 @@ Flickable {
                 label: "UDP 端口"
                 text: "69"
                 input.validator: IntValidator { bottom: 1; top: 65535 }
-                input.leftPadding: 8
             }
         }
         Tool {
             width: parent.width
+            height: 32
             enabled: !tftp.busy || tftp.listening
             primary: !tftp.busy
             selected: tftp.listening
             ink: theme.danger
-            label: tftp.busy ? "停止服务" : "启动只读服务"
+            label: tftp.busy ? "停止服务" : "启动服务"
             onClicked: {
                 if (tftp.listening) tftp.stop()
-                else if (ip.input.editText.trim()==="127.0.0.1" || sftpDialogs.confirm("启动只读 TFTP？", "TFTP 无认证，请确认网卡和下载目录仅用于可信网络。"))
-                    tftp.start(folder.text, ip.input.editText, Number(port.text))
+                else tftp.start(folder.text, ip.input.currentText, Number(port.text))
             }
         }
-        Text {
-            width: parent.width
-            wrapMode: Text.Wrap
-            textFormat: Text.PlainText
-            color: tftp.listening ? theme.accent : theme.muted
-            text: tftp.status || "服务未启动"
-        }
         Column {
-            width: parent.width; spacing: 6; visible: tftp.listening
+            width: parent.width; spacing: 6
+            visible: tftp.listening && (tftp.progress.unknown || pane.transfers.length > 0)
             Text {
-                width: parent.width; color: theme.ink
-                text: tftp.progress.unknown ? "传输状态未知" : !tftp.progress.transfers ? "正在读取进度…" :
-                      pane.transfers.length ? pane.transfers.length+" 个传输进行中" : "等待下载"
+                width: parent.width; color: theme.muted; font.pixelSize: 13
+                visible: !!tftp.progress.unknown
+                text: "传输状态未知"
             }
             Repeater {
                 model: pane.transfers
                 Column {
-                    width: form.width; spacing: 4
+                    width: topFields.width; spacing: 4
                     Text {
                         width: parent.width; color: theme.ink; elide: Text.ElideMiddle
-                        textFormat: Text.PlainText; text: modelData.name || "下载中"
+                        textFormat: Text.PlainText; text: modelData.name || "传输中"
                     }
                     Rectangle {
-                        width: parent.width; height: 6; radius: 3; color: theme.border
+                        width: parent.width; height: 4; radius: 2; color: theme.border
                         Rectangle {
                             width: modelData.total ? parent.width*Math.min(1,modelData.sent/modelData.total) : 0
-                            height: 6; radius: 3; color: theme.accent
+                            height: 4; radius: 2; color: theme.accent
                         }
                     }
-                    Text { color: theme.muted; text: modelData.sent+" / "+(modelData.total || "—")+" 字节" }
+                    Text { color: theme.muted; font.pixelSize: 12; text: modelData.sent+" / "+(modelData.total || "—")+" 字节" }
                 }
             }
         }
         Row {
             width: parent.width
+            spacing: theme.rowGap
             Text {
-                width: parent.width-32; height: 32; verticalAlignment: Text.AlignVCenter
-                color: theme.ink; font.bold: true
+                width: parent.width - 36; height: 24; verticalAlignment: Text.AlignVCenter
+                color: theme.ink; font.weight: theme.titleWeight; font.pixelSize: 13
                 text: tftp.directory.loading ? "正在读取目录…" : "目录文件"+(tftp.directory.count!==undefined ? " · "+tftp.directory.count : "")
             }
             Tool {
-                glyph: 14; hint: "刷新目录文件列表"; enabled: !!folder.text && !tftp.directory.loading
+                width: 28; height: 24
+                glyph: 32; hint: "刷新目录文件列表"; enabled: !!folder.text && !tftp.directory.loading
                 onClicked: tftp.inspect(folder.text)
             }
         }
+    }
+    RoundedBox {
+        y: topFields.height + 6
+        width: parent.width
+        height: Math.max(pane.minFileBoxHeight, Math.floor(parent.height - y))
+        radius: theme.cardRadius
+        color: theme.field
+        borderWidth: theme.hairline
+        borderColor: theme.border
+        clip: true
         Text {
-            width: parent.width; color: tftp.directory.error ? theme.danger : theme.muted
-            wrapMode: Text.Wrap; textFormat: Text.PlainText; visible: !!text.length
-            text: tftp.directory.error || (tftp.directory.count>500 ? "仅预览前 500 项，下载范围仍为所选目录。" :
-                  tftp.directory.count===0 ? "目录中没有普通文件" : "")
+            anchors.centerIn: parent
+            width: parent.width - 16
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            font.pixelSize: 13
+            color: tftp.directory.error ? theme.danger : theme.muted
+            visible: pane.files.length === 0
+            text: tftp.directory.error ? tftp.directory.error :
+                  tftp.directory.loading ? "正在读取目录…" :
+                  tftp.directory.count === 0 ? "目录中没有普通文件" : "未选择目录"
         }
         ListView {
-            width: parent.width; height: Math.min(180,count*30); clip: true
+            id: fileList
+            anchors.fill: parent
+            anchors.margins: 4
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
             model: pane.files
-            ScrollBar.vertical: ScrollBar {}
-            delegate: Row {
-                width: form.width-10; height: 30; spacing: 6
-                Text { width: parent.width-118; color: theme.ink; textFormat: Text.PlainText
-                    elide: Text.ElideMiddle; text: modelData.name }
-                Text { width: 112; color: theme.muted; horizontalAlignment: Text.AlignRight
-                    text: modelData.size+" B"; elide: Text.ElideRight }
+            ScrollBar.vertical: AppScrollBar { id: listBar }
+            delegate: Rectangle {
+                width: fileList.width - (listBar.shown ? 12 : 0)
+                height: 28
+                radius: theme.itemRadius
+                color: rowArea.containsMouse ? theme.raised : "transparent"
+                Row {
+                    anchors.fill: parent
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 8
+                    spacing: 6
+                    Text {
+                        width: Math.max(60, parent.width - sizeText.width - 6)
+                        height: parent.height
+                        verticalAlignment: Text.AlignVCenter
+                        color: theme.ink
+                        font.pixelSize: 13
+                        textFormat: Text.PlainText
+                        elide: Text.ElideMiddle
+                        text: modelData.name
+                    }
+                    Text {
+                        id: sizeText
+                        width: Math.min(82, implicitWidth)
+                        height: parent.height
+                        verticalAlignment: Text.AlignVCenter
+                        color: theme.muted
+                        font.pixelSize: 12
+                        horizontalAlignment: Text.AlignRight
+                        text: modelData.size + " B"
+                        elide: Text.ElideRight
+                    }
+                }
+                MouseArea { id: rowArea; anchors.fill: parent; hoverEnabled: true }
             }
         }
     }

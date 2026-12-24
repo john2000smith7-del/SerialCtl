@@ -1,5 +1,7 @@
 #include "AiCards.h"
+#include "CodexProtocol.h"
 #include <QDebug>
+#include <set>
 #include <QImage>
 #include <QElapsedTimer>
 #include <QTemporaryDir>
@@ -28,6 +30,32 @@ int main(int argc,char** argv) {
     serialctl::qt::AiController ai(settings,pet);
     using namespace serialctl::qt::directories;
     CHECK(valid("/home/user/项目") && !valid("relative") && !valid("/one\ntwo"));
+    // Verify SSH Codex NewConversation & RestoreConversation both keep full read/write/exec defaults
+    // and expose all local workspace + remote SFTP + terminal dynamic tools.
+    {
+        for (auto op : {serialctl::ai::Operation::NewConversation, serialctl::ai::Operation::RestoreConversation}) {
+            const auto req = serialctl::ai::MakeRequest(op, 1, {{"conversationId", "t1"}, {"cwd", "/work"}});
+            const auto& params = req.at("params");
+            CHECK(params.value("sandbox", std::string()) == "danger-full-access");
+            CHECK(params.at("sandboxPolicy").value("type", std::string()) == "dangerFullAccess");
+            CHECK(params.value("approvalPolicy", std::string()) == "never");
+            const auto devInstr = params.value("developerInstructions", std::string());
+            CHECK(devInstr.find("mcp_workspace_*") != std::string::npos);
+            std::set<std::string> toolNames;
+            for (const auto& t : params.at("dynamicTools"))
+                toolNames.insert(t.value("name", std::string()));
+            for (const char* required : {
+                    "serialctl_read", "serialctl_command", "serialctl_observe",
+                    "mcp_workspace_info", "mcp_workspace_list", "mcp_workspace_search_text",
+                    "mcp_workspace_read_file", "mcp_workspace_write_file", "mcp_workspace_edit_file",
+                    "mcp_workspace_move", "mcp_workspace_delete", "mcp_workspace_exec",
+                    "mcp_sftp_list", "mcp_sftp_cd", "mcp_sftp_mkdir", "mcp_sftp_rename",
+                    "mcp_sftp_delete", "mcp_sftp_chmod", "mcp_sftp_upload", "mcp_sftp_download",
+                    "mcp_sftp_transfers", "mcp_sftp_cancel_transfer", "mcp_sftp_clear_transfers"}) {
+                CHECK(toolNames.count(required) == 1);
+            }
+        }
+    }
     const QJsonObject ls{{"entries",QJsonArray{
         QJsonObject{{"fileName","z"},{"isDirectory",true}},
         QJsonObject{{"fileName","file"},{"isDirectory",false}},
@@ -150,8 +178,25 @@ int main(int argc,char** argv) {
         AiCards cards(settings,pet);
         cards.setVisible(true);
         const QVariantMap profile{{"url",QString("http://127.0.0.1:%1/v1").arg(port)},{"mode",0}};
+        QObject* authFailedCard = nullptr;
+        QString authFailedMsg;
+        bool activeDuringAuthFailed = true;
+        QObject::connect(&cards, &AiCards::authFailed, [&](QObject* card, const QString& msg) {
+            authFailedCard = card;
+            authFailedMsg = msg;
+            auto* ctrl = qobject_cast<AiController*>(card);
+            activeDuringAuthFailed = !ctrl || ctrl->active();
+        });
         CHECK(cards.create(false));
         auto* one=qobject_cast<AiController*>(cards.current());
+        CHECK(cards.indexOf(one) == 0);
+        // Bad credential must trigger authFailed AFTER worker finishes (!active) so retry works on the same card.
+        one->open(profile, "wrong-secret");
+        CHECK(waitFor([&]{ return authFailedCard == one; }));
+        CHECK(!activeDuringAuthFailed && !authFailedMsg.isEmpty() && !one->connected() && one->canReconnect());
+        CHECK(cards.cardInfo(one).value("reconnect").toBool());
+        authFailedCard = nullptr;
+        authFailedMsg.clear();
         one->open(profile,"loopback-only");
         CHECK(cards.create(false));
         auto* two=qobject_cast<AiController*>(cards.current());
@@ -189,9 +234,14 @@ int main(int argc,char** argv) {
         CHECK(!cards.boardChat() && cards.count()==1 && cards.current()==two);
         cards.groupAction(true);
         CHECK(waitFor([&]{return !two->active();}) && cards.count()==1);
+        CHECK(two->canReconnect() && cards.cardInfo(two).value("reconnect").toBool());
+        authFailedCard = nullptr;
+        authFailedMsg.clear();
+        CHECK(cards.cardAction(two, stamp(two), "reconnect", {}).isEmpty());
+        CHECK(authFailedCard == two && !authFailedMsg.isEmpty() && !two->active());
         cards.groupAction(false);
         CHECK(cards.count()==0);
-        qInfo()<<"PASS concurrent AI helpers, isolated rows, shared history, unread, stale action, and board-card guards";
+        qInfo()<<"PASS concurrent AI helpers, isolated rows, shared history, unread, stale action, auth retry/reconnect, and board-card guards";
         return 0;
     }
     ai.open({{"url",QString("http://127.0.0.1:%1/v1").arg(port)},{"mode",0}},"loopback-only");
@@ -340,7 +390,9 @@ int main(int argc,char** argv) {
     CHECK(ai.recent().value(0)=="历史记录测试");
     ai.resumeRecent(0);
     CHECK(waitFor([&]{ return ai.current()==1 && !ai.busy(); }));
-    CHECK(ai.rowCount()==1 && ai.index(0).data(Qt::UserRole+1).toString().contains("没有此前的上下文"));
+    CHECK(ai.rowCount()>=2 &&
+          ai.index(ai.rowCount()-1).data(Qt::UserRole+1).toString().contains("没有此前的上下文") &&
+          ai.index(ai.rowCount()-2).data(Qt::UserRole+1).toString()=="image-pass");
     CHECK(ai.images().isEmpty() && ai.terminalLabel().isEmpty());
     CHECK(ai.editRecent(0,"",true) && !ai.recent().contains("历史记录测试"));
     auto root=dir.filePath("workspace");
@@ -362,16 +414,46 @@ int main(int argc,char** argv) {
             auto entry=ai.changes().last().toMap();
             CHECK(entry["path"].toString()=="result.txt" && entry["action"].toString()=="create");
             CHECK(entry["diff"].toString().contains("updated") && entry["addedLines"].toInt()>0);
+            CHECK(entry["fullText"].toString()=="updated");
+            auto* dm = qobject_cast<QAbstractItemModel*>(ai.displayModel());
+            CHECK(dm && dm->rowCount() == ai.displayItems().size() && dm->rowCount() >= 2);
+            int dmResets = 0;
+            QObject::connect(dm, &QAbstractItemModel::modelReset, [&]{ ++dmResets; });
             const int saved=ai.current();
             ai.select(0);
             CHECK(ai.changes().isEmpty());
+            CHECK(dmResets >= 1);
             ai.select(saved);
             CHECK(!ai.changes().isEmpty() && ai.turnChanges()==ai.changes());
             const auto previousChanges=ai.changes();
+            const int resetsBeforeTurn = dmResets;
             CHECK(ai.send("next turn without workspace","fixture","low"));
             CHECK(ai.turnChanges().isEmpty() && ai.changes()==previousChanges);
             CHECK(waitFor([&]{ return !ai.busy(); },18000));
+            CHECK(dmResets == resetsBeforeTurn);
+            CHECK(dm->rowCount() == ai.displayItems().size());
             CHECK(ai.turnChanges().isEmpty() && ai.changes()==previousChanges);
+        }
+        if (level==3) {
+            // Reconnect WITHOUT manually renaming first: verify searchRecent restores real conversation title
+            // (not raw timestamp) from AiHistoryStore, restores file Diffs + fullText, AND manual rename overrides it!
+            ai.close();
+            CHECK(waitFor([&]{ return !ai.active(); }));
+            ai.open({{"url",QString("http://127.0.0.1:%1/v1").arg(port)},{"mode",0}},"loopback-only");
+            CHECK(waitFor([&]{ return ai.connected() && ai.current()==0 && !ai.busy(); }));
+            const auto foundBeforeRename = ai.searchRecent("");
+            CHECK(!foundBeforeRename.isEmpty() && foundBeforeRename.first().toMap()["title"].toString() == "qt-files-3" &&
+                  foundBeforeRename.first().toMap()["changeCount"].toInt() >= 1);
+            ai.resumeRecent(0);
+            CHECK(waitFor([&]{ return ai.current()==1 && !ai.busy(); }));
+            CHECK(ai.history().last() == "qt-files-3");
+            CHECK(!ai.changes().isEmpty());
+            const auto restoredEntry = ai.changes().first().toMap();
+            CHECK(restoredEntry["path"].toString()=="result.txt" && restoredEntry["action"].toString()=="create" &&
+                  restoredEntry["diff"].toString().contains("updated") && restoredEntry["fullText"].toString()=="updated");
+            CHECK(ai.editRecent(0, "含修改历史", false));
+            CHECK(ai.recent().value(0) == "含修改历史" && ai.searchRecent("").first().toMap()["title"].toString() == "含修改历史");
+            CHECK(ai.editRecent(0, "", true));
         }
         if (level>=2) {
             CHECK(output.open(QIODevice::ReadOnly) && output.readAll()=="updated");

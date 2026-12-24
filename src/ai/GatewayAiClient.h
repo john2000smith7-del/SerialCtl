@@ -89,8 +89,8 @@ class GatewayAiClient {
     void RunTurn(const ServerSettings &settings, const PendingTurn &turn);
     void Emit(Json event);
     bool WaitForToolReply(const std::string &reqKey, Json &resultOut, bool &successOut);
-    Json BuildResponsesPayload(const PendingTurn &turn, const std::vector<HistoryItem> &history) const;
-    Json BuildChatCompletionsPayload(const PendingTurn &turn, const std::vector<HistoryItem> &history) const;
+    Json BuildResponsesPayload(const PendingTurn &turn, const std::vector<HistoryItem> &history, bool disableTools = false) const;
+    Json BuildChatCompletionsPayload(const PendingTurn &turn, const std::vector<HistoryItem> &history, bool disableTools = false) const;
 
     std::thread worker_;
     std::atomic<bool> stop_{false};

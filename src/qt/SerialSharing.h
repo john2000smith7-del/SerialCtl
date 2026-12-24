@@ -24,6 +24,7 @@ public:
     int port() const { return port_; }
     Q_INVOKABLE void start(bool readOnly);
     Q_INVOKABLE void stop();
+    void stopAndWait(int timeoutMs = 2000);
     Q_INVOKABLE void saveDiagnostics(const QString& path);
 signals:
     void changed();

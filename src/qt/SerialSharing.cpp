@@ -92,11 +92,25 @@ void SerialSharing::stop() {
     emit changed();
 }
 
+void SerialSharing::stopAndWait(int timeoutMs) {
+    if (active()) stop();
+    else if (process_.state() != QProcess::NotRunning) process_.closeWriteChannel();
+    if (process_.state() != QProcess::NotRunning && !process_.waitForFinished(timeoutMs)) {
+        process_.kill();
+        process_.waitForFinished(1000);
+    }
+}
+
 void SerialSharing::publish(const QJsonObject& msg) {
     if (!active()) return;
     const auto bytes = QJsonDocument(msg).toJson(QJsonDocument::Compact);
     const auto size = qToLittleEndian(quint32(bytes.size()));
-    if (process_.bytesToWrite() + bytes.size() > 4 * 1024 * 1024 ||
+    const qint64 queued = process_.bytesToWrite();
+    // High-throughput serial floods must not kill the sharing daemon: drop live
+    // text stream chunks under pipe backpressure while keeping control & Xfer frames intact.
+    if (msg.value(QStringLiteral("event")).toString() == QStringLiteral("output") && queued + bytes.size() > 1024 * 1024)
+        return;
+    if (queued + bytes.size() > 4 * 1024 * 1024 ||
         process_.write(reinterpret_cast<const char*>(&size), sizeof size) != sizeof size ||
         process_.write(bytes) != bytes.size()) {
         stop();

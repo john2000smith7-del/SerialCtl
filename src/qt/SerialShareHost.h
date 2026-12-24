@@ -181,7 +181,7 @@ public:
             return GetPrivateProfileStringW(L"SerialShare",key,fallback,buffer,
                                              static_cast<DWORD>(std::size(buffer)),ini) < std::size(buffer)-1;
         };
-        if (!read(L"BindIp",bind,L"127.0.0.1") || !*bind || !read(L"AllowedClients",allowed) || !read(L"AccessToken",token))
+        if (!read(L"BindIp",bind,L"0.0.0.0") || !*bind || !read(L"AllowedClients",allowed) || !read(L"AccessToken",token))
             return fail("串口共享配置无效");
         std::vector<std::string> clients;
         std::wistringstream entries(allowed);
