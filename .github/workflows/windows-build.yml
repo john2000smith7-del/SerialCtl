@@ -6,6 +6,9 @@ on:
 permissions:
   contents: read
   actions: read
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
   package:
     if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/feat/') || startsWith(github.ref, 'refs/heads/feature/') }}
@@ -19,10 +22,16 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: C:\qt-static-5.15.2
-          key: qt5152-static-win2022-msvc-v2-${{ hashFiles('scripts/ensure-qt-static.ps1') }}
-      - name: Prepare static Qt 5.15.2 SDK
+          key: qt5152-static-win2022-msvc-v3-${{ hashFiles('scripts/ensure-qt-static.ps1') }}
+      - name: Prepare static Qt 5.15.2 (qtbase)
         shell: powershell
-        run: ./scripts/ensure-qt-static.ps1 -Prefix C:\qt-static-5.15.2
+        run: ./scripts/ensure-qt-static.ps1 -Prefix C:\qt-static-5.15.2 -Module qtbase
+      - name: Prepare static Qt 5.15.2 (qtdeclarative)
+        shell: powershell
+        run: ./scripts/ensure-qt-static.ps1 -Prefix C:\qt-static-5.15.2 -Module qtdeclarative
+      - name: Prepare static Qt 5.15.2 (qtquickcontrols2)
+        shell: powershell
+        run: ./scripts/ensure-qt-static.ps1 -Prefix C:\qt-static-5.15.2 -Module qtquickcontrols2
       - name: Cache pinned official VISA offline installer
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
