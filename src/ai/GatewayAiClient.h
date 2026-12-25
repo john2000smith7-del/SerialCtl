@@ -59,7 +59,12 @@ class GatewayAiClient {
     static bool ShouldFallbackToChatCompletions(unsigned long statusCode, const std::string &responseBody);
     static std::vector<GatewayModelInfo> ParseModelsPayload(const std::string &body, std::string &errorOut);
     static bool IsContextOverflowError(unsigned long statusCode, const std::string &errorMessage);
+    static const std::vector<int> &DefaultRetryDelaysSec();
     void SetAutoCompactBudgetBytesForTest(size_t bytes) { autoCompactBudgetBytes_.store(bytes); }
+    void SetRetryDelaysMsForTest(std::vector<int> delaysMs) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        retryDelaysMsOverride_ = std::move(delaysMs);
+    }
 
   private:
     struct HistoryItem {
@@ -120,6 +125,7 @@ class GatewayAiClient {
     std::deque<std::string> historyOrder_;
     std::deque<PendingTurn> pendingTurns_;
     std::map<std::string, ToolWaiter> toolWaiters_;
+    std::vector<int> retryDelaysMsOverride_;
     std::uint64_t nextTurnSeq_ = 1;
     std::uint64_t nextToolReqSeq_ = 1;
 };

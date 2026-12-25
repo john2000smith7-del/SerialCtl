@@ -28,6 +28,22 @@ constexpr size_t kCompactTranscriptCapBytes = 140 * 1024;
 constexpr size_t kCompactToolItemCapBytes = 3072;
 constexpr size_t kKeepRecentAutoTurns = 3;
 
+bool IsRetryableWinHttpError(DWORD code) {
+    return code == ERROR_WINHTTP_TIMEOUT ||
+           code == ERROR_WINHTTP_CANNOT_CONNECT ||
+           code == ERROR_WINHTTP_CONNECTION_ERROR ||
+           code == ERROR_WINHTTP_NAME_NOT_RESOLVED ||
+           code == ERROR_WINHTTP_INVALID_SERVER_RESPONSE ||
+           code == ERROR_WINHTTP_RESEND_REQUEST ||
+           code == ERROR_WINHTTP_SECURE_CHANNEL_ERROR;
+}
+
+bool IsRetryableHttpStatus(DWORD status) {
+    return status == 408 || status == 429 || status == 500 ||
+           status == 502 || status == 503 || status == 504 ||
+           status == 520 || status == 522 || status == 524;
+}
+
 std::string CompactSystemInstructions() {
     return u8"你是 SerialCtl 嵌入式工程对话的上下文压缩器。请将下面较早的多轮工程对话压缩为简洁、高保真的中文工程记忆摘要，供后续对话无缝衔接。\n"
            u8"严格要求：\n"
@@ -785,6 +801,11 @@ bool GatewayAiClient::ShouldFallbackToChatCompletions(unsigned long statusCode, 
     return false;
 }
 
+const std::vector<int> &GatewayAiClient::DefaultRetryDelaysSec() {
+    static const std::vector<int> kDelays = {30, 60, 90, 180, 180};
+    return kDelays;
+}
+
 bool GatewayAiClient::IsContextOverflowError(unsigned long statusCode, const std::string &errorMessage) {
     if (statusCode != 0 && statusCode != 400 && statusCode != 413 && statusCode != 422)
         return false;
@@ -982,27 +1003,54 @@ void GatewayAiClient::WorkerMain(ServerSettings settings) {
 
     Emit({{"event", "status"}, {"message", u8"正在连接 API 网关并查询可用模型…"}});
     {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-        InternetHandle connection(WinHttpConnect(SharedGatewaySession(endpoint.secure), endpoint.host.c_str(), endpoint.port, 0));
-        AsyncGatewayRequest req(connection.value, L"GET", endpoint.basePath + L"/models", endpoint.secure);
-        DWORD disabled = WINHTTP_DISABLE_AUTHENTICATION | WINHTTP_DISABLE_COOKIES;
-        WinHttpSetOption(req.Get(), WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof(disabled));
-
-        const HANDLE hCancel = static_cast<HANDLE>(cancelEvent_);
-        req.Send(authHeader, {}, hCancel, stop_, nullptr, deadline);
-        req.Receive(hCancel, stop_, nullptr, deadline);
-        const DWORD status = req.StatusCode();
+        constexpr int kConnectRetryDelaysSec[] = {3, 6};
+        DWORD status = 0;
         std::string body;
-        for (;;) {
-            const DWORD count = req.Read(hCancel, stop_, nullptr, deadline);
-            if (!count)
-                break;
-            if (body.size() + count > (status >= 400 ? kMaxErrorBodyBytes : kMaxModelsBodyBytes)) {
-                if (status >= 400)
-                    break;
-                throw std::runtime_error(u8"网关 /models 响应体超出大小限制");
+        std::string transportErr;
+        for (size_t attempt = 0;; ++attempt) {
+            status = 0;
+            body.clear();
+            transportErr.clear();
+            bool retryable = false;
+            try {
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+                InternetHandle connection(WinHttpConnect(SharedGatewaySession(endpoint.secure), endpoint.host.c_str(), endpoint.port, 0));
+                AsyncGatewayRequest req(connection.value, L"GET", endpoint.basePath + L"/models", endpoint.secure);
+                DWORD disabled = WINHTTP_DISABLE_AUTHENTICATION | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_KEEP_ALIVE;
+                WinHttpSetOption(req.Get(), WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof(disabled));
+
+                const HANDLE hCancel = static_cast<HANDLE>(cancelEvent_);
+                req.Send(authHeader, {}, hCancel, stop_, nullptr, deadline);
+                req.Receive(hCancel, stop_, nullptr, deadline);
+                status = req.StatusCode();
+                for (;;) {
+                    const DWORD count = req.Read(hCancel, stop_, nullptr, deadline);
+                    if (!count)
+                        break;
+                    if (body.size() + count > (status >= 400 ? kMaxErrorBodyBytes : kMaxModelsBodyBytes)) {
+                        if (status >= 400)
+                            break;
+                        throw std::runtime_error(u8"网关 /models 响应体超出大小限制");
+                    }
+                    body.append(req.Bytes(), count);
+                }
+                retryable = IsRetryableHttpStatus(status);
+            } catch (const GatewayTransportError &err) {
+                transportErr = err.what();
+                retryable = IsRetryableWinHttpError(err.code);
             }
-            body.append(req.Bytes(), count);
+            if (status == 200 || !retryable || attempt >= sizeof(kConnectRetryDelaysSec) / sizeof(kConnectRetryDelaysSec[0]))
+                break;
+            const int waitSec = kConnectRetryDelaysSec[attempt];
+            Emit({{"event", "status"},
+                  {"message", u8"网关连接波动，第 " + std::to_string(attempt + 1) + "/2 次重试（等待 " + std::to_string(waitSec) + u8" 秒）…"}});
+            std::unique_lock<std::mutex> lock(mutex_);
+            if (cv_.wait_for(lock, std::chrono::seconds(waitSec), [this] { return stop_.load(); }))
+                throw CancelledException();
+        }
+        if (!transportErr.empty()) {
+            Emit({{"event", "error"}, {"category", "connection"}, {"message", transportErr}});
+            return;
         }
         if (status != 200) {
             const std::string msg = ExtractGatewayErrorMessage(status, body);
@@ -1201,9 +1249,7 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
         } catch (const GatewayTransportError& error) {
             outcome.failed = true;
             outcome.errorMessage = error.what();
-            outcome.retryableTransport = error.code == ERROR_WINHTTP_TIMEOUT || error.code == ERROR_WINHTTP_CANNOT_CONNECT ||
-                error.code == ERROR_WINHTTP_CONNECTION_ERROR || error.code == ERROR_WINHTTP_NAME_NOT_RESOLVED ||
-                error.code == ERROR_WINHTTP_INVALID_SERVER_RESPONSE;
+            outcome.retryableTransport = IsRetryableWinHttpError(error.code);
             return outcome;
         }
         const DWORD status = req.StatusCode();
@@ -1436,11 +1482,9 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
         } catch (const GatewayTransportError &error) {
             outcome.failed = true;
             outcome.errorMessage = error.what();
-            outcome.retryableTransport = !textStarted && outcome.thinking.empty() &&
-                chatCalls.empty() && responseCalls.empty() &&
-                (error.code == ERROR_WINHTTP_TIMEOUT || error.code == ERROR_WINHTTP_CANNOT_CONNECT ||
-                 error.code == ERROR_WINHTTP_CONNECTION_ERROR || error.code == ERROR_WINHTTP_NAME_NOT_RESOLVED ||
-                 error.code == ERROR_WINHTTP_INVALID_SERVER_RESPONSE);
+            // Safe to retry before visible final text or tool calls have started (even if transient thinking began).
+            outcome.retryableTransport = !textStarted && chatCalls.empty() && responseCalls.empty() &&
+                IsRetryableWinHttpError(error.code);
             return outcome;
         }
         sse.Finish(handleSseEvent);
@@ -1514,6 +1558,63 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
         return outcome;
     };
 
+    auto resolveRetryDelaysMs = [&]() -> std::vector<int> {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!retryDelaysMsOverride_.empty())
+            return retryDelaysMsOverride_;
+        std::vector<int> ms;
+        for (int sec : DefaultRetryDelaysSec())
+            ms.push_back(sec * 1000);
+        return ms;
+    };
+
+    auto executeRoundWithRetry = [&](int roundIndex, bool disableTools = false, bool emitStreaming = true,
+                                     const std::vector<HistoryItem> *customHistory = nullptr,
+                                     const std::string &overrideSystem = {},
+                                     const std::string &extraDirective = {}) -> RoundOutcome {
+        const std::vector<int> delaysMs = resolveRetryDelaysMs();
+        auto retryDeadline = Clock::time_point::max();
+        RoundOutcome outcome;
+        for (size_t retry = 0;; ++retry) {
+            outcome = executeRound(useChatCompletionsFallback_, roundIndex, retryDeadline,
+                                   disableTools, emitStreaming, customHistory, overrideSystem, extraDirective);
+            if (!useChatCompletionsFallback_ && outcome.fallbackToChat) {
+                useChatCompletionsFallback_ = true;
+                outcome = executeRound(true, roundIndex, retryDeadline,
+                                       disableTools, emitStreaming, customHistory, overrideSystem, extraDirective);
+            }
+            const bool retryable = outcome.failed && (outcome.retryableTransport || IsRetryableHttpStatus(outcome.httpStatus));
+            if (!retryable || retry >= delaysMs.size() || stop_ || turnStop_)
+                break;
+            if (retry == 0)
+                retryDeadline = Clock::now() + std::chrono::minutes(15);
+            int waitMs = (std::max)(1, delaysMs[retry]);
+            if (outcome.retryAfter > 0) {
+                const int afterMs = static_cast<int>((std::min)(static_cast<DWORD>(301), outcome.retryAfter)) * 1000;
+                waitMs = (std::max)(waitMs, afterMs);
+            }
+            const auto delay = std::chrono::milliseconds(waitMs);
+            if (Clock::now() + delay >= retryDeadline)
+                break;
+            const int waitSec = (waitMs + 999) / 1000;
+            const std::string detail = outcome.errorMessage.empty() ? std::string(u8"网关网络异常") : outcome.errorMessage;
+            const std::string notice = u8"第 " + std::to_string(retry + 1) + "/" + std::to_string(delaysMs.size()) +
+                                       u8" 次重试，等待 " + std::to_string(waitSec) + u8" 秒（" + detail + u8"）";
+            Emit({{"event", "serviceError"},
+                  {"conversationId", turn.conversationId},
+                  {"taskId", turn.taskId},
+                  {"willRetry", true},
+                  {"retryAttempt", static_cast<int>(retry + 1)},
+                  {"retryMax", static_cast<int>(delaysMs.size())},
+                  {"retryDelaySec", waitSec},
+                  {"message", notice}});
+            std::unique_lock<std::mutex> lock(mutex_);
+            if (cv_.wait_for(lock, delay, [this] { return stop_.load() || turnStop_.load(); }))
+                break;
+        }
+        return outcome;
+    };
+
     auto runCompactionPass = [&](size_t keepRecentTurns, bool allowLocalFallback, std::string &errorOut) -> bool {
         errorOut.clear();
         const auto turnStarts = findUserTurns(history);
@@ -1559,15 +1660,8 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
         const std::vector<HistoryItem> emptyHistory;
         const std::string directive = std::string(u8"请将以下较早的工程对话压缩为结构化摘要：\n\n") + transcript;
 
-        RoundOutcome summaryOutcome = executeRound(
-            useChatCompletionsFallback_, 0, Clock::now() + std::chrono::minutes(3),
-            /*disableTools=*/true, /*emitStreaming=*/false, &emptyHistory, CompactSystemInstructions(), directive);
-        if (!useChatCompletionsFallback_ && summaryOutcome.fallbackToChat) {
-            useChatCompletionsFallback_ = true;
-            summaryOutcome = executeRound(
-                true, 0, Clock::now() + std::chrono::minutes(3),
-                /*disableTools=*/true, /*emitStreaming=*/false, &emptyHistory, CompactSystemInstructions(), directive);
-        }
+        RoundOutcome summaryOutcome = executeRoundWithRetry(
+            0, /*disableTools=*/true, /*emitStreaming=*/false, &emptyHistory, CompactSystemInstructions(), directive);
 
         std::string summaryText;
         if (!summaryOutcome.failed && !TrimAscii(summaryOutcome.text).empty()) {
@@ -1665,29 +1759,7 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
                 return;
             }
 
-            RoundOutcome outcome;
-            auto retryDeadline = Clock::time_point::max();
-            constexpr int delays[] = {2, 10, 20, 45, 60};
-            for (size_t retry = 0;; ++retry) {
-                outcome = executeRound(useChatCompletionsFallback_, round, retryDeadline);
-                if (!useChatCompletionsFallback_ && outcome.fallbackToChat) {
-                    useChatCompletionsFallback_ = true;
-                    outcome = executeRound(true, round, retryDeadline);
-                }
-                const auto status = outcome.httpStatus;
-                if (!outcome.failed || (!outcome.retryableTransport && status != 429 && status != 502 && status != 503 && status != 504) ||
-                    retry == sizeof(delays) / sizeof(delays[0])) break;
-                if (retry == 0) retryDeadline = Clock::now() + std::chrono::minutes(5);
-                const auto delay = std::chrono::seconds((std::max)(static_cast<DWORD>(delays[retry]), outcome.retryAfter));
-                if (Clock::now() + delay >= retryDeadline) break;
-                Emit({{"event", "serviceError"},
-                      {"conversationId", turn.conversationId},
-                      {"taskId", turn.taskId},
-                      {"willRetry", true},
-                      {"message", outcome.errorMessage.empty() ? std::string(u8"网关连接波动，自动重试") : outcome.errorMessage}});
-                std::unique_lock<std::mutex> lock(mutex_);
-                if (cv_.wait_for(lock, delay, [this] { return stop_.load() || turnStop_.load(); })) break;
-            }
+            RoundOutcome outcome = executeRoundWithRetry(round);
 
             if (stop_ || turnStop_) {
                 rollbackIncompleteTurn(true);
@@ -1838,7 +1910,7 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
         // Give the model one final tool-less summary round so the user always sees
         // a clear explanation of progress and any unresolved blocker instead of an empty reply.
         if (!stop_ && !turnStop_) {
-            RoundOutcome finalSummary = executeRound(useChatCompletionsFallback_, kMaxToolRounds, Clock::time_point::max(), true);
+            RoundOutcome finalSummary = executeRoundWithRetry(kMaxToolRounds, /*disableTools=*/true, /*emitStreaming=*/true);
             if (!finalSummary.failed && !finalSummary.text.empty()) {
                 Emit({{"event", "textComplete"},
                       {"conversationId", turn.conversationId},

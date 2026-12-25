@@ -20,6 +20,7 @@
 #include "AiVault.h"
 #include "WorkspacePractices.h"
 #include "McpSecurity.h"
+#include "McpToolPolicy.h"
 #include "LocalCmdRunner.h"
 #include "AiProtocol.h"
 #include <QFileDialog>
@@ -765,6 +766,13 @@ class AiController : public QAbstractListModel {
                 replyTool(reqId, {{QStringLiteral("error"), msg}}, false);
                 return;
             }
+            if (workspace_.accessLevel() == 1 || workspace_.accessLevel() == 2) {
+                const QString modeText = workspace_.accessLevel() == 1 ? tr("只读") : tr("仅读写文件");
+                const QString msg = tr("当前本地工作区仅授权%1（未授权执行命令），已拒绝调用本机 CMD/PowerShell").arg(modeText);
+                append("notice", msg);
+                replyTool(reqId, {{QStringLiteral("error"), msg}}, false);
+                return;
+            }
             const QString command = args.value(QStringLiteral("command")).toString().trimmed();
             QString cwd = args.value(QStringLiteral("cwd")).toString().trimmed();
             if (cwd.isEmpty()) cwd = workspace_.root();
@@ -812,6 +820,20 @@ class AiController : public QAbstractListModel {
             const auto mcpMethod = QString::fromStdString(serialctl::ai::ResolveMcpMethodFromDynamicTool(name.toStdString()));
             if (mcpMethod.isEmpty()) {
                 const QString msg = tr("未识别的 MCP 工具：%1").arg(name);
+                append("notice", msg);
+                replyTool(reqId, {{QStringLiteral("error"), msg}}, false);
+                return;
+            }
+            if (hostHooks.mcpReadOnly && hostHooks.mcpReadOnly() && !mcpReadOnlyTool(mcpMethod.toStdString())) {
+                const QString msg = tr("MCP 服务当前处于仅只读模式，已拒绝写入或控制操作：%1").arg(mcpMethod);
+                append("notice", msg);
+                replyTool(reqId, {{QStringLiteral("error"), msg}}, false);
+                return;
+            }
+            if (mcpMethod == QStringLiteral("session.connect_cmd") &&
+                (workspace_.accessLevel() == 1 || workspace_.accessLevel() == 2)) {
+                const QString modeText = workspace_.accessLevel() == 1 ? tr("只读") : tr("仅读写文件");
+                const QString msg = tr("当前本地工作区仅授权%1（未授权执行命令），已拒绝新建本机 CMD 会话").arg(modeText);
                 append("notice", msg);
                 replyTool(reqId, {{QStringLiteral("error"), msg}}, false);
                 return;
@@ -1144,6 +1166,10 @@ class AiController : public QAbstractListModel {
             const QString explained = explainServiceError(message);
             const bool willRetry = event["willRetry"].toBool(false);
             if (willRetry) {
+                if (compacting_) {
+                    const int retrySec = qBound(10, event["retryDelaySec"].toInt(30), 360);
+                    compactTimer_.start(qMax(180000, (retrySec + 180) * 1000));
+                }
                 append("notice", tr("服务暂时异常，正在重试：%1").arg(explained));
                 status(tr("正在重试：%1").arg(explained), pet::Activity::Thinking);
             } else {
@@ -2187,13 +2213,16 @@ public:
         return true;
     }
     Q_INVOKABLE void stop() {
-        if (!ready_ || !busy_ || stopping_ || compacting_ || current_<0 || !restoring_.isEmpty() || requests_.values().contains("compact") || requests_.values().contains("new")) return;
+        const bool nonCancellableCompact = compacting_ && profile_.value("mode").toInt() != 0;
+        if (!ready_ || !busy_ || stopping_ || nonCancellableCompact || current_<0 || !restoring_.isEmpty() ||
+            requests_.values().contains("compact") || requests_.values().contains("new")) return;
         cancelActiveLocalCmd();
         if (uploadToken_) return failUpload(tr("已停止上传"),true);
         stopping_=true;
         terminal_.release();
         workspace_.release();
         status(tr("正在停止…"),pet::Activity::Stopped);
+        if (compacting_ && task_.isEmpty() && !compactTurn_.isEmpty()) task_ = compactTurn_;
         stopRequest();
     }
 signals:

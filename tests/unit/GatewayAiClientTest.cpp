@@ -835,6 +835,79 @@ void TestGatewayCompactionAndNewChatIsolation() {
     session.Shutdown();
 }
 
+void TestFlakyNetworkRetryBackoffAndCancel() {
+    // 1. Verify exact default production backoff schedule: 30s, 60s, 90s, 180s, 180s
+    const auto &defDelays = serialctl::ai::GatewayAiClient::DefaultRetryDelaysSec();
+    Require(defDelays == std::vector<int>({30, 60, 90, 180, 180}),
+            "DefaultRetryDelaysSec must be {30, 60, 90, 180, 180}");
+
+    // 2. Verify full 5-attempt recovery across 500/502/504/429/524 and instant cancel during long retry wait
+    int attempt = 0;
+    bool holdCancelMode = false;
+    LoopbackHttpServer srv([&](const MockHttpRequest &req) -> MockHttpResponse {
+        if (req.method == "GET" && req.path == "/v1/models")
+            return {200, "OK", "application/json", {"{\"data\":[{\"id\":\"retry-model\"}]}"}};
+        if (req.method == "POST" && req.path == "/v1/responses")
+            return {404, "Not Found", "application/json", {"{\"error\":{\"message\":\"unsupported\"}}"}};
+        if (req.method == "POST" && req.path == "/v1/chat/completions") {
+            if (holdCancelMode) {
+                return {503, "Service Unavailable", "application/json",
+                        {"{\"error\":{\"message\":\"upstream temporarily unavailable\"}}"}};
+            }
+            ++attempt;
+            if (attempt == 1) return {500, "Internal Error", "application/json", {"{\"error\":{\"message\":\"transient 500\"}}"}};
+            if (attempt == 2) return {502, "Bad Gateway", "application/json", {"{\"error\":{\"message\":\"bad gateway\"}}"}};
+            if (attempt == 3) return {504, "Gateway Timeout", "application/json", {"{\"error\":{\"message\":\"timeout\"}}"}};
+            if (attempt == 4) return {429, "Too Many Requests", "application/json", {"{\"error\":{\"message\":\"rate limited\"}}"}};
+            if (attempt == 5) return {524, "Origin Timeout", "application/json", {"{\"error\":{\"message\":\"cf 524\"}}"}};
+            // Attempt 6 succeeds after all 5 retries!
+            return {200, "OK", "text/event-stream",
+                    {"data: {\"choices\":[{\"delta\":{\"content\":\"RECOVERED_ON_6TH_TRY\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"}};
+        }
+        return {404, "Not Found", "application/json", {"{}"}};
+    });
+
+    serialctl::ai::GatewayAiClient client;
+    client.SetRetryDelaysMsForTest({40, 60, 80, 100, 100});
+    EventCollector collector;
+    Require(client.Connect(MakeGatewaySettings(srv, L"retry-model"),
+                           [&](Json e) { collector.Push(std::move(e)); }),
+            "Retry client Connect failed");
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "ready"; });
+    const std::string cid = client.NewConversation("", "retry-model");
+    Require(!client.StartTask(cid, "Recover after 5 failures", "retry-model", "").empty(), "StartTask failed");
+    for (int r = 1; r <= 5; ++r) {
+        const auto ev = collector.WaitFor([](const Json &e) {
+            return e.value("event", "") == "serviceError" && e.value("willRetry", false);
+        });
+        Require(ev.value("retryAttempt", 0) == r && ev.value("retryMax", 0) == 5,
+                "Retry attempt metadata mismatch");
+    }
+    collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "textComplete" && e.value("text", "") == "RECOVERED_ON_6TH_TRY";
+    });
+    collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "taskFinished" && e.value("status", "") == "completed";
+    });
+
+    // 3. Verify instant cancel (<1s) during a 180s retry sleep!
+    holdCancelMode = true;
+    client.SetRetryDelaysMsForTest({180000});
+    Require(!client.StartTask(cid, "Cancel during 180s retry sleep", "retry-model", "").empty(), "StartTask 2 failed");
+    collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "serviceError" && e.value("willRetry", false) && e.value("retryDelaySec", 0) == 180;
+    });
+    const auto t0 = std::chrono::steady_clock::now();
+    client.StopTurn();
+    collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "taskFinished" && e.value("status", "") == "interrupted";
+    }, 2000);
+    const auto cancelMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    Require(cancelMs < 1200, "Cancel during 180s retry sleep did not abort immediately");
+    client.Shutdown();
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -851,9 +924,10 @@ int main(int argc, char **argv) {
         TestMidStreamCancel();
         TestCancelRollbackAndToolLimitMsgId();
         TestGatewayCompactionAndNewChatIsolation();
+        TestFlakyNetworkRetryBackoffAndCancel();
         std::cout << "GatewayAiClient: CredManager, /models, /responses SSE, /chat/completions fallback, "
                      "multi-round Function Calling, 401 auth error, cancel rollback, 48-round summary ID, "
-                     "manual/overflow compaction and new-chat isolation passed\n";
+                     "manual/overflow compaction, new-chat isolation and 30/60/90/180/180 retry passed\n";
         return 0;
     } catch (const std::exception &e) {
         std::cerr << "GatewayAiClientTest FAILED: " << e.what() << '\n';

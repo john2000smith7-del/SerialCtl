@@ -175,18 +175,21 @@ public:
         if (!QDir().mkpath(dirPath)) return false;
 
         QJsonArray boundedRows;
+        QVector<QJsonObject> keptRows;
         int rowBytes = 0;
         const int startRow = qMax(0, rows.size() - 200);
-        for (int i = startRow; i < rows.size(); ++i) {
+        // Walk newest -> oldest so long chats always preserve the latest turns within the 512 KiB budget.
+        for (int i = rows.size() - 1; i >= startRow; --i) {
             auto obj = rows.at(i).toObject();
             QString body = obj.value(QStringLiteral("body")).toString();
             if (body.size() > 32768) body = body.left(32768);
             const int cost = body.toUtf8().size() + 64;
-            if (rowBytes + cost > 512 * 1024 && !boundedRows.isEmpty()) break;
+            if (rowBytes + cost > 512 * 1024 && !keptRows.isEmpty()) break;
             obj[QStringLiteral("body")] = body;
-            boundedRows.append(obj);
+            keptRows.push_back(std::move(obj));
             rowBytes += cost;
         }
+        for (int i = keptRows.size() - 1; i >= 0; --i) boundedRows.append(keptRows.at(i));
 
         QJsonArray boundedChanges;
         int changeBytes = 0;
