@@ -151,9 +151,11 @@ const std::vector<McpToolDefinition>& McpProtocol::ToolDefinitions() {
                 {"command", {{"type", "string"}, {"description", "Command line to send"}}}
             }}, {"required", {"sessionId", "command"}}
         }},
-        {"terminal.observe", "Observe terminal activity, cursor, and command execution state", {
+        {"terminal.observe", "Observe terminal activity, line cursor, and recent output snapshot", {
             {"type", "object"}, {"properties", {
-                {"sessionId", {{"type", "string"}, {"description", "Session ID"}}}
+                {"sessionId", {{"type", "string"}, {"description", "Session ID"}}},
+                {"after", {{"type", "integer"}, {"description", "Optional line cursor from a previous read/observe"}}},
+                {"lines", {{"type", "integer"}, {"description", "Maximum recent lines to include (default 80, max 500)"}}}
             }}, {"required", {"sessionId"}}
         }},
         {"terminal.clear", "Clear terminal screen buffer and reset scrollback", {
@@ -344,10 +346,12 @@ const std::vector<McpToolDefinition>& McpProtocol::ToolDefinitions() {
         }},
 
         // --- Xfer ---
-        {"xfer.status", "Query serial file transfer status", {
-            {"type", "object"}, {"properties", Json::object()}
+        {"xfer.status", "Query serial file transfer status for the target or active serial session", {
+            {"type", "object"}, {"properties", {
+                {"sessionId", {{"type", "string"}, {"description", "Optional serial session ID"}}}
+            }}
         }},
-        {"xfer.start", "Start serial file transfer (raw, xmodem, ymodem, zmodem)", {
+        {"xfer.start", "Start serial file transfer (prefer zmodem/ymodem/xmodem when board supports rz/rb/rx; raw sends unframed bytes and must NOT send raw binary into a cooked Linux TTY)", {
             {"type", "object"}, {"properties", {
                 {"sessionId", {{"type", "string"}, {"description", "Serial session ID"}}},
                 {"protocol", {{"type", "string"}, {"enum", {"raw", "xmodem", "ymodem", "zmodem"}}}},
@@ -357,10 +361,14 @@ const std::vector<McpToolDefinition>& McpProtocol::ToolDefinitions() {
             }}, {"required", {"sessionId", "protocol", "direction", "filePath"}}
         }},
         {"xfer.finish_raw", "Finish raw serial receive mode", {
-            {"type", "object"}, {"properties", Json::object()}
+            {"type", "object"}, {"properties", {
+                {"sessionId", {{"type", "string"}, {"description", "Optional serial session ID"}}}
+            }}
         }},
         {"xfer.cancel", "Cancel active serial file transfer", {
-            {"type", "object"}, {"properties", Json::object()}
+            {"type", "object"}, {"properties", {
+                {"sessionId", {{"type", "string"}, {"description", "Optional serial session ID"}}}
+            }}
         }},
 
         // --- TFTP ---

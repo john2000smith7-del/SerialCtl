@@ -6,7 +6,7 @@ namespace serialctl::qt {
 inline bool mcpReadOnlyTool(const std::string& name) {
     return name == "app.health" || name == "app.status" || name == "app.service_status" ||
            name == "session.list" || name == "session.ports" ||
-           name == "terminal.screen" || name == "terminal.read" ||
+           name == "terminal.screen" || name == "terminal.read" || name == "terminal.observe" ||
            name == "ai.status" || name == "ai.list_terminals" ||
            name == "macro.list" || name == "macro.status" ||
            name == "tftp.status" || name == "tftp.list" ||

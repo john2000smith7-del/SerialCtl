@@ -202,7 +202,7 @@ Popup {
         }
         Tool {
             label: "压缩当前对话"; selected: true
-            visible: assistantChat.profile.mode !== 0 && !assistantChat.profile.provider
+            visible: assistantChat.profile.mode === 0 || !assistantChat.profile.provider
             enabled: assistantChat.current >= 0; opacity: enabled ? 1 : 0.45
             onClicked: { assistantChat.compact(); dialog.close() }
         }

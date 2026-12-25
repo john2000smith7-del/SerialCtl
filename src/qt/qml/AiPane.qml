@@ -234,7 +234,8 @@ Item {
                 } else {
                     if (page.lastChat >= 0) prompt.text = page.drafts[assistantChat.current] || ""
                     var savedWs = page.localWorkspaces[assistantChat.current]
-                    if (!savedWs && page.lastChat < 0 && (page.hasLocalWorkspace || page.hasRemoteWorkspace)) {
+                    var isFreshChat = (page.lastChat < 0) || (assistantChat.displayItems.length === 0)
+                    if (!savedWs && isFreshChat && (page.hasLocalWorkspace || page.hasRemoteWorkspace)) {
                         page.saveCurrentWorkspaceState()
                     } else {
                         page.activeLocalFolder = savedWs ? (savedWs.folder || "") : ""

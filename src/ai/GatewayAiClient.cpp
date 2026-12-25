@@ -23,6 +23,39 @@ constexpr size_t kMaxModelsBodyBytes = 4 * 1024 * 1024;
 constexpr size_t kMaxErrorBodyBytes = 256 * 1024;
 constexpr size_t kMaxToolOutputBytes = 96 * 1024;
 constexpr int kMaxToolRounds = 48;
+constexpr size_t kMaxCachedConversations = 24;
+constexpr size_t kCompactTranscriptCapBytes = 140 * 1024;
+constexpr size_t kCompactToolItemCapBytes = 3072;
+constexpr size_t kKeepRecentAutoTurns = 3;
+
+std::string CompactSystemInstructions() {
+    return u8"你是 SerialCtl 嵌入式工程对话的上下文压缩器。请将下面较早的多轮工程对话压缩为简洁、高保真的中文工程记忆摘要，供后续对话无缝衔接。\n"
+           u8"严格要求：\n"
+           u8"1) 保留用户的核心目标、约束与偏好；\n"
+           u8"2) 保留已确认的板卡/串口/SSH/IP/目录/工具链/架构/内核版本等环境事实；\n"
+           u8"3) 保留关键代码改动路径、函数逻辑、编译产物路径、精确哈希值/版本号及真实命令执行结果；\n"
+           u8"4) 保留尚未解决的阻塞点与下一步计划；\n"
+           u8"5) 严禁编造对话中未出现的数据，剔除冗余日志原文与重复试错细节，总长度控制在 2500 字以内。";
+}
+
+std::string TruncateMiddleText(const std::string &input, size_t maxBytes) {
+    if (input.size() <= maxBytes)
+        return input;
+    const size_t headTarget = (maxBytes * 2) / 3;
+    const size_t tailTarget = maxBytes > headTarget + 32 ? (maxBytes - headTarget - 24) : 0;
+    std::string head = input;
+    TruncateUtf8Bytes(head, headTarget, "");
+    std::string result = std::move(head);
+    result += "\n...[truncated]...\n";
+    if (tailTarget > 0 && input.size() > tailTarget) {
+        size_t pos = input.size() - tailTarget;
+        while (pos < input.size() && (static_cast<unsigned char>(input[pos]) & 0xC0) == 0x80)
+            ++pos;
+        if (pos < input.size())
+            result.append(input.data() + pos, input.size() - pos);
+    }
+    return result;
+}
 struct GatewayTransportError : std::runtime_error {
     DWORD code;
     explicit GatewayTransportError(DWORD value)
@@ -479,6 +512,7 @@ bool GatewayAiClient::Connect(ServerSettings settings, Event event) {
         defaultModel_ = WideToMultiByte(settings.gatewayModel, CP_UTF8);
         activeConversationId_.clear();
         histories_.clear();
+        historyOrder_.clear();
         pendingTurns_.clear();
         toolWaiters_.clear();
         useChatCompletionsFallback_ = false;
@@ -572,12 +606,38 @@ static std::string NewGatewayConversationId() {
     return "gw-conv-" + WideToMultiByte(text, CP_UTF8);
 }
 
+void GatewayAiClient::TouchConversationLocked(const std::string &conversationId) {
+    if (conversationId.empty())
+        return;
+    historyOrder_.erase(std::remove(historyOrder_.begin(), historyOrder_.end(), conversationId), historyOrder_.end());
+    historyOrder_.push_back(conversationId);
+    while (histories_.size() > kMaxCachedConversations && !historyOrder_.empty()) {
+        bool evicted = false;
+        for (auto it = historyOrder_.begin(); it != historyOrder_.end(); ++it) {
+            const std::string &cand = *it;
+            if (cand == activeConversationId_ || cand == conversationId)
+                continue;
+            const bool queued = std::any_of(pendingTurns_.begin(), pendingTurns_.end(),
+                                            [&](const PendingTurn &t) { return t.conversationId == cand; });
+            if (queued)
+                continue;
+            histories_.erase(cand);
+            historyOrder_.erase(it);
+            evicted = true;
+            break;
+        }
+        if (!evicted)
+            break;
+    }
+}
+
 std::string GatewayAiClient::NewConversation(const std::string & /*cwd*/, const std::string &model) {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto id = NewGatewayConversationId();
     if (id.empty()) return {};
     activeConversationId_ = id;
     histories_[id].clear();
+    TouchConversationLocked(id);
     if (!model.empty())
         defaultModel_ = model;
     return id;
@@ -589,6 +649,7 @@ std::string GatewayAiClient::RestoreConversation(const std::string &conversation
     if (id.empty()) return {};
     activeConversationId_ = id;
     histories_[id]; // Ensure entry exists (retain if cached in-process)
+    TouchConversationLocked(id);
     if (!model.empty())
         defaultModel_ = model;
     return id;
@@ -604,17 +665,41 @@ std::string GatewayAiClient::StartTask(const std::string &conversationId, const 
     if (cancelEvent_)
         ResetEvent(static_cast<HANDLE>(cancelEvent_));
     PendingTurn turn;
+    turn.isCompact = false;
     turn.conversationId = conversationId.empty() ? activeConversationId_ : conversationId;
     if (turn.conversationId.empty()) {
         turn.conversationId = NewGatewayConversationId();
         if (turn.conversationId.empty()) return {};
         activeConversationId_ = turn.conversationId;
     }
+    TouchConversationLocked(turn.conversationId);
     turn.taskId = "gw-turn-" + std::to_string(nextTurnSeq_++);
     turn.text = text;
     turn.model = !model.empty() ? model : (!defaultModel_.empty() ? defaultModel_ : (!models_.empty() ? models_.front().id : "gpt-6.2-sol"));
     turn.effort = effort;
     turn.imageDataUrls = imageDataUrls;
+    const std::string taskId = turn.taskId;
+    pendingTurns_.push_back(std::move(turn));
+    cv_.notify_all();
+    return taskId;
+}
+
+std::string GatewayAiClient::CompactConversation(const std::string &conversationId, const std::string &model) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!running_ || stop_)
+        return {};
+    const std::string cid = conversationId.empty() ? activeConversationId_ : conversationId;
+    if (cid.empty())
+        return {};
+    turnStop_ = false;
+    if (cancelEvent_)
+        ResetEvent(static_cast<HANDLE>(cancelEvent_));
+    TouchConversationLocked(cid);
+    PendingTurn turn;
+    turn.isCompact = true;
+    turn.conversationId = cid;
+    turn.taskId = "gw-compact-" + std::to_string(nextTurnSeq_++);
+    turn.model = !model.empty() ? model : (!defaultModel_.empty() ? defaultModel_ : (!models_.empty() ? models_.front().id : "gpt-6.2-sol"));
     const std::string taskId = turn.taskId;
     pendingTurns_.push_back(std::move(turn));
     cv_.notify_all();
@@ -700,6 +785,23 @@ bool GatewayAiClient::ShouldFallbackToChatCompletions(unsigned long statusCode, 
     return false;
 }
 
+bool GatewayAiClient::IsContextOverflowError(unsigned long statusCode, const std::string &errorMessage) {
+    if (statusCode != 0 && statusCode != 400 && statusCode != 413 && statusCode != 422)
+        return false;
+    const std::string lower = ToLowerAscii(errorMessage);
+    static const char *const kMarkers[] = {
+        "context_length_exceeded", "maximum context length", "context window",
+        "too many tokens", "token limit", "context length", "prompt is too long",
+        "input is too long", "exceeds the model", "exceeds the context",
+        "payload too large", "request entity too large", "reduce the length"
+    };
+    for (const char *marker : kMarkers) {
+        if (lower.find(marker) != std::string::npos)
+            return true;
+    }
+    return statusCode == 413;
+}
+
 std::vector<GatewayModelInfo> GatewayAiClient::ParseModelsPayload(const std::string &body, std::string &errorOut) {
     errorOut.clear();
     const auto parsed = Json::parse(body, nullptr, false);
@@ -750,7 +852,8 @@ bool GatewayAiClient::WaitForToolReply(const std::string &reqKey, Json &resultOu
     return true;
 }
 
-Json GatewayAiClient::BuildResponsesPayload(const PendingTurn &turn, const std::vector<HistoryItem> &history, bool disableTools) const {
+Json GatewayAiClient::BuildResponsesPayload(const PendingTurn &turn, const std::vector<HistoryItem> &history, bool disableTools,
+                                            const std::string &overrideSystem, const std::string &extraDirective) const {
     Json input = Json::array();
     for (const auto &item : history) {
         switch (item.kind) {
@@ -781,12 +884,14 @@ Json GatewayAiClient::BuildResponsesPayload(const PendingTurn &turn, const std::
             break;
         }
     }
-    if (disableTools) {
+    if (!extraDirective.empty()) {
+        input.push_back({{"role", "user"}, {"content", extraDirective}});
+    } else if (disableTools) {
         input.push_back({{"role", "user"},
                          {"content", u8"[系统提示] 本轮工具调用次数已达上限（已保留全部工具输出）。请不再调用工具，直接用简洁中文向用户汇报已完成操作、实际证据、卡点原因与建议下一步。"}});
     }
     Json payload = {{"model", turn.model},
-                    {"instructions", GatewaySystemInstructions()},
+                    {"instructions", overrideSystem.empty() ? GatewaySystemInstructions() : overrideSystem},
                     {"input", std::move(input)},
                     {"stream", true},
                     {"store", false}};
@@ -799,9 +904,10 @@ Json GatewayAiClient::BuildResponsesPayload(const PendingTurn &turn, const std::
     return payload;
 }
 
-Json GatewayAiClient::BuildChatCompletionsPayload(const PendingTurn &turn, const std::vector<HistoryItem> &history, bool disableTools) const {
+Json GatewayAiClient::BuildChatCompletionsPayload(const PendingTurn &turn, const std::vector<HistoryItem> &history, bool disableTools,
+                                                  const std::string &overrideSystem, const std::string &extraDirective) const {
     Json messages = Json::array();
-    messages.push_back({{"role", "system"}, {"content", GatewaySystemInstructions()}});
+    messages.push_back({{"role", "system"}, {"content", overrideSystem.empty() ? GatewaySystemInstructions() : overrideSystem}});
     for (size_t i = 0; i < history.size(); ++i) {
         const auto &item = history[i];
         if (item.kind == HistoryItem::Kind::UserMessage) {
@@ -843,7 +949,9 @@ Json GatewayAiClient::BuildChatCompletionsPayload(const PendingTurn &turn, const
             messages.push_back({{"role", "tool"}, {"tool_call_id", item.callId}, {"content", item.outputJson}});
         }
     }
-    if (disableTools) {
+    if (!extraDirective.empty()) {
+        messages.push_back({{"role", "user"}, {"content", extraDirective}});
+    } else if (disableTools) {
         messages.push_back({{"role", "user"},
                             {"content", u8"[系统提示] 本轮工具调用次数已达上限（已保留全部工具输出）。请不再调用工具，直接用简洁中文向用户汇报已完成操作、实际证据、卡点原因与建议下一步。"}});
     }
@@ -938,8 +1046,15 @@ void GatewayAiClient::WorkerMain(ServerSettings settings) {
             nextTurn = std::move(pendingTurns_.front());
             pendingTurns_.pop_front();
         }
-        RunTurn(settings, nextTurn);
+        if (nextTurn.isCompact)
+            RunCompactTurn(settings, nextTurn);
+        else
+            RunTurn(settings, nextTurn);
     }
+}
+
+void GatewayAiClient::RunCompactTurn(const ServerSettings &settings, const PendingTurn &turn) {
+    RunTurn(settings, turn);
 }
 
 void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn &turn) {
@@ -950,33 +1065,134 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
         MultiByteToWide(reinterpret_cast<const uint8_t *>(apiKeyUtf8.data()), apiKeyUtf8.size(), CP_UTF8) +
         L"\r\nContent-Type: application/json; charset=utf-8\r\nAccept: text/event-stream, application/json\r\nCache-Control: no-cache\r\n";
 
+    auto estimateHistoryBytes = [](const std::vector<HistoryItem> &items) -> size_t {
+        size_t total = 0;
+        for (const auto &it : items) {
+            total += 64 + it.text.size() + it.toolName.size() + it.argumentsJson.size() + it.outputJson.size();
+            total += it.imageDataUrls.size() * 4096;
+        }
+        return total;
+    };
+
+    auto findUserTurns = [](const std::vector<HistoryItem> &items) -> std::vector<size_t> {
+        std::vector<size_t> idx;
+        for (size_t i = 0; i < items.size(); ++i) {
+            if (items[i].kind == HistoryItem::Kind::UserMessage)
+                idx.push_back(i);
+        }
+        return idx;
+    };
+
+    auto buildCompactTranscript = [](const std::vector<HistoryItem> &items, size_t endIndex) -> std::string {
+        std::vector<std::string> blocks;
+        blocks.reserve(endIndex);
+        for (size_t i = 0; i < endIndex && i < items.size(); ++i) {
+            const auto &it = items[i];
+            std::string entry;
+            switch (it.kind) {
+            case HistoryItem::Kind::UserMessage:
+                entry = std::string(u8"[用户]\n") + TruncateMiddleText(it.text, 4096);
+                break;
+            case HistoryItem::Kind::AssistantMessage:
+                entry = std::string(u8"[助手]\n") + TruncateMiddleText(it.text, 4096);
+                break;
+            case HistoryItem::Kind::ToolCall:
+                entry = std::string(u8"[工具调用 ") + it.toolName + "]\n" +
+                        TruncateMiddleText(it.argumentsJson, 1024);
+                break;
+            case HistoryItem::Kind::ToolResult:
+                entry = std::string(u8"[工具结果]\n") + TruncateMiddleText(it.outputJson, kCompactToolItemCapBytes);
+                break;
+            }
+            blocks.push_back(std::move(entry));
+        }
+        // Keep the newest entries if total exceeds transcript cap.
+        size_t startBlock = blocks.size();
+        size_t acc = 0;
+        while (startBlock > 0) {
+            const size_t nextSize = blocks[startBlock - 1].size() + 2;
+            if (acc + nextSize > kCompactTranscriptCapBytes && startBlock < blocks.size())
+                break;
+            acc += nextSize;
+            --startBlock;
+        }
+        std::string out;
+        out.reserve(acc + 128);
+        if (startBlock > 0)
+            out += u8"（更早的历史记录已按预算省略，请重点整合以下历史内容）\n\n";
+        for (size_t i = startBlock; i < blocks.size(); ++i) {
+            out += blocks[i];
+            out += "\n\n";
+        }
+        return out;
+    };
+
     std::vector<HistoryItem> history;
-    {
+    size_t turnStartSize = 0;
+    size_t lastCleanEnd = 0;
+    if (!turn.isCompact) {
         std::lock_guard<std::mutex> lock(mutex_);
+        TouchConversationLocked(turn.conversationId);
         auto &convHistory = histories_[turn.conversationId];
+        turnStartSize = convHistory.size();
+        lastCleanEnd = turnStartSize;
         HistoryItem userItem;
         userItem.kind = HistoryItem::Kind::UserMessage;
         userItem.text = turn.text;
         userItem.imageDataUrls = turn.imageDataUrls;
         convHistory.push_back(std::move(userItem));
         history = convHistory;
+    } else {
+        std::lock_guard<std::mutex> lock(mutex_);
+        TouchConversationLocked(turn.conversationId);
+        history = histories_[turn.conversationId];
     }
+
+    auto rollbackIncompleteTurn = [&](bool interrupted) {
+        if (turn.isCompact)
+            return;
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = histories_.find(turn.conversationId);
+        if (it == histories_.end())
+            return;
+        auto &convHistory = it->second;
+        if (lastCleanEnd <= turnStartSize) {
+            if (convHistory.size() > turnStartSize)
+                convHistory.resize(turnStartSize);
+        } else {
+            if (convHistory.size() > lastCleanEnd)
+                convHistory.resize(lastCleanEnd);
+            HistoryItem closing;
+            closing.kind = HistoryItem::Kind::AssistantMessage;
+            closing.text = interrupted
+                ? u8"[本轮已由用户中途停止；以上工具操作已执行，请等待用户的新指令，不要继续未完成的旧任务。]"
+                : u8"[本轮请求异常中断；以上工具操作已执行。]";
+            convHistory.push_back(std::move(closing));
+        }
+        history = convHistory;
+    };
 
     Emit({{"event", "taskStarted"}, {"conversationId", turn.conversationId}, {"taskId", turn.taskId}});
 
     const HANDLE hCancel = static_cast<HANDLE>(cancelEvent_);
     using Clock = std::chrono::steady_clock;
     bool promptAccepted = false;
-    auto executeRound = [&](bool useChatCompletions, int roundIndex, Clock::time_point retryDeadline, bool disableTools = false) -> RoundOutcome {
+    auto executeRound = [&](bool useChatCompletions, int roundIndex, Clock::time_point retryDeadline,
+                            bool disableTools = false, bool emitStreaming = true,
+                            const std::vector<HistoryItem> *customHistory = nullptr,
+                            const std::string &overrideSystem = {},
+                            const std::string &extraDirective = {}) -> RoundOutcome {
         RoundOutcome outcome;
+        const auto &activeHistory = customHistory ? *customHistory : history;
         const std::wstring path = endpoint.basePath + (useChatCompletions ? L"/chat/completions" : L"/responses");
-        const std::string bodyStr = (useChatCompletions ? BuildChatCompletionsPayload(turn, history, disableTools)
-                                                        : BuildResponsesPayload(turn, history, disableTools)).dump();
+        const std::string bodyStr = (useChatCompletions
+            ? BuildChatCompletionsPayload(turn, activeHistory, disableTools, overrideSystem, extraDirective)
+            : BuildResponsesPayload(turn, activeHistory, disableTools, overrideSystem, extraDirective)).dump();
         const auto deadline = (std::min)(Clock::now() + std::chrono::minutes(10), retryDeadline);
 
         InternetHandle connection(WinHttpConnect(SharedGatewaySession(endpoint.secure), endpoint.host.c_str(), endpoint.port, 0));
         AsyncGatewayRequest req(connection.value, L"POST", path, endpoint.secure);
-        DWORD disabled = WINHTTP_DISABLE_AUTHENTICATION | WINHTTP_DISABLE_COOKIES;
+        DWORD disabled = WINHTTP_DISABLE_AUTHENTICATION | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_KEEP_ALIVE;
         WinHttpSetOption(req.Get(), WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof(disabled));
 
         try {
@@ -986,7 +1202,8 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
             outcome.failed = true;
             outcome.errorMessage = error.what();
             outcome.retryableTransport = error.code == ERROR_WINHTTP_TIMEOUT || error.code == ERROR_WINHTTP_CANNOT_CONNECT ||
-                error.code == ERROR_WINHTTP_CONNECTION_ERROR || error.code == ERROR_WINHTTP_NAME_NOT_RESOLVED;
+                error.code == ERROR_WINHTTP_CONNECTION_ERROR || error.code == ERROR_WINHTTP_NAME_NOT_RESOLVED ||
+                error.code == ERROR_WINHTTP_INVALID_SERVER_RESPONSE;
             return outcome;
         }
         const DWORD status = req.StatusCode();
@@ -1033,7 +1250,7 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
             return outcome;
         }
 
-        if (!promptAccepted && status >= 200 && status < 300) {
+        if (emitStreaming && !promptAccepted && status >= 200 && status < 300) {
             promptAccepted = true;
             Emit({{"event", "gatewayPromptAccepted"}, {"conversationId", turn.conversationId}, {"taskId", turn.taskId}});
         }
@@ -1057,6 +1274,9 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
         auto emitText = [&](const std::string &delta) {
             if (delta.empty())
                 return;
+            outcome.text += delta;
+            if (!emitStreaming)
+                return;
             if (!textStarted) {
                 textStarted = true;
                 Emit({{"event", "textStarted"},
@@ -1065,7 +1285,6 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
                       {"messageId", msgId},
                       {"final", false}});
             }
-            outcome.text += delta;
             Emit({{"event", "textDelta"},
                   {"conversationId", turn.conversationId},
                   {"taskId", turn.taskId},
@@ -1077,6 +1296,8 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
             if (delta.empty())
                 return;
             outcome.thinking += delta;
+            if (!emitStreaming)
+                return;
             Emit({{"event", "thinkingDelta"},
                   {"conversationId", turn.conversationId},
                   {"taskId", turn.taskId},
@@ -1201,15 +1422,26 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
 
         SseLineParser sse;
         const bool declaredSse = contentType.find("text/event-stream") != std::string::npos;
-        for (;;) {
-            const DWORD count = req.Read(hCancel, stop_, &turnStop_, deadline);
-            if (!count)
-                break;
-            if (!declaredSse && !sse.SawAnySse() && rawBuffer.size() < 2 * 1024 * 1024)
-                rawBuffer.append(req.Bytes(), count);
-            sse.Feed(req.Bytes(), count, handleSseEvent);
-            if (streamDone || outcome.hasStreamError)
-                break;
+        try {
+            for (;;) {
+                const DWORD count = req.Read(hCancel, stop_, &turnStop_, deadline);
+                if (!count)
+                    break;
+                if (!declaredSse && !sse.SawAnySse() && rawBuffer.size() < 2 * 1024 * 1024)
+                    rawBuffer.append(req.Bytes(), count);
+                sse.Feed(req.Bytes(), count, handleSseEvent);
+                if (streamDone || outcome.hasStreamError)
+                    break;
+            }
+        } catch (const GatewayTransportError &error) {
+            outcome.failed = true;
+            outcome.errorMessage = error.what();
+            outcome.retryableTransport = !textStarted && outcome.thinking.empty() &&
+                chatCalls.empty() && responseCalls.empty() &&
+                (error.code == ERROR_WINHTTP_TIMEOUT || error.code == ERROR_WINHTTP_CANNOT_CONNECT ||
+                 error.code == ERROR_WINHTTP_CONNECTION_ERROR || error.code == ERROR_WINHTTP_NAME_NOT_RESOLVED ||
+                 error.code == ERROR_WINHTTP_INVALID_SERVER_RESPONSE);
+            return outcome;
         }
         sse.Finish(handleSseEvent);
 
@@ -1282,9 +1514,149 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
         return outcome;
     };
 
+    auto runCompactionPass = [&](size_t keepRecentTurns, bool allowLocalFallback, std::string &errorOut) -> bool {
+        errorOut.clear();
+        const auto turnStarts = findUserTurns(history);
+        size_t splitIndex = 0;
+        if (turn.isCompact) {
+            if (turnStarts.size() >= 3)
+                splitIndex = turnStarts[turnStarts.size() - 2];
+            else if (turnStarts.size() == 2)
+                splitIndex = turnStarts[1];
+            else if (turnStarts.size() == 1 && history.size() >= 2)
+                splitIndex = history.size();
+            else
+                return true; // Nothing meaningful to compact yet.
+        } else {
+            if (turnStarts.size() > keepRecentTurns)
+                splitIndex = turnStarts[turnStarts.size() - keepRecentTurns];
+            if (splitIndex > turnStartSize)
+                splitIndex = turnStartSize;
+        }
+
+        if (splitIndex == 0) {
+            if (!allowLocalFallback)
+                return false;
+            // Single massive turn overflow: shrink bulky historical ToolResult outputs in-place.
+            bool shrunk = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                auto &convHistory = histories_[turn.conversationId];
+                const size_t limit = convHistory.size() > 2 ? convHistory.size() - 2 : 0;
+                for (size_t i = 0; i < limit; ++i) {
+                    if (convHistory[i].kind == HistoryItem::Kind::ToolResult && convHistory[i].outputJson.size() > 2048) {
+                        convHistory[i].outputJson = TruncateMiddleText(convHistory[i].outputJson, 2048);
+                        shrunk = true;
+                    }
+                }
+                history = convHistory;
+            }
+            return shrunk;
+        }
+
+        const size_t beforeBytes = estimateHistoryBytes(history);
+        const std::string transcript = buildCompactTranscript(history, splitIndex);
+        const std::vector<HistoryItem> emptyHistory;
+        const std::string directive = std::string(u8"请将以下较早的工程对话压缩为结构化摘要：\n\n") + transcript;
+
+        RoundOutcome summaryOutcome = executeRound(
+            useChatCompletionsFallback_, 0, Clock::now() + std::chrono::minutes(3),
+            /*disableTools=*/true, /*emitStreaming=*/false, &emptyHistory, CompactSystemInstructions(), directive);
+        if (!useChatCompletionsFallback_ && summaryOutcome.fallbackToChat) {
+            useChatCompletionsFallback_ = true;
+            summaryOutcome = executeRound(
+                true, 0, Clock::now() + std::chrono::minutes(3),
+                /*disableTools=*/true, /*emitStreaming=*/false, &emptyHistory, CompactSystemInstructions(), directive);
+        }
+
+        std::string summaryText;
+        if (!summaryOutcome.failed && !TrimAscii(summaryOutcome.text).empty()) {
+            summaryText = TrimAscii(summaryOutcome.text);
+        } else if (allowLocalFallback) {
+            // Deterministic local fallback when overflow prevents even the summary call.
+            summaryText = std::string(u8"（上下文超限触发本地精简摘要）\n") + TruncateMiddleText(transcript, 8192);
+        } else {
+            errorOut = summaryOutcome.errorMessage.empty() ? std::string(u8"上下文压缩未返回有效摘要") : summaryOutcome.errorMessage;
+            return false;
+        }
+
+        size_t afterBytes = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            auto &convHistory = histories_[turn.conversationId];
+            if (splitIndex > convHistory.size())
+                splitIndex = convHistory.size();
+            std::vector<HistoryItem> compacted;
+            compacted.reserve(2 + (convHistory.size() - splitIndex));
+            HistoryItem sumUser;
+            sumUser.kind = HistoryItem::Kind::UserMessage;
+            sumUser.text = std::string(u8"[系统上下文摘要 — 以下为本会话早期多轮对话压缩后的工程记忆，请基于此继续回答，不要重复询问已确认事实]\n\n") + summaryText;
+            HistoryItem sumAsst;
+            sumAsst.kind = HistoryItem::Kind::AssistantMessage;
+            sumAsst.text = u8"已同步早期对话上下文摘要，将继续处理当前任务。";
+            compacted.push_back(std::move(sumUser));
+            compacted.push_back(std::move(sumAsst));
+            for (size_t i = splitIndex; i < convHistory.size(); ++i)
+                compacted.push_back(std::move(convHistory[i]));
+            convHistory = std::move(compacted);
+            history = convHistory;
+            afterBytes = estimateHistoryBytes(history);
+            if (!turn.isCompact) {
+                turnStartSize = turnStartSize >= splitIndex ? (2 + (turnStartSize - splitIndex)) : 2;
+                lastCleanEnd = lastCleanEnd >= splitIndex ? (2 + (lastCleanEnd - splitIndex)) : turnStartSize;
+            }
+        }
+        Emit({{"event", "contextCompacted"},
+              {"conversationId", turn.conversationId},
+              {"taskId", turn.taskId},
+              {"beforeBytes", beforeBytes},
+              {"afterBytes", afterBytes},
+              {"compactedItems", splitIndex}});
+        return true;
+    };
+
     try {
+        if (turn.isCompact) {
+            Emit({{"event", "contextCompacting"}, {"conversationId", turn.conversationId}, {"taskId", turn.taskId}});
+            std::string compactErr;
+            const bool ok = runCompactionPass(/*keepRecentTurns=*/2, /*allowLocalFallback=*/false, compactErr);
+            if (stop_ || turnStop_) {
+                Emit({{"event", "taskFinished"},
+                      {"conversationId", turn.conversationId},
+                      {"taskId", turn.taskId},
+                      {"status", "interrupted"},
+                      {"message", std::string()}});
+                return;
+            }
+            if (!ok) {
+                Emit({{"event", "taskFinished"},
+                      {"conversationId", turn.conversationId},
+                      {"taskId", turn.taskId},
+                      {"status", "failed"},
+                      {"message", compactErr}});
+                return;
+            }
+            Emit({{"event", "taskFinished"},
+                  {"conversationId", turn.conversationId},
+                  {"taskId", turn.taskId},
+                  {"status", "completed"},
+                  {"message", std::string()}});
+            return;
+        }
+
+        // Preventive automatic compaction before Round 0 when history exceeds budget.
+        const size_t autoBudget = autoCompactBudgetBytes_.load();
+        if (autoBudget > 0 && estimateHistoryBytes(history) >= autoBudget &&
+            findUserTurns(history).size() > kKeepRecentAutoTurns + 1) {
+            Emit({{"event", "contextCompacting"}, {"conversationId", turn.conversationId}, {"taskId", turn.taskId}});
+            std::string ignoredErr;
+            runCompactionPass(kKeepRecentAutoTurns + 1, /*allowLocalFallback=*/false, ignoredErr);
+        }
+
+        bool didOverflowCompact = false;
         for (int round = 0; round < kMaxToolRounds; ++round) {
             if (stop_ || turnStop_) {
+                rollbackIncompleteTurn(true);
                 Emit({{"event", "taskFinished"},
                       {"conversationId", turn.conversationId},
                       {"taskId", turn.taskId},
@@ -1295,7 +1667,7 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
 
             RoundOutcome outcome;
             auto retryDeadline = Clock::time_point::max();
-            constexpr int delays[] = {15, 30, 45, 60, 120};
+            constexpr int delays[] = {2, 10, 20, 45, 60};
             for (size_t retry = 0;; ++retry) {
                 outcome = executeRound(useChatCompletionsFallback_, round, retryDeadline);
                 if (!useChatCompletionsFallback_ && outcome.fallbackToChat) {
@@ -1308,11 +1680,17 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
                 if (retry == 0) retryDeadline = Clock::now() + std::chrono::minutes(5);
                 const auto delay = std::chrono::seconds((std::max)(static_cast<DWORD>(delays[retry]), outcome.retryAfter));
                 if (Clock::now() + delay >= retryDeadline) break;
+                Emit({{"event", "serviceError"},
+                      {"conversationId", turn.conversationId},
+                      {"taskId", turn.taskId},
+                      {"willRetry", true},
+                      {"message", outcome.errorMessage.empty() ? std::string(u8"网关连接波动，自动重试") : outcome.errorMessage}});
                 std::unique_lock<std::mutex> lock(mutex_);
                 if (cv_.wait_for(lock, delay, [this] { return stop_.load() || turnStop_.load(); })) break;
             }
 
             if (stop_ || turnStop_) {
+                rollbackIncompleteTurn(true);
                 Emit({{"event", "taskFinished"},
                       {"conversationId", turn.conversationId},
                       {"taskId", turn.taskId},
@@ -1321,7 +1699,18 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
                 return;
             }
 
+            if (outcome.failed && !didOverflowCompact && IsContextOverflowError(outcome.httpStatus, outcome.errorMessage)) {
+                didOverflowCompact = true;
+                Emit({{"event", "contextCompacting"}, {"conversationId", turn.conversationId}, {"taskId", turn.taskId}});
+                std::string compactErr;
+                if (runCompactionPass(/*keepRecentTurns=*/2, /*allowLocalFallback=*/true, compactErr)) {
+                    --round;
+                    continue;
+                }
+            }
+
             if (outcome.failed) {
+                rollbackIncompleteTurn(false);
                 Emit({{"event", "taskFinished"},
                       {"conversationId", turn.conversationId},
                       {"taskId", turn.taskId},
@@ -1382,6 +1771,7 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
             // Execute each tool call via AiPane -> ReplyTool callback sequentially
             for (const auto &tc : outcome.toolCalls) {
                 if (stop_ || turnStop_) {
+                    rollbackIncompleteTurn(true);
                     Emit({{"event", "taskFinished"},
                           {"conversationId", turn.conversationId},
                           {"taskId", turn.taskId},
@@ -1416,6 +1806,7 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
                 Json toolResult;
                 bool toolSuccess = false;
                 if (!WaitForToolReply(reqKey, toolResult, toolSuccess)) {
+                    rollbackIncompleteTurn(true);
                     Emit({{"event", "taskFinished"},
                           {"conversationId", turn.conversationId},
                           {"taskId", turn.taskId},
@@ -1438,6 +1829,10 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
                     history = histories_[turn.conversationId];
                 }
             }
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                lastCleanEnd = histories_[turn.conversationId].size();
+            }
         }
 
         // Give the model one final tool-less summary round so the user always sees
@@ -1448,7 +1843,7 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
                 Emit({{"event", "textComplete"},
                       {"conversationId", turn.conversationId},
                       {"taskId", turn.taskId},
-                      {"messageId", turn.taskId + "-msg-summary"},
+                      {"messageId", turn.taskId + "-msg-" + std::to_string(kMaxToolRounds)},
                       {"text", finalSummary.text},
                       {"final", true}});
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -1456,6 +1851,12 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
                 assistantItem.kind = HistoryItem::Kind::AssistantMessage;
                 assistantItem.text = finalSummary.text;
                 histories_[turn.conversationId].push_back(std::move(assistantItem));
+            } else {
+                std::lock_guard<std::mutex> lock(mutex_);
+                HistoryItem closing;
+                closing.kind = HistoryItem::Kind::AssistantMessage;
+                closing.text = u8"[本轮工具调用次数已达上限，已保留全部工具输出]";
+                histories_[turn.conversationId].push_back(std::move(closing));
             }
         }
 
@@ -1466,12 +1867,14 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
               {"toolRoundLimit", true},
               {"message", u8"工具调用已达 " + std::to_string(kMaxToolRounds) + u8" 轮，已保留工具结果"}});
     } catch (const CancelledException &) {
+        rollbackIncompleteTurn(true);
         Emit({{"event", "taskFinished"},
               {"conversationId", turn.conversationId},
               {"taskId", turn.taskId},
               {"status", "interrupted"},
               {"message", std::string()}});
     } catch (const std::exception &ex) {
+        rollbackIncompleteTurn(false);
         Emit({{"event", "taskFinished"},
               {"conversationId", turn.conversationId},
               {"taskId", turn.taskId},

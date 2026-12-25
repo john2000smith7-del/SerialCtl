@@ -353,9 +353,17 @@ class CodexSession {
                 if (cb) cb({{"event", "response"}, {"token", token}, {"result", Json::object()}});
                 return true;
             case Operation::SetConfig:
-            case Operation::CompactConversation:
                 if (cb) cb({{"event", "response"}, {"token", token}, {"result", Json::object()}});
                 return true;
+            case Operation::CompactConversation: {
+                const auto taskId = gateway_.CompactConversation(
+                    data.value("conversationId", std::string()),
+                    data.value("defaultModel", std::string()));
+                if (taskId.empty())
+                    return false;
+                if (cb) cb({{"event", "response"}, {"token", token}, {"result", {{"taskId", taskId}}}});
+                return true;
+            }
             case Operation::ServerHome:
             case Operation::ReadDirectory:
             case Operation::DirectoryFallback:

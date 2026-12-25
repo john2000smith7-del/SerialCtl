@@ -267,6 +267,7 @@ class AiController : public QAbstractListModel {
     QString pendingText_;
     QString pendingRemoteDir_;
     bool pendingAccess_=false, pendingPermission_=false;
+    bool turnExplicitTerminalLock_ = false;
     void showTurn(const QString& text,bool access,bool permission,const QString& remoteDir = {}) {
         auto& chat=chats_[current_];
         if (chat.title==tr("新对话 %1").arg(current_+1) || isGeneratedRecentTitle(chat.title)) {
@@ -614,6 +615,7 @@ class AiController : public QAbstractListModel {
         saveCurrentHistorySnapshot();
         pendingText_.clear();
         pendingRemoteDir_.clear();
+        turnExplicitTerminalLock_ = false;
         terminal_.release();
         workspace_.release();
         busy_=stopping_=false;
@@ -835,6 +837,16 @@ class AiController : public QAbstractListModel {
                     append("notice", msg);
                     replyTool(reqId, {{QStringLiteral("error"), msg}}, false);
                     return;
+                }
+            }
+            if (mcpMethod.startsWith(QStringLiteral("terminal.")) && !turnExplicitTerminalLock_ &&
+                !(hostHooks.mcpReadOnly && hostHooks.mcpReadOnly()) && hostHooks.sessionById) {
+                const QString targetSid = effectiveArgs.value(QStringLiteral("sessionId")).toString().trimmed();
+                if (!targetSid.isEmpty()) {
+                    if (auto* targetSession = hostHooks.sessionById(targetSid);
+                        targetSession && targetSession->connected() && targetSession != monitorTarget_) {
+                        selectMonitorForAi(targetSid, true);
+                    }
                 }
             }
             append("notice", QStringLiteral("MCP  ") + mcpMethod);
@@ -1095,6 +1107,9 @@ class AiController : public QAbstractListModel {
                     draftImages_.files.clear();
                 }
                 endResetModel();
+                autoCompacting_ = false;
+                lastCompactNotice_.invalidate();
+                clearRemoteGit();
                 if (deferredSend_.active) {
                     const auto next = deferredSend_;
                     deferredSend_ = {};
@@ -1110,6 +1125,8 @@ class AiController : public QAbstractListModel {
                 if (stopping_) stopRequest();
             } else if (op=="compact") {
                 if (compacting_) {
+                    const QString tid = result["taskId"].toString();
+                    if (compactTurn_.isEmpty() && !tid.isEmpty()) compactTurn_ = tid;
                     compactTimer_.start(compactSawCompacted_ ? (compactTurn_.isEmpty() ? 1500 : 5000) : 180000);
                     status(compactSawCompacted_ ? tr("上下文已压缩，等待服务收尾…") : tr("正在压缩上下文…"),
                            pet::Activity::Thinking);
@@ -1752,8 +1769,10 @@ public:
         expireOperation(token_);
     }
     Q_INVOKABLE void compact() {
-        if (!ready_ || busy_ || compacting_ || current_<0 || profile_.value("mode").toInt()==0 ||
-            profile_.value("provider").toInt()!=0 || !request("compact",{{"conversationId",chats_[current_].id}})) return;
+        const int mode = profile_.value("mode").toInt();
+        const bool compactSupported = (mode == 0) || (mode != 0 && profile_.value("provider").toInt() == 0);
+        if (!ready_ || busy_ || compacting_ || current_<0 || !compactSupported ||
+            !request("compact",{{"conversationId",chats_[current_].id},{"defaultModel",modelName()}})) return;
         busy_=true;
         compacting_=true;
         compactSawCompacted_=false;
@@ -1766,6 +1785,7 @@ public:
             const auto op = requests_.take(token);
             if (op.isEmpty() || closing_) return;
             restoring_={};
+            if (op == QStringLiteral("new")) deferredSend_ = {};
             if (op == QStringLiteral("compact")) clearCompactionState();
             finish(tr("服务未及时响应，当前对话保持不变"),pet::Activity::Failed);
         });
@@ -1973,12 +1993,15 @@ public:
             emit changed();
             return;
         }
+        saveCurrentHistorySnapshot();
+        clearRemoteGit();
         creatingAt_=path.isEmpty() ? directory() : path;
         const QString useModel = !selectedModel_.isEmpty() ? selectedModel_
             : (!connectionModel_.isEmpty() ? connectionModel_ : models_.value(0));
         if (!request("new",{{"cwd",creatingAt_},{"defaultModel",useModel}})) return;
         busy_=true;
         status(tr("正在创建对话"),pet::Activity::Connecting);
+        expireOperation(token_);
     }
     Q_INVOKABLE void select(int i) {
         if (busy_ || i<0 || i>=chats_.size() || current_==i) return;
@@ -2060,6 +2083,7 @@ public:
             }
             busy_ = true;
             status(tr("正在创建对话…"), pet::Activity::Thinking);
+            expireOperation(token_);
             return true;
         }
         if (text.trimmed().isEmpty()) {
@@ -2074,8 +2098,26 @@ public:
         auto& chat=chats_[current_];
         QString payload=text;
         const QString cleanRemoteDir=remoteDir.trimmed();
+        turnExplicitTerminalLock_ = (permission != 0);
+        auto formatConnectedTerminalsSummary = [&]() -> QString {
+            if (!hostHooks.connectedSessions) return {};
+            const auto list = hostHooks.connectedSessions(monitorTarget_);
+            if (list.isEmpty()) return {};
+            QStringList items;
+            const int limit = qMin(list.size(), 12);
+            for (int i = 0; i < limit; ++i) {
+                const auto obj = list.at(i).toObject();
+                const QString sid = obj.value(QStringLiteral("sessionId")).toString();
+                const QString addr = obj.value(QStringLiteral("address")).toString();
+                const QString kind = obj.value(QStringLiteral("kind")).toString();
+                if (sid.isEmpty()) continue;
+                items.append(QStringLiteral("%1 (%2, %3)").arg(sid, addr, kind));
+            }
+            return items.isEmpty() ? QString() : (QStringLiteral(" Connected terminals: ") + items.join(QStringLiteral(", ")) + QLatin1Char('.'));
+        };
         if (permission!=0) {
             if (!target || !target->connected() || permission<1 || permission>2) {
+                turnExplicitTerminalLock_ = false;
                 status_=tr("终端已断开，请重新选择本轮授权");
                 emit changed();
                 return false;
@@ -2092,15 +2134,17 @@ public:
                               : "Read-only mode for this turn: only serialctl_read/serialctl_screen/serialctl_observe and mcp_sftp_list are permitted; do not modify files or execute mutating commands.]");
             }
         } else if (hostHooks.sessionId) {
+            const QString connectedSummary = formatConnectedTerminalsSummary();
             if (monitorTarget_ && monitorTarget_->connected()) {
                 const bool canWrite = !(hostHooks.mcpReadOnly && hostHooks.mcpReadOnly());
                 const int numId = hostHooks.sessionId(monitorTarget_);
                 terminal_.bind(monitorTarget_, canWrite, numId);
                 payload += "\n\n[SerialCtl AI live terminal: " + terminal_.id() + " (" + monitorTarget_->address() + "); " +
-                           (canWrite ? "read/write enabled." : "read only.") +
+                           (canWrite ? "read/write enabled." : "read only.") + connectedSummary +
                            " Use mcp_ai_list_terminals and mcp_ai_select_terminal to switch the right-side live terminal without switching left-side session cards.]";
-            } else if (hostHooks.connectedSessions && !hostHooks.connectedSessions(nullptr).isEmpty()) {
-                payload += "\n\n[SerialCtl AI live terminal: none selected; call mcp_ai_list_terminals and mcp_ai_select_terminal to pick a connected terminal without switching left-side session cards.]";
+            } else if (!connectedSummary.isEmpty()) {
+                payload += "\n\n[SerialCtl AI live terminal: none selected." + connectedSummary +
+                           " Call mcp_ai_list_terminals and mcp_ai_select_terminal to pick a connected terminal without switching left-side session cards.]";
             }
         }
         if (access) {

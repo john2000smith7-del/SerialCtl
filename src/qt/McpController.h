@@ -357,14 +357,55 @@ class McpController : public QObject {
             int effectiveCount = int(m.DisplayLineCount());
             while (effectiveCount > 0 && m.LineText(size_t(effectiveCount - 1)).empty()) --effectiveCount;
             const int limit = qBound(1, args.value(QStringLiteral("lines")).toInt(200), 2000);
-            const int start = std::max(0, effectiveCount - limit);
+            int start = std::max(0, effectiveCount - limit);
+            if (args.contains(QStringLiteral("after"))) {
+                const int after = args.value(QStringLiteral("after")).toInt(0);
+                if (after >= 0 && after <= effectiveCount) {
+                    start = std::max(after, effectiveCount - limit);
+                }
+            }
             QStringList out;
-            out.reserve(effectiveCount - start);
+            out.reserve(std::max(0, effectiveCount - start));
             for (int i = start; i < effectiveCount; ++i) out.append(QString::fromStdWString(m.LineText(size_t(i))));
             return {{QStringLiteral("ok"), true},
                     {QStringLiteral("sessionId"), ensureSessionId(item)},
                     {QStringLiteral("totalLines"), effectiveCount},
+                    {QStringLiteral("cursor"), effectiveCount},
                     {QStringLiteral("returnedLines"), out.size()},
+                    {QStringLiteral("text"), out.join(QLatin1Char('\n'))}};
+        }
+        if (method == QStringLiteral("terminal.observe")) {
+            auto* item = findSession(args.value(QStringLiteral("sessionId")).toString());
+            if (!item) return {{QStringLiteral("error"), QStringLiteral("会话不存在")}};
+            item->flushOutput();
+            const auto& m = item->model();
+            int effectiveCount = int(m.DisplayLineCount());
+            while (effectiveCount > 0 && m.LineText(size_t(effectiveCount - 1)).empty()) --effectiveCount;
+            const int limit = qBound(1, args.value(QStringLiteral("lines")).toInt(80), 500);
+            int start = std::max(0, effectiveCount - limit);
+            const bool hasAfter = args.contains(QStringLiteral("after"));
+            const int after = hasAfter ? args.value(QStringLiteral("after")).toInt(0) : -1;
+            if (hasAfter && after >= 0 && after <= effectiveCount) {
+                start = std::max(after, effectiveCount - limit);
+            }
+            QStringList out;
+            out.reserve(std::max(0, effectiveCount - start));
+            for (int i = start; i < effectiveCount; ++i) out.append(QString::fromStdWString(m.LineText(size_t(i))));
+            const QString currentLine = effectiveCount > 0
+                ? QString::fromStdWString(m.LineText(size_t(effectiveCount - 1)))
+                : QString();
+            const int mode = item->ssh() ? 0 : item->localSerial() ? 1 : item->serial() ? 3 : item->cmd() ? 4 : 2;
+            static const char* const kinds[] = {"ssh", "serial", "telnet", "remoteSerial", "cmd"};
+            return {{QStringLiteral("ok"), true},
+                    {QStringLiteral("sessionId"), ensureSessionId(item)},
+                    {QStringLiteral("address"), item->address()},
+                    {QStringLiteral("kind"), QString::fromLatin1(kinds[mode])},
+                    {QStringLiteral("connected"), item->connected()},
+                    {QStringLiteral("totalLines"), effectiveCount},
+                    {QStringLiteral("cursor"), effectiveCount},
+                    {QStringLiteral("hasNewOutput"), hasAfter ? (effectiveCount > after) : (effectiveCount > 0)},
+                    {QStringLiteral("returnedLines"), out.size()},
+                    {QStringLiteral("currentLine"), currentLine},
                     {QStringLiteral("text"), out.join(QLatin1Char('\n'))}};
         }
         if (method == QStringLiteral("terminal.send_text")) {

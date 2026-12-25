@@ -47,6 +47,7 @@ class GatewayAiClient {
     std::string StartTask(const std::string &conversationId, const std::string &text,
                           const std::string &model, const std::string &effort,
                           const std::vector<std::string> &imageDataUrls = {});
+    std::string CompactConversation(const std::string &conversationId, const std::string &model = {});
     bool ReplyTool(const Json &requestId, const Json &result, bool success);
 
     std::vector<GatewayModelInfo> Models() const;
@@ -57,6 +58,8 @@ class GatewayAiClient {
     static Json BuildToolsForChatCompletions();
     static bool ShouldFallbackToChatCompletions(unsigned long statusCode, const std::string &responseBody);
     static std::vector<GatewayModelInfo> ParseModelsPayload(const std::string &body, std::string &errorOut);
+    static bool IsContextOverflowError(unsigned long statusCode, const std::string &errorMessage);
+    void SetAutoCompactBudgetBytesForTest(size_t bytes) { autoCompactBudgetBytes_.store(bytes); }
 
   private:
     struct HistoryItem {
@@ -71,6 +74,7 @@ class GatewayAiClient {
     };
 
     struct PendingTurn {
+        bool isCompact = false;
         std::string conversationId;
         std::string taskId;
         std::string text;
@@ -87,16 +91,21 @@ class GatewayAiClient {
 
     void WorkerMain(ServerSettings settings);
     void RunTurn(const ServerSettings &settings, const PendingTurn &turn);
+    void RunCompactTurn(const ServerSettings &settings, const PendingTurn &turn);
+    void TouchConversationLocked(const std::string &conversationId);
     void Emit(Json event);
     bool WaitForToolReply(const std::string &reqKey, Json &resultOut, bool &successOut);
-    Json BuildResponsesPayload(const PendingTurn &turn, const std::vector<HistoryItem> &history, bool disableTools = false) const;
-    Json BuildChatCompletionsPayload(const PendingTurn &turn, const std::vector<HistoryItem> &history, bool disableTools = false) const;
+    Json BuildResponsesPayload(const PendingTurn &turn, const std::vector<HistoryItem> &history, bool disableTools = false,
+                               const std::string &overrideSystem = {}, const std::string &extraDirective = {}) const;
+    Json BuildChatCompletionsPayload(const PendingTurn &turn, const std::vector<HistoryItem> &history, bool disableTools = false,
+                                     const std::string &overrideSystem = {}, const std::string &extraDirective = {}) const;
 
     std::thread worker_;
     std::atomic<bool> stop_{false};
     std::atomic<bool> turnStop_{false};
     std::atomic<bool> running_{false};
     std::atomic<bool> ready_{false};
+    std::atomic<size_t> autoCompactBudgetBytes_{180 * 1024};
     bool useChatCompletionsFallback_ = false;
 
     void *cancelEvent_ = nullptr; // Win32 HANDLE (manual-reset event)
@@ -108,6 +117,7 @@ class GatewayAiClient {
     std::string defaultModel_;
     std::string activeConversationId_;
     std::map<std::string, std::vector<HistoryItem>> histories_;
+    std::deque<std::string> historyOrder_;
     std::deque<PendingTurn> pendingTurns_;
     std::map<std::string, ToolWaiter> toolWaiters_;
     std::uint64_t nextTurnSeq_ = 1;
