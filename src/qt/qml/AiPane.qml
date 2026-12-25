@@ -1246,13 +1246,14 @@ Item {
                 width: chatCol.width
                 height: visible ? busyPill.height : 0
                 Item {
+                    id: busyHost
                     width: Math.min(820, Math.max(120, chat.width - 30))
                     anchors.horizontalCenter: parent.horizontalCenter
                     height: parent.height
                     RoundedBox {
                         id: busyPill
-                        width: Math.min(parent.width, busyRow.implicitWidth + 24)
-                        height: 32; radius: theme.cardRadius
+                        width: Math.min(busyHost.width, busyText.implicitWidth + 40)
+                        height: 32; radius: theme.cardRadius; clip: true
                         color: theme.processBg
                         borderWidth: theme.hairline; borderColor: theme.border
                         Row {
@@ -1270,7 +1271,10 @@ Item {
                                 }
                             }
                             Text {
+                                id: busyText
                                 anchors.verticalCenter: parent.verticalCenter
+                                width: Math.min(implicitWidth, Math.max(0, busyHost.width - 40))
+                                elide: Text.ElideRight; maximumLineCount: 1
                                 text: assistantChat && assistantChat.status ? assistantChat.status : "正在思考…"
                                 color: theme.muted
                                 font.family: uiFontFamily; font.pixelSize: 13

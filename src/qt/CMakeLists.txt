@@ -181,6 +181,7 @@ if(WIN32)
     add_executable(serialctl-ai ${qt_ai_host_sources})
     set_target_properties(serialctl-ai PROPERTIES AUTOMOC OFF)
     target_include_directories(serialctl-ai PRIVATE ../ai ../mcp ../platform ../connections ../app ../../third_party/json)
+    target_compile_definitions(serialctl-ai PRIVATE SERIALCTL_QT_AI_HOST=1)
     qt_configure_native_host(serialctl-ai)
     target_link_libraries(serialctl-ai PRIVATE gdiplus winhttp ws2_32 advapi32 ole32 crypt32 shell32)
     if(SERIALCTL_QT_STATIC_EXPERIMENT)
@@ -192,7 +193,7 @@ if(WIN32)
         target_sources(serialctl-qt PRIVATE ${qt_embedded_host_sources})
         target_include_directories(serialctl-qt PRIVATE ../ai ../mcp ../sftp ../tftp ../update ../power ../logging
             ../network ../platform ../connections ../terminal ../app ../xfer ../../third_party/json)
-        target_compile_definitions(serialctl-qt PRIVATE SERIALCTL_QT_EMBEDDED_AI_HOST=1 SERIALCTL_QT_EMBEDDED_POWER_HOST=1
+        target_compile_definitions(serialctl-qt PRIVATE SERIALCTL_QT_AI_HOST=1 SERIALCTL_QT_EMBEDDED_AI_HOST=1 SERIALCTL_QT_EMBEDDED_POWER_HOST=1
             SERIALCTL_QT_EMBEDDED_TERMINAL_HOST=1)
         target_link_libraries(serialctl-qt PRIVATE gdiplus winhttp ws2_32 advapi32 ole32 crypt32 shell32 setupapi)
     else()

@@ -1,4 +1,7 @@
 #include "GatewayAiClient.h"
+#ifdef SERIALCTL_QT_AI_HOST
+#include "../qt/McpToolPolicy.h"
+#endif
 #include "CodexProtocol.h"
 #include "Win32Helpers.h"
 
@@ -395,9 +398,18 @@ std::string ExtractGatewayErrorMessage(unsigned long statusCode, const std::stri
 }
 
 bool ShouldExposeDynamicToolToGateway(const std::string &name) {
-    return name != "mcp_app_quit" && name != "mcp_app_launch" && name != "mcp_app_activate" &&
-           name != "mcp_ai_send" && name != "mcp_ai_stop" && name != "mcp_ai_status" &&
-           name != "mcp_ai_workspace";
+    if (name == "mcp_app_quit" || name == "mcp_app_launch" || name == "mcp_app_activate" ||
+        name == "mcp_ai_send" || name == "mcp_ai_stop" || name == "mcp_ai_status" ||
+        name == "mcp_ai_workspace")
+        return false;
+#ifdef SERIALCTL_QT_AI_HOST
+    if (name.rfind("mcp_", 0) == 0 && name.rfind("mcp_workspace_", 0) != 0) {
+        const std::string method = ResolveMcpMethodFromDynamicTool(name);
+        if (method.empty() || !serialctl::qt::mcpAllowedTool(method, false))
+            return false;
+    }
+#endif
+    return true;
 }
 
 std::string GatewaySystemInstructions() {
