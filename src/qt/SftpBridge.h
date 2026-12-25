@@ -1,10 +1,16 @@
 #pragma once
 #include "SftpController.h"
+#include "ChildProcess.h"
+#include "PasswordPipe.h"
+#include "PuttyHostKey.h"
 #include "Win32Helpers.h"
 #include "json.hpp"
+#include <atomic>
 #include <map>
+#include <mutex>
 #include <set>
 #include <algorithm>
+#include <thread>
 
 namespace serialctl::qt {
 // One instance per authenticated SSH helper. Only the stdin thread drives
@@ -18,7 +24,387 @@ class SftpBridge {
     bool refresh_ = false;
     bool changed_ = false;
     bool followPending_ = false;
+    std::thread diffThread_;
+    std::mutex diffMutex_;
+    std::atomic_bool diffCancel_{false};
+    unsigned diffToken_ = 0;
+    bool diffDone_ = false;
+    Json diffReply_;
     static std::string utf(const std::wstring& s) { return WideToMultiByte(s, CP_UTF8); }
+
+    void joinDiffWorker() {
+        diffCancel_.store(true);
+        if (diffThread_.joinable()) diffThread_.join();
+        diffCancel_.store(false);
+    }
+
+    static std::wstring findPlinkExecutable() {
+        std::wstring path(32768, L'\0');
+        const DWORD len = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+        if (!len || len >= path.size()) return {};
+        path.resize(len);
+        const size_t slash = path.find_last_of(L"\\/");
+        if (slash == std::wstring::npos) return {};
+        const std::wstring candidate = path.substr(0, slash + 1) + L"plink.exe";
+        return GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES ? candidate : std::wstring{};
+    }
+
+    static bool runRemotePlinkScript(const Controller::Endpoint& endpoint, const std::string& scriptUtf8,
+                                     const std::atomic_bool& cancel, DWORD timeoutMs,
+                                     std::string& stdoutOut, std::string& errorOut) {
+        const std::wstring plink = findPlinkExecutable();
+        if (plink.empty()) { errorOut = "未找到 plink.exe"; return false; }
+        const std::uint64_t deadline = GetTickCount64() + timeoutMs;
+        std::wstring hostKey, werr;
+        if (!ResolvePuttyHostKey(plink, endpoint.host, endpoint.port, endpoint.username, endpoint.password,
+                                 hostKey, werr, &cancel, {}, false, deadline)) {
+            errorOut = utf(werr);
+            return false;
+        }
+        PasswordPipe pwPipe;
+        if (!endpoint.password.empty() && !pwPipe.Open(endpoint.password, werr)) {
+            errorOut = utf(werr);
+            return false;
+        }
+        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+        HANDLE inRead = nullptr, inWrite = nullptr, outRead = nullptr, outWrite = nullptr, nulErr = nullptr;
+        auto cleanupHandles = [&] {
+            if (inRead) CloseHandle(inRead);
+            if (inWrite) CloseHandle(inWrite);
+            if (outRead) CloseHandle(outRead);
+            if (outWrite) CloseHandle(outWrite);
+            if (nulErr) CloseHandle(nulErr);
+        };
+        if (!CreatePipe(&inRead, &inWrite, &sa, 65536) || !CreatePipe(&outRead, &outWrite, &sa, 65536)) {
+            cleanupHandles();
+            errorOut = "创建远程快照管道失败";
+            return false;
+        }
+        if (!SetHandleInheritable(inWrite, false, L"stdin", werr) ||
+            !SetHandleInheritable(outRead, false, L"stdout", werr)) {
+            cleanupHandles();
+            errorOut = utf(werr);
+            return false;
+        }
+        nulErr = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                             &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (nulErr == INVALID_HANDLE_VALUE) {
+            nulErr = nullptr;
+            cleanupHandles();
+            errorOut = "打开 NUL 失败";
+            return false;
+        }
+        RestrictedProcessStartup startup;
+        if (!startup.Initialize(inRead, outWrite, nulErr, {}, werr)) {
+            cleanupHandles();
+            errorOut = utf(werr);
+            return false;
+        }
+        std::wstring cmdLine = QuoteCommandLineArgument(plink) +
+            L" -batch -T -P " + std::to_wstring(endpoint.port) +
+            L" -l " + QuoteCommandLineArgument(endpoint.username);
+        if (!endpoint.password.empty())
+            cmdLine += L" -pwfile " + QuoteCommandLineArgument(pwPipe.Name());
+        if (!hostKey.empty())
+            cmdLine += L" -hostkey " + QuoteCommandLineArgument(hostKey);
+        cmdLine += L" " + QuoteCommandLineArgument(endpoint.host) + L" \"sh -s\"";
+        std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
+        cmdBuf.push_back(L'\0');
+        PROCESS_INFORMATION pi{};
+        const BOOL started = CreateProcessW(plink.c_str(), cmdBuf.data(), nullptr, nullptr, TRUE,
+            CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, startup.StartupInfo(), &pi);
+        CloseHandle(inRead); inRead = nullptr;
+        CloseHandle(outWrite); outWrite = nullptr;
+        CloseHandle(nulErr); nulErr = nullptr;
+        if (!started) {
+            cleanupHandles();
+            errorOut = "启动远程快照进程失败";
+            return false;
+        }
+        // Write script to child stdin then close to signal EOF.
+        size_t writtenTotal = 0;
+        while (writtenTotal < scriptUtf8.size() && !cancel.load()) {
+            pwPipe.Poll();
+            DWORD chunk = 0;
+            const DWORD want = static_cast<DWORD>(std::min<size_t>(4096, scriptUtf8.size() - writtenTotal));
+            if (!WriteFile(inWrite, scriptUtf8.data() + writtenTotal, want, &chunk, nullptr) || !chunk) break;
+            writtenTotal += chunk;
+        }
+        CloseHandle(inWrite); inWrite = nullptr;
+
+        stdoutOut.clear();
+        constexpr size_t kMaxOut = 2 * 1024 * 1024;
+        char buf[4096];
+        bool exited = false;
+        while (!cancel.load()) {
+            pwPipe.Poll();
+            DWORD avail = 0;
+            while (PeekNamedPipe(outRead, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+                DWORD got = 0;
+                const DWORD toRead = std::min<DWORD>(avail, sizeof(buf));
+                if (!ReadFile(outRead, buf, toRead, &got, nullptr) || !got) break;
+                if (stdoutOut.size() < kMaxOut) {
+                    const size_t take = std::min<size_t>(got, kMaxOut - stdoutOut.size());
+                    stdoutOut.append(buf, take);
+                }
+            }
+            if (WaitForSingleObject(pi.hProcess, 25) == WAIT_OBJECT_0) {
+                exited = true;
+                break;
+            }
+            if (GetTickCount64() >= deadline) break;
+        }
+        if (exited) {
+            DWORD avail = 0;
+            while (PeekNamedPipe(outRead, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+                DWORD got = 0;
+                if (!ReadFile(outRead, buf, std::min<DWORD>(avail, sizeof(buf)), &got, nullptr) || !got) break;
+                if (stdoutOut.size() < kMaxOut) {
+                    const size_t take = std::min<size_t>(got, kMaxOut - stdoutOut.size());
+                    stdoutOut.append(buf, take);
+                }
+            }
+        } else {
+            TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, 1000);
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        CloseHandle(outRead);
+        if (cancel.load()) { errorOut = "已取消远程快照"; return false; }
+        if (!exited) { errorOut = "远程快照超时"; return false; }
+        return true;
+    }
+
+    static std::string buildRemoteDiffBeforeScript(const std::string& cwd) {
+        std::string s = "PY=$(command -v python3 || command -v python)\n"
+                        "[ -n \"$PY\" ] || { echo 'SERIALCTL_REMOTE_DIFF_JSON:{\"error\":\"no_python\"}'; exit 0; }\n"
+                        "exec \"$PY\" - << 'SERIALCTL_DIFF_BEFORE_EOF'\n"
+                        "import hashlib, json, os, stat, sys, tempfile\n"
+                        "cwd = " + Json(cwd).dump() + "\n";
+        s += R"PY(
+ART_EXT = (".o", ".obj", ".ko", ".a", ".so", ".exe", ".elf", ".pdb", ".pyc", ".class", ".bin", ".img")
+SKIP_DIRS = {".git", ".svn", ".ssh", ".gnupg", ".aws", "node_modules", "__pycache__", ".venv",
+             "build", "out", "obj", "objs", "objects", "output", "dist", "cmakefiles"}
+def is_art(name):
+    n = name.lower()
+    return n.endswith(ART_EXT) or (n.startswith(".") and n.endswith((".o.cmd", ".ko.cmd")))
+def read_text(path):
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode) or st.st_size < 0 or st.st_size > 262144:
+            return None, None
+        with open(path, "rb") as f:
+            raw = f.read(st.st_size + 1)
+        if len(raw) != st.st_size or raw.startswith(b"\x7fELF") or b"\0" in raw:
+            return None, None
+        return raw.decode("utf-8", errors="replace"), hashlib.sha256(raw).hexdigest()
+    except OSError:
+        return None, None
+files = {}
+total_bytes = 0
+if os.path.isdir(cwd):
+    base_depth = cwd.rstrip("/").count("/")
+    for folder, dirs, names in os.walk(cwd):
+        depth = folder.rstrip("/").count("/") - base_depth
+        if depth >= 5:
+            dirs[:] = []
+        else:
+            dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d.lower() not in SKIP_DIRS)
+        for name in sorted(names):
+            if len(files) >= 400 or total_bytes >= 4 * 1024 * 1024:
+                break
+            if name.startswith(".") or is_art(name):
+                continue
+            full = os.path.join(folder, name)
+            txt, dig = read_text(full)
+            if txt is None:
+                continue
+            rel = os.path.relpath(full, cwd).replace("\\", "/")
+            files[rel] = {"digest": dig, "text": txt}
+            total_bytes += len(txt.encode("utf-8", errors="ignore"))
+        if len(files) >= 400 or total_bytes >= 4 * 1024 * 1024:
+            break
+fd, mark = tempfile.mkstemp(prefix=".serialctl-diff-", suffix=".json", dir="/tmp")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump({"cwd": cwd, "files": files}, f, ensure_ascii=True, separators=(",", ":"))
+    print("SERIALCTL_REMOTE_DIFF_JSON:" + json.dumps({"mark": mark}, ensure_ascii=True, separators=(",", ":")))
+except Exception as e:
+    try: os.unlink(mark)
+    except OSError: pass
+    print("SERIALCTL_REMOTE_DIFF_JSON:" + json.dumps({"error": str(e)}, ensure_ascii=True))
+SERIALCTL_DIFF_BEFORE_EOF
+)PY";
+        return s;
+    }
+
+    static std::string buildRemoteDiffAfterScript(const std::string& cwd, const std::string& mark) {
+        std::string s = "PY=$(command -v python3 || command -v python)\n"
+                        "[ -n \"$PY\" ] || { echo 'SERIALCTL_REMOTE_DIFF_JSON:{\"changes\":[]}'; exit 0; }\n"
+                        "exec \"$PY\" - << 'SERIALCTL_DIFF_AFTER_EOF'\n"
+                        "import difflib, hashlib, json, os, stat, sys\n"
+                        "cwd = " + Json(cwd).dump() + "\n"
+                        "mark = " + Json(mark).dump() + "\n";
+        s += R"PY(
+ART_EXT = (".o", ".obj", ".ko", ".a", ".so", ".exe", ".elf", ".pdb", ".pyc", ".class", ".bin", ".img")
+SKIP_DIRS = {".git", ".svn", ".ssh", ".gnupg", ".aws", "node_modules", "__pycache__", ".venv",
+             "build", "out", "obj", "objs", "objects", "output", "dist", "cmakefiles"}
+def is_art(name):
+    n = name.lower()
+    return n.endswith(ART_EXT) or (n.startswith(".") and n.endswith((".o.cmd", ".ko.cmd")))
+def read_text(path):
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode) or st.st_size < 0 or st.st_size > 262144:
+            return None, None
+        with open(path, "rb") as f:
+            raw = f.read(st.st_size + 1)
+        if len(raw) != st.st_size or raw.startswith(b"\x7fELF") or b"\0" in raw:
+            return None, None
+        return raw.decode("utf-8", errors="replace"), hashlib.sha256(raw).hexdigest()
+    except OSError:
+        return None, None
+def make_diff(rel, old_t, new_t, action):
+    old_lines = old_t.splitlines(True) if old_t else []
+    new_lines = new_t.splitlines(True) if new_t else []
+    a_name = "/dev/null" if action == "create" else ("a/" + rel)
+    b_name = "/dev/null" if action == "delete" else ("b/" + rel)
+    diff_lines = list(difflib.unified_diff(old_lines, new_lines, fromfile=a_name, tofile=b_name, n=3))
+    diff = "".join(diff_lines)
+    added = sum(1 for l in diff_lines if l.startswith("+") and not l.startswith("+++"))
+    removed = sum(1 for l in diff_lines if l.startswith("-") and not l.startswith("---"))
+    trunc = False
+    if len(diff.encode("utf-8")) > 48 * 1024:
+        diff = diff[:46000] + "\n... [Diff 已截断]\n"
+        trunc = True
+    return diff, added, removed, trunc
+before_files = {}
+try:
+    if mark.startswith("/tmp/.serialctl-diff-") and os.path.isfile(mark):
+        with open(mark, "r", encoding="utf-8") as f:
+            snap = json.load(f)
+        before_files = snap.get("files", {})
+except Exception:
+    before_files = {}
+finally:
+    try:
+        if mark.startswith("/tmp/.serialctl-diff-"):
+            os.unlink(mark)
+    except OSError:
+        pass
+after_files = {}
+if os.path.isdir(cwd):
+    base_depth = cwd.rstrip("/").count("/")
+    for folder, dirs, names in os.walk(cwd):
+        depth = folder.rstrip("/").count("/") - base_depth
+        if depth >= 5:
+            dirs[:] = []
+        else:
+            dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d.lower() not in SKIP_DIRS)
+        for name in sorted(names):
+            if len(after_files) >= 500:
+                break
+            if name.startswith(".") or is_art(name):
+                continue
+            full = os.path.join(folder, name)
+            txt, dig = read_text(full)
+            if txt is None:
+                continue
+            rel = os.path.relpath(full, cwd).replace("\\", "/")
+            after_files[rel] = {"digest": dig, "text": txt}
+        if len(after_files) >= 500:
+            break
+records = []
+for rel in sorted(set(before_files.keys()) | set(after_files.keys())):
+    if len(records) >= 80:
+        break
+    b = before_files.get(rel)
+    a = after_files.get(rel)
+    if b is None and a is not None:
+        diff, add_n, rem_n, tr = make_diff(rel, "", a["text"], "create")
+        records.append({"path": rel, "action": "create", "diff": diff, "fullText": a["text"][:131072], "addedLines": add_n, "removedLines": rem_n, "truncated": tr})
+    elif b is not None and a is None:
+        diff, add_n, rem_n, tr = make_diff(rel, b["text"], "", "delete")
+        records.append({"path": rel, "action": "delete", "diff": diff, "fullText": "", "addedLines": add_n, "removedLines": rem_n, "truncated": tr})
+    elif b["digest"] != a["digest"]:
+        diff, add_n, rem_n, tr = make_diff(rel, b["text"], a["text"], "edit")
+        records.append({"path": rel, "action": "edit", "diff": diff, "fullText": a["text"][:131072], "addedLines": add_n, "removedLines": rem_n, "truncated": tr})
+print("SERIALCTL_REMOTE_DIFF_JSON:" + json.dumps({"changes": records}, ensure_ascii=True, separators=(",", ":")))
+SERIALCTL_DIFF_AFTER_EOF
+)PY";
+        return s;
+    }
+
+    static Json parseSentinelJson(const std::string& raw) {
+        const std::string prefix = "SERIALCTL_REMOTE_DIFF_JSON:";
+        const auto pos = raw.rfind(prefix);
+        if (pos == std::string::npos) return Json{{"error", "未收到远程快照响应"}};
+        size_t end = raw.find_first_of("\r\n", pos + prefix.size());
+        const std::string body = raw.substr(pos + prefix.size(), end == std::string::npos ? std::string::npos : end - (pos + prefix.size()));
+        auto parsed = Json::parse(body, nullptr, false);
+        return parsed.is_object() ? parsed : Json{{"error", "远程快照 JSON 无效"}};
+    }
+
+    Json diffRequest(const Json& request, const Controller::Endpoint& endpoint) {
+        const auto token = request.value("token", 0u);
+        const auto op = request.value("op", "");
+        Json response{{"token", token}};
+        if (!token) { response["error"] = "无效的快照请求"; return response; }
+        if (op == "remoteDiffCancel") {
+            if (diffToken_ == token) {
+                joinDiffWorker();
+                diffToken_ = 0;
+                diffDone_ = false;
+            }
+            return response;
+        }
+        if (op == "remoteDiffPoll") {
+            std::lock_guard<std::mutex> lock(diffMutex_);
+            if (diffToken_ != token) { response["error"] = "快照请求已结束"; return response; }
+            if (!diffDone_) { response["pending"] = true; return response; }
+            auto done = std::move(diffReply_);
+            diffToken_ = 0;
+            diffDone_ = false;
+            done["token"] = token;
+            return done;
+        }
+        if (op == "remoteDiffBefore" || op == "remoteDiffAfter") {
+            const auto target = request.value("target", "");
+            const auto mark = request.value("mark", "");
+            if (target.empty() || target.front() != '/' || target.size() > 4096) {
+                response["error"] = "无效的远程目录路径";
+                return response;
+            }
+            joinDiffWorker();
+            {
+                std::lock_guard<std::mutex> lock(diffMutex_);
+                diffToken_ = token;
+                diffDone_ = false;
+                diffReply_ = Json::object();
+            }
+            const bool isAfter = (op == "remoteDiffAfter");
+            const std::string script = isAfter ? buildRemoteDiffAfterScript(target, mark)
+                                               : buildRemoteDiffBeforeScript(target);
+            diffThread_ = std::thread([this, endpoint, script, isAfter]() {
+                std::string out, err;
+                Json res;
+                if (!runRemotePlinkScript(endpoint, script, diffCancel_, isAfter ? 12000u : 9000u, out, err)) {
+                    res = Json{{"error", err.empty() ? "远程快照执行失败" : err}};
+                } else {
+                    res = parseSentinelJson(out);
+                }
+                res["phase"] = isAfter ? "after" : "before";
+                std::lock_guard<std::mutex> lock(diffMutex_);
+                diffReply_ = std::move(res);
+                diffDone_ = true;
+            });
+            response["pending"] = true;
+            return response;
+        }
+        response["error"] = "未知的快照操作";
+        return response;
+    }
     static std::wstring field(const Json& request, const char* key) {
         const auto value = request.value(key, std::string{});
         return MultiByteToWide(reinterpret_cast<const BYTE*>(value.data()), value.size(), CP_UTF8);
@@ -403,12 +789,19 @@ class SftpBridge {
         }
     }
 public:
+    ~SftpBridge() { joinDiffWorker(); }
     void handle(const std::string& data, const Controller::Endpoint& endpoint) {
         try {
             const auto request=Json::parse(data);
             const auto op=request.value("op","");
             if (op=="projectList" || op=="projectMkdir" || op=="projectPoll" || op=="projectCancel") {
                 const auto line="PROJECT "+projectRequest(request,endpoint).dump()+"\n";
+                std::fwrite(line.data(),1,line.size(),stderr);
+                std::fflush(stderr);
+                return;
+            }
+            if (op=="remoteDiffBefore" || op=="remoteDiffAfter" || op=="remoteDiffPoll" || op=="remoteDiffCancel") {
+                const auto line="DIFF "+diffRequest(request,endpoint).dump()+"\n";
                 std::fwrite(line.data(),1,line.size(),stderr);
                 std::fflush(stderr);
                 return;

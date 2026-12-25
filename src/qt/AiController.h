@@ -144,6 +144,25 @@ class AiController : public QAbstractListModel {
     QVariantList remoteGitEntries_;
     QString remoteGitNotice_, remoteGitPreview_;
     bool remoteGitIsRepo_ = false;
+    QPointer<TerminalSession> remoteDiffSession_;
+    QString remoteDiffDir_, remoteDiffMark_, remoteDiffFinishStatus_;
+    pet::Activity remoteDiffFinishActivity_ = pet::Activity::Done;
+    bool remoteDiffBeforePending_ = false, remoteDiffAfterPending_ = false;
+    QJsonObject remoteDiffPendingParams_;
+    QMetaObject::Connection remoteDiffBeforeConn_, remoteDiffAfterConn_, remoteDiffStateConn_;
+    void clearRemoteDiff() {
+        disconnect(remoteDiffBeforeConn_);
+        disconnect(remoteDiffAfterConn_);
+        disconnect(remoteDiffStateConn_);
+        if ((remoteDiffBeforePending_ || remoteDiffAfterPending_) && remoteDiffSession_)
+            remoteDiffSession_->cancelRemoteDiff();
+        remoteDiffBeforePending_ = remoteDiffAfterPending_ = false;
+        remoteDiffSession_.clear();
+        remoteDiffDir_.clear();
+        remoteDiffMark_.clear();
+        remoteDiffFinishStatus_.clear();
+        remoteDiffPendingParams_ = {};
+    }
     bool antigravity() const {
         return profile_.value("mode").toInt()!=0 && profile_.value("provider").toInt()==1;
     }
@@ -443,6 +462,7 @@ class AiController : public QAbstractListModel {
         importToken_=0;
         requests_.clear();
         practiceToken_=0;
+        clearRemoteDiff();
         task_.clear();
         status(status_.isEmpty() || status_ == tr("正在断开") ? tr("AI 未连接") : status_,
                failed ? pet::Activity::Failed : pet::Activity::Offline);
@@ -611,6 +631,7 @@ class AiController : public QAbstractListModel {
     }
     void finish(QString text,pet::Activity activity) {
         clearCompactionState();
+        clearRemoteDiff();
         cancelActiveLocalCmd();
         endExecTracking();
         saveCurrentHistorySnapshot();
@@ -1288,8 +1309,40 @@ class AiController : public QAbstractListModel {
             const bool ok = outcome=="completed";
             const bool stopped = outcome=="interrupted" || outcome=="canceled";
             if (!ok && !message.isEmpty()) append("notice",explainServiceError(message));
-            finish(ok ? tr("回复完成") : stopped ? tr("已停止") : tr("任务失败"),
-                ok ? pet::Activity::Done : stopped ? pet::Activity::Stopped : pet::Activity::Failed);
+            const QString finalText = ok ? tr("回复完成") : stopped ? tr("已停止") : tr("任务失败");
+            const auto finalAct = ok ? pet::Activity::Done : stopped ? pet::Activity::Stopped : pet::Activity::Failed;
+            if (!stopping_ && !remoteDiffMark_.isEmpty() && remoteDiffSession_ &&
+                remoteDiffSession_->connected() && !remoteDiffAfterPending_) {
+                remoteDiffAfterPending_ = true;
+                remoteDiffFinishStatus_ = finalText;
+                remoteDiffFinishActivity_ = finalAct;
+                const auto sessionPtr = remoteDiffSession_;
+                const auto diffDir = remoteDiffDir_;
+                const auto diffMark = remoteDiffMark_;
+                disconnect(remoteDiffAfterConn_);
+                disconnect(remoteDiffStateConn_);
+                auto finishAfter = [this](const QJsonArray& changes) {
+                    if (!remoteDiffAfterPending_) return;
+                    disconnect(remoteDiffAfterConn_);
+                    disconnect(remoteDiffStateConn_);
+                    remoteDiffAfterPending_ = false;
+                    for (const auto& item : changes)
+                        recordChange(item.toObject(), tr("远程"));
+                    const QString txt = remoteDiffFinishStatus_;
+                    const auto act = remoteDiffFinishActivity_;
+                    finish(txt, act);
+                };
+                remoteDiffAfterConn_ = connect(sessionPtr, &TerminalSession::remoteDiffAfterReady, this,
+                    [finishAfter](QJsonArray changes, QString) { finishAfter(changes); });
+                remoteDiffStateConn_ = connect(sessionPtr, &TerminalSession::stateChanged, this,
+                    [sessionPtr, finishAfter] {
+                        if (!sessionPtr || !sessionPtr->connected()) finishAfter({});
+                    });
+                status(tr("正在统计远程文件修改…"), pet::Activity::Working);
+                sessionPtr->startRemoteDiffAfter(diffDir, diffMark);
+                return;
+            }
+            finish(finalText, finalAct);
         } else if (!stopping_ && (kind=="textDelta" || kind=="textComplete" || kind=="thinkingDelta")) {
             const bool thinking=kind=="thinkingDelta";
             const auto text=event["text"].toString();
@@ -2156,7 +2209,7 @@ public:
                 payload+="\n[SerialCtl active remote workspace: SSH "+target->address()+
                          ", directory: "+cleanRemoteDir+". "+
                          (permission==2
-                              ? "Read, write, modify, transfer and command execution are enabled in this directory: use serialctl_command/serialctl_observe/serialctl_read on "+terminal_.id()+" (cd to this directory) and mcp_sftp_* tools (sessionId="+terminal_.id()+") to read, create, edit, delete, transfer or build files.]"
+                              ? "Read, write, modify, transfer and command execution are enabled in this directory: use serialctl_command/serialctl_observe/serialctl_read on "+terminal_.id()+" (cd to this directory; note serialctl_command accepts single-line commands, so for reliable file creation/editing prefer single-line python3 -c, base64 -d, or mcp_sftp_upload) and mcp_sftp_* tools (sessionId="+terminal_.id()+") to read, create, edit, delete, transfer or build files. File creations, edits and deletions in this directory are automatically diffed into the right-side Changes panel at turn end.]"
                               : "Read-only mode for this turn: only serialctl_read/serialctl_screen/serialctl_observe and mcp_sftp_list are permitted; do not modify files or execute mutating commands.]");
             }
         } else if (hostHooks.sessionId) {
@@ -2195,6 +2248,47 @@ public:
                 if (!staged.isEmpty()) params["localFiles"]=staged;
             }
         }
+        const bool trackGatewayRemoteDiff = !upload && profile_.value("mode").toInt() == 0 &&
+            permission == 2 && !cleanRemoteDir.isEmpty() && directories::valid(cleanRemoteDir) &&
+            target && target->ssh() && target->connected();
+        if (trackGatewayRemoteDiff) {
+            clearRemoteDiff();
+            busy_ = true;
+            remembered_ = false;
+            remoteDiffSession_ = target;
+            remoteDiffDir_ = cleanRemoteDir;
+            remoteDiffPendingParams_ = params;
+            remoteDiffBeforePending_ = true;
+            if (!chat.images.files.isEmpty()) {
+                pendingText_ = text;
+                pendingRemoteDir_ = cleanRemoteDir;
+                pendingAccess_ = access != 0;
+                pendingPermission_ = permission != 0;
+            } else showTurn(text, access != 0, permission != 0, cleanRemoteDir);
+            auto proceedSend = [this](const QString& mark) {
+                if (!remoteDiffBeforePending_) return;
+                disconnect(remoteDiffBeforeConn_);
+                disconnect(remoteDiffStateConn_);
+                remoteDiffBeforePending_ = false;
+                remoteDiffMark_ = mark;
+                const auto sendParams = remoteDiffPendingParams_;
+                remoteDiffPendingParams_ = {};
+                if (!request("send", sendParams)) {
+                    finish(tr("AI 请求发送失败"), pet::Activity::Failed);
+                    return;
+                }
+                status(tr("正在思考…"), pet::Activity::Thinking);
+            };
+            remoteDiffBeforeConn_ = connect(target, &TerminalSession::remoteDiffBeforeReady, this,
+                [proceedSend](QString mark, QString) { proceedSend(mark); });
+            remoteDiffStateConn_ = connect(target, &TerminalSession::stateChanged, this,
+                [target, proceedSend] {
+                    if (!target || !target->connected()) proceedSend({});
+                });
+            status(tr("正在快照远程工作区…"), pet::Activity::Thinking);
+            target->startRemoteDiffBefore(cleanRemoteDir);
+            return true;
+        }
         if (upload ? !uploadRequest("uploadStart",{{"files",chat.images.localFiles()}}) : !request("send",params)) {
             clearUpload();
             terminal_.release();
@@ -2216,6 +2310,11 @@ public:
         const bool nonCancellableCompact = compacting_ && profile_.value("mode").toInt() != 0;
         if (!ready_ || !busy_ || stopping_ || nonCancellableCompact || current_<0 || !restoring_.isEmpty() ||
             requests_.values().contains("compact") || requests_.values().contains("new")) return;
+        if (remoteDiffBeforePending_ || remoteDiffAfterPending_) {
+            clearRemoteDiff();
+            finish(tr("已停止"), pet::Activity::Stopped);
+            return;
+        }
         cancelActiveLocalCmd();
         if (uploadToken_) return failUpload(tr("已停止上传"),true);
         stopping_=true;

@@ -464,6 +464,9 @@ void TerminalModel::ScrollDown(int count) {
 void TerminalModel::EraseDisplay(int mode) {
     Screen& screen = ActiveScreen();
     if (mode == 2 || mode == 3) {
+        // Firmware/UEFI full-screen clears on the primary screen must not leak a stale
+        // SGR 7 reverse-video flag into subsequent plain kernel boot output.
+        if (!alternateScreen_) attributes_.inverse = false;
         for (TerminalLine& line : screen.lines) line = EraseBlankLine();
         if (mode == 3) {
             ++screenGeneration_;
@@ -739,6 +742,21 @@ void TerminalModel::ExecuteCsi(wchar_t finalCharacter, TerminalFeedResult& resul
         }
         break;
     case L'p':
+        if (prefix == L'!') {
+            // VT220 DECSTR (Soft Terminal Reset): reset SGR/modes without clearing screen history.
+            attributes_ = {};
+            savedAttributes_ = {};
+            cursorVisible_ = true;
+            originMode_ = false;
+            autoWrap_ = true;
+            insertMode_ = false;
+            decSpecialGraphics_ = false;
+            applicationCursorKeys_ = false;
+            screen.scrollTop = 0;
+            screen.scrollBottom = rows_ - 1;
+            screen.wrapPending = false;
+            return;
+        }
         if (prefix == L'?' && !csiBuffer_.empty() && csiBuffer_.back() == L'$' &&
             responseRole_ == ResponseRole::Owner) {
             const int mode = parameters[0];

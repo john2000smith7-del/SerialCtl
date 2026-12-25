@@ -45,7 +45,10 @@ QColor TerminalView::resolveContrastForeground(const QColor& fg, const QColor& b
     if (contrastRatio(fg, bg) >= minRatio) return fg;
     const QColor darkTarget(12, 16, 20);
     const QColor lightTarget(248, 250, 252);
-    const bool darken = contrastRatio(darkTarget, bg) >= contrastRatio(lightTarget, bg);
+    const double darkRatio = contrastRatio(darkTarget, bg);
+    const double lightRatio = contrastRatio(lightTarget, bg);
+    const bool preferLight = relativeLuminance(fg) >= 0.55 && relativeLuminance(bg) < 0.30 && lightRatio >= 4.0;
+    const bool darken = !preferLight && darkRatio >= lightRatio;
     int h = 0, s = 0, l = 0;
     fg.getHsl(&h, &s, &l);
     if (h >= 0 && s > 20) {
@@ -90,7 +93,7 @@ QColor TerminalView::resolveAnsiColor(const TerminalColor& color, const QColor& 
         0x55585e,0xd73636,0x1b8a3c,0xa16b00,0x006ee6,0x9e3fd0,0x008394,0x252a30
     };
     static const QRgb lightBgPalette[] = {
-        0x1d1d1f,0xd93636,0x26b862,0xd8a61c,0x2b7de9,0xa04ad0,0x1fa3b5,0xd4d8de,
+        0x1d1d1f,0xc62828,0x1f9d52,0xd8a61c,0x1b5ec2,0x8931b2,0x0e7c8c,0xd4d8de,
         0x636366,0xe55353,0x34cc72,0xe8bc38,0x4c96f5,0xb86ee0,0x3ab9ca,0xffffff
     };
     static const QRgb darkFgPalette[] = {
@@ -115,6 +118,61 @@ QColor TerminalView::resolveAnsiColor(const TerminalColor& color, const QColor& 
     const auto channel = [](int n) { return n ? 55 + n * 40 : 0; };
     i -= 16;
     return {channel(i / 36), channel(i / 6 % 6), channel(i % 6)};
+}
+
+bool TerminalView::rowHasNonBlackExplicitBg(const TerminalLine& line) {
+    for (const auto& cell : line.cells) {
+        if (cell.continuation) continue;
+        const auto& bg = cell.attributes.background;
+        if (bg.kind != TerminalColor::Kind::Default &&
+            !(bg.kind == TerminalColor::Kind::Indexed && bg.index == 0))
+            return true;
+    }
+    return false;
+}
+
+bool TerminalView::isLightBlackCanvasRow(const TerminalLine& line) {
+    bool hasBlackBg = false;
+    for (const auto& cell : line.cells) {
+        if (cell.continuation) continue;
+        const auto& style = cell.attributes;
+        const bool isBlackBg = style.background.kind == TerminalColor::Kind::Indexed && style.background.index == 0;
+        if (style.background.kind != TerminalColor::Kind::Default && !isBlackBg)
+            return false; // Row has colored/light TUI backgrounds (e.g., UEFI 47m/44m borders) -> preserve 40m highlight
+        if (!style.inverse && style.background.kind == TerminalColor::Kind::Default && cell.character != L' ')
+            return false; // Row has plain default-canvas text alongside inline 40m badge -> preserve badge
+        if (!style.inverse && isBlackBg)
+            hasBlackBg = true;
+    }
+    return hasBlackBg;
+}
+
+std::pair<QColor, QColor> TerminalView::resolveCellColors(const TerminalAttributes& style,
+                                                          const QColor& defaultFg, const QColor& defaultBg,
+                                                          bool dark, bool blackCanvasRow, bool* explicitBg) {
+    const bool isBlackBg = style.background.kind == TerminalColor::Kind::Indexed && style.background.index == 0;
+    const bool normalizeBlackCanvas = !dark && blackCanvasRow && !style.inverse && isBlackBg;
+    QColor bg = normalizeBlackCanvas
+        ? defaultBg
+        : resolveAnsiColor(style.background, defaultBg, dark, false, true);
+    QColor fg;
+    if (normalizeBlackCanvas) {
+        const bool isAnsiWhite = style.foreground.kind == TerminalColor::Kind::Indexed &&
+            (style.foreground.index == 7 || style.foreground.index == 15);
+        fg = isAnsiWhite ? defaultFg : resolveAnsiColor(style.foreground, defaultFg, false, style.bold, false);
+    } else if (style.inverse) {
+        const bool bothDefault = style.foreground.kind == TerminalColor::Kind::Default &&
+                                 style.background.kind == TerminalColor::Kind::Default;
+        fg = bothDefault ? defaultFg : resolveAnsiColor(style.foreground, defaultFg, true, style.bold, false);
+        std::swap(fg, bg);
+    } else {
+        const bool useDarkFgPalette = dark || (style.background.kind != TerminalColor::Kind::Default &&
+                                               relativeLuminance(bg) < 0.35);
+        fg = resolveAnsiColor(style.foreground, defaultFg, useDarkFgPalette, style.bold, false);
+    }
+    if (explicitBg)
+        *explicitBg = style.inverse || (!normalizeBlackCanvas && style.background.kind != TerminalColor::Kind::Default);
+    return {fg, bg};
 }
 
 TerminalView::TerminalView() {
@@ -582,6 +640,8 @@ void TerminalView::paint(QPainter* p) {
                         QString::fromStdWString(line.timestamp));
         p->save();
         p->setClipRect(contentClip);
+        const bool nonBlackBgRow = !dark_ && !altScreen && rowHasNonBlackExplicitBg(line);
+        const bool blackCanvasRow = !dark_ && !altScreen && !nonBlackBgRow && isLightBlackCanvasRow(line);
         const int colStart = std::max(0, leftCol_ - 1);
         const int colEnd = std::min(int(line.cells.size()), leftCol_ + visCols + 2);
         for (int col = colStart; col < colEnd; ++col) {
@@ -591,9 +651,11 @@ void TerminalView::paint(QPainter* p) {
             const bool selected = start_ && end_ && first <= Cell(index,col) && Cell(index,col) <= last;
             const bool wide = col + 1 < int(line.cells.size()) && line.cells[col+1].continuation;
             QRect rect(gutter() + (col - leftCol_) * cw, y, wide ? cw * 2 : cw, rh);
-            auto fg = resolveAnsiColor(style.foreground, text, dark_, style.bold, false);
-            auto bg = resolveAnsiColor(style.background, base, dark_, false, true);
-            if (style.inverse) std::swap(fg, bg);
+            const bool trailingErasedBlack = !dark_ && !altScreen && !nonBlackBgRow &&
+                !style.inverse && cell.character == L' ' && col >= int(line.used) &&
+                style.background.kind == TerminalColor::Kind::Indexed && style.background.index == 0;
+            bool explicitBg = false;
+            auto [fg, bg] = resolveCellColors(style, text, base, dark_, blackCanvasRow || trailingErasedBlack, &explicitBg);
             while (span != spans.end() && (span->line < index ||
                    (span->line == index && span->endColumn <= col))) ++span;
             const bool match = span != spans.end() && span->line == index && span->startColumn <= col;
@@ -604,7 +666,6 @@ void TerminalView::paint(QPainter* p) {
                 bg = QColor("#235a47");
                 fg = Qt::white;
             }
-            const bool explicitBg = style.inverse || style.background.kind != TerminalColor::Kind::Default;
             if (match || selected || explicitBg)
                 p->fillRect(rect, bg);
             if (cell.character == L' ') continue;

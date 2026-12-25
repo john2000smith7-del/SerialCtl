@@ -755,6 +755,22 @@ int main() {
                    ifcfgLine.cells[0].attributes.background.kind == serialctl::TerminalColor::Kind::Default,
                "Linux output after ?47l/?1047l must restore primary attributes instead of leaking inverse");
     }
+    // Primary-screen Phytium/EDK2 UEFI exit: DECSTR (!p) and CSI 2 J must clear stale SGR 7 inverse.
+    {
+        serialctl::TerminalModel phytium(80, 24);
+        phytium.Feed(L"\x1b[7;30;47mUEFI Selected Item\x1b[!pBooting Linux...\r\n", L"");
+        const auto bootLine = phytium.DisplayLine(0);
+        Expect(!bootLine.cells[18].attributes.inverse &&
+                   bootLine.cells[18].attributes.foreground.kind == serialctl::TerminalColor::Kind::Default &&
+                   bootLine.cells[18].attributes.background.kind == serialctl::TerminalColor::Kind::Default,
+               "DECSTR (CSI ! p) must reset inverse and explicit SGR colors");
+
+        serialctl::TerminalModel phytium2(80, 24);
+        phytium2.Feed(L"\x1b[7mUEFI Menu\x1b[2J\x1b[H[0.000] Linux kernel boot\r\n", L"");
+        const auto kline = phytium2.DisplayLine(0);
+        Expect(!kline.cells[0].attributes.inverse,
+               "Primary-screen full clear (CSI 2 J) must clear stale SGR 7 inverse before kernel boot");
+    }
     if (failures == 0) std::cout << "Terminal model tests passed\n";
     return failures == 0 ? 0 : 1;
 }

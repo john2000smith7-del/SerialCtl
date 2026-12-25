@@ -5,6 +5,7 @@
 #include "CmdLineEditor.h"
 
 #include <QObject>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
 #include <QVariantMap>
@@ -66,6 +67,9 @@ public:
     Q_INVOKABLE void browseProject(const QString& path);
     Q_INVOKABLE void createProjectDirectory(const QString& parentPath, const QString& name);
     Q_INVOKABLE void cancelProject();
+    void startRemoteDiffBefore(const QString& directory);
+    void startRemoteDiffAfter(const QString& directory, const QString& mark);
+    void cancelRemoteDiff();
     Q_INVOKABLE void fileAction(QVariantMap request);
     bool available() const;
     void clearScreen();
@@ -162,6 +166,8 @@ signals:
     void logMessage(const QString& text);
     void projectResult(QString path,QStringList children,QString error);
     void projectDirectoryCreated(QString path,QString error);
+    void remoteDiffBeforeReady(QString mark, QString error);
+    void remoteDiffAfterReady(QJsonArray changes, QString error);
     void filesChanged();
     void transferChanged();
     void sftpChanged();
@@ -183,6 +189,8 @@ private:
     QString projectKey_;
     unsigned projectSerial_=0, projectToken_=0;
     QString projectCreatePath_;
+    unsigned diffSerial_=0, diffToken_=0;
+    bool diffIsAfter_=false;
     QString pendingOsc_, lastPrompt_;
     void observeDirectory();
     void start(const QString& password = {});

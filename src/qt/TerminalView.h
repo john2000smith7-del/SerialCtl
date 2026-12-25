@@ -68,6 +68,10 @@ public:
     void setCursorStyle(int style);
     static QColor resolveContrastForeground(const QColor& fg, const QColor& bg, double minRatio);
     static QColor resolveAnsiColor(const TerminalColor& color, const QColor& fallback, bool dark, bool bold, bool isBackground);
+    static bool isLightBlackCanvasRow(const TerminalLine& line);
+    static bool rowHasNonBlackExplicitBg(const TerminalLine& line);
+    static std::pair<QColor, QColor> resolveCellColors(const TerminalAttributes& style,
+        const QColor& defaultFg, const QColor& defaultBg, bool dark, bool blackCanvasRow, bool* explicitBg = nullptr);
     QByteArray wheelSequenceFor(QPointF pos, int angleDeltaY, Qt::KeyboardModifiers modifiers) const;
     void scrollHorizontalTo(int column);
     int horizontalOffset() const { return leftCol_; }

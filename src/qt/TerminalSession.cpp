@@ -354,6 +354,8 @@ void TerminalSession::finish(const QString& reason) {
     emit transferChanged();
     projectKey_.clear();
     projectToken_=0;
+    diffToken_=0;
+    diffIsAfter_=false;
     pendingSftp_.clear();
     sftp_.clear();
     files_.clear();
@@ -443,6 +445,43 @@ void TerminalSession::cancelProject() {
     if (token) fileAction({{"op","projectCancel"},{"token",token}});
 }
 
+void TerminalSession::cancelRemoteDiff() {
+    const auto token = diffToken_;
+    diffToken_ = 0;
+    diffIsAfter_ = false;
+    if (token) fileAction({{"op","remoteDiffCancel"},{"token",token}});
+}
+
+void TerminalSession::startRemoteDiffBefore(const QString& directory) {
+    cancelRemoteDiff();
+    if (!ssh() || !connected_ || !directories::valid(directory))
+        return emit remoteDiffBeforeReady({}, tr("请检查 SSH 连接和远程工作区路径"));
+    if (!++diffSerial_) ++diffSerial_;
+    diffToken_ = diffSerial_;
+    diffIsAfter_ = false;
+    fileAction({{"op","remoteDiffBefore"},{"token",diffToken_},{"target",directory}});
+    QTimer::singleShot(10000, this, [this, token = diffToken_] {
+        if (token != diffToken_) return;
+        cancelRemoteDiff();
+        emit remoteDiffBeforeReady({}, tr("远程工作区基线快照超时"));
+    });
+}
+
+void TerminalSession::startRemoteDiffAfter(const QString& directory, const QString& mark) {
+    cancelRemoteDiff();
+    if (!ssh() || !connected_ || !directories::valid(directory) || mark.isEmpty())
+        return emit remoteDiffAfterReady({}, tr("远程工作区状态无效"));
+    if (!++diffSerial_) ++diffSerial_;
+    diffToken_ = diffSerial_;
+    diffIsAfter_ = true;
+    fileAction({{"op","remoteDiffAfter"},{"token",diffToken_},{"target",directory},{"mark",mark}});
+    QTimer::singleShot(13000, this, [this, token = diffToken_] {
+        if (token != diffToken_) return;
+        cancelRemoteDiff();
+        emit remoteDiffAfterReady({}, tr("统计远程文件修改超时"));
+    });
+}
+
 void TerminalSession::browseProject(const QString& path) {
     cancelProject();
     if (!ssh() || !connected_ || (!path.isEmpty() && !directories::valid(path)))
@@ -501,9 +540,10 @@ void TerminalSession::fileAction(QVariantMap request) {
         emit sftpChanged();
         return;
     }
-    // The bridge responds once per command, on separate PROJECT and SFTP streams.
+    // The bridge responds once per command, on separate PROJECT, DIFF and SFTP streams.
     const auto op=request.value("op").toString();
-    if (op!="projectList" && op!="projectPoll" && op!="projectCancel") {
+    if (op!="projectList" && op!="projectMkdir" && op!="projectPoll" && op!="projectCancel" &&
+        op!="remoteDiffBefore" && op!="remoteDiffAfter" && op!="remoteDiffPoll" && op!="remoteDiffCancel") {
         const bool starts=op=="uploads" || op=="downloads" || op=="retry" || op=="upload" || op=="download";
         pendingSftp_.enqueue(starts);
         if (starts) ++transferEpoch_;
@@ -568,6 +608,23 @@ void TerminalSession::readStatus() {
             if (!directories::valid(path) || !reply["children"].isArray())
                 emit projectResult({}, {}, reply["error"].toString(tr("目录响应无效")));
             else emit projectResult(path,reply["children"].toVariant().toStringList(),{});
+        } else if (ssh() && connected_ && line.startsWith("DIFF ")) {
+            const auto reply = QJsonDocument::fromJson(line.mid(5)).object();
+            if (!diffToken_ || reply["token"].toDouble() != diffToken_) continue;
+            if (reply["pending"].toBool()) {
+                QTimer::singleShot(100, this, [this, token = diffToken_] {
+                    if (token == diffToken_) fileAction({{"op","remoteDiffPoll"},{"token",token}});
+                });
+                continue;
+            }
+            const bool isAfter = diffIsAfter_ || reply["phase"].toString() == QStringLiteral("after");
+            diffToken_ = 0;
+            diffIsAfter_ = false;
+            if (isAfter) {
+                emit remoteDiffAfterReady(reply["changes"].toArray(), reply["error"].toString());
+            } else {
+                emit remoteDiffBeforeReady(reply["mark"].toString(), reply["error"].toString());
+            }
         } else if (ssh() && connected_ && line.startsWith("SFTP ")) {
             if (!pendingSftp_.isEmpty()) pendingSftp_.dequeue();
             auto update = QJsonDocument::fromJson(line.mid(5)).object().toVariantMap();
