@@ -253,13 +253,14 @@ inline bool IsBuildOrIntermediateArtifactPath(std::string_view path) {
     const std::string_view ext = baseName.substr(dot);
     static constexpr std::string_view kExts[] = {
         ".o",     ".obj",  ".d",     ".dep",  ".crf",  ".axf",   ".elf",    ".bin",
-        ".hex",   ".s19",  ".srec",  ".ihex", ".map",  ".lst",   ".htm",    ".fed",
-        ".lnp",   ".sct",  ".pdb",   ".ilk",  ".idb",  ".exp",   ".lib",    ".a",
-        ".so",    ".dll",  ".exe",   ".out",  ".tlog", ".log",   ".tmp",    ".temp",
-        ".bak",   ".swp",  ".swo",   ".pyc",  ".pyo",  ".class", ".jar",    ".war",
-        ".zip",   ".7z",   ".tar",   ".gz",   ".cache", ".stamp", ".lock",  ".suo",
-        ".user",  ".uvoptx", ".uvguix", ".pbi", ".pbd", ".xcl",  ".r90",    ".s90",
-        ".icf",   ".res",  ".aps",   ".ncb",  ".sdf",  ".ipch",  ".pch"};
+        ".img",   ".dtb",  ".itb",   ".hex",  ".s19",  ".srec",  ".ihex",   ".map",
+        ".lst",   ".htm",  ".fed",   ".lnp",  ".sct",  ".pdb",   ".ilk",    ".idb",
+        ".exp",   ".lib",  ".a",     ".so",   ".dll",  ".exe",   ".out",    ".tlog",
+        ".log",   ".tmp",  ".temp",  ".bak",  ".swp",  ".swo",   ".pyc",    ".pyo",
+        ".class", ".jar",  ".war",   ".zip",  ".7z",   ".tar",   ".gz",     ".cache",
+        ".stamp", ".lock", ".suo",   ".user", ".uvoptx", ".uvguix", ".pbi", ".pbd",
+        ".xcl",   ".r90",  ".s90",   ".icf",  ".res",  ".aps",   ".ncb",    ".sdf",
+        ".ipch",  ".pch"};
     for (std::string_view item : kExts) {
         if (ext == item)
             return true;

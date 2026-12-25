@@ -674,6 +674,8 @@ inline Json DecodeNotification(const Json &wire) {
         event["messageId"] = item.value("id", std::string());
         event["text"] = item.value("text", std::string());
         event["final"] = !item.contains("phase") || item["phase"].is_null() || item["phase"] == "final_answer";
+    } else if (method == "item/started" && itemType == "contextCompaction") {
+        event["event"] = "contextCompacting";
     } else if (method == "item/completed" && itemType == "contextCompaction") {
         event["event"] = "contextCompacted";
     } else if (method == "item/reasoning/summaryPartAdded") {

@@ -22,7 +22,7 @@ inline const char *TerminalKind(int mode) {
 // App-server uses newline-delimited UTF-8 JSON, not terminal output or LSP framing.
 class JsonLines {
   public:
-    static constexpr size_t MaximumFrame = 4 * 1024 * 1024;
+    static constexpr size_t MaximumFrame = 24 * 1024 * 1024;
     std::vector<Json> Feed(const char *data, size_t size) {
         std::vector<Json> frames;
         for (size_t i = 0; i < size; ++i) {
@@ -34,7 +34,7 @@ class JsonLines {
                 pending_.clear();
             } else {
                 if (pending_.size() >= MaximumFrame)
-                    throw std::runtime_error("App Server frame exceeds 4 MiB");
+                    throw std::runtime_error("App Server frame exceeds 24 MiB");
                 pending_.push_back(data[i]);
             }
         }

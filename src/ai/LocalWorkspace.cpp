@@ -909,6 +909,39 @@ bool SameCommandFile(const CommandFile &left, const CommandFile &right) {
            CompareFileTime(&left.metadata.ftLastWriteTime, &right.metadata.ftLastWriteTime) == 0;
 }
 
+bool IsCompiledBinaryHeader(const std::string &bytes) {
+    if (bytes.size() >= 4 && bytes.compare(0, 4, "\x7F" "ELF") == 0)
+        return true;
+    if (bytes.size() >= 8 && bytes.compare(0, 8, "!<arch>\n") == 0)
+        return true;
+    if (bytes.size() >= 4 && (bytes.compare(0, 4, "\xFE\xED\xFA\xCE") == 0 ||
+                              bytes.compare(0, 4, "\xCE\xFA\xED\xFE") == 0 ||
+                              bytes.compare(0, 4, "\xFE\xED\xFA\xCF") == 0 ||
+                              bytes.compare(0, 4, "\xCF\xFA\xED\xFE") == 0 ||
+                              bytes.compare(0, 4, "\xCA\xFE\xBA\xBE") == 0 ||
+                              bytes.compare(0, 4, "BC\xC0\xDE") == 0))
+        return true;
+    if (bytes.size() >= 64 && bytes[0] == 'M' && bytes[1] == 'Z' && ContainsNulByte(bytes))
+        return true;
+    return false;
+}
+
+bool IsCompiledBinaryCommandFile(const std::wstring &root, const std::string &relPath, const CommandFile *file) {
+    if (!file)
+        return false;
+    if (file->hasContent)
+        return IsCompiledBinaryHeader(file->content);
+    std::wstring resolved;
+    std::string err;
+    if (!ResolvePathInsideRoot(root, relPath, false, resolved, err))
+        return false;
+    std::string head;
+    bool truncated = false;
+    if (!ReadFileBoundedBytes(resolved, 64, head, truncated, err, &root))
+        return false;
+    return IsCompiledBinaryHeader(head);
+}
+
 bool CommandFileText(const CommandFile *file, std::string &text) {
     if (!file)
         return true;
@@ -2153,6 +2186,9 @@ Json LocalWorkspaceService::RunWorkspaceProcess(const LocalWorkspaceSnapshot &sn
             if (epochCancel->load())
                 return;
             if (IsBuildOrIntermediateArtifactPath(path))
+                return;
+            if ((newFile && IsCompiledBinaryCommandFile(snap.canonicalRoot, path, newFile)) ||
+                (!newFile && oldFile && oldFile->hasContent && IsCompiledBinaryHeader(oldFile->content)))
                 return;
             if (emitted >= 100) {
                 limited = true;

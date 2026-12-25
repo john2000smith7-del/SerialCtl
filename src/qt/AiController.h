@@ -2,11 +2,13 @@
 #include <QAbstractListModel>
 #include <QClipboard>
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSettings>
 #include "PetController.h"
 #include "AiTerminal.h"
@@ -103,6 +105,7 @@ class AiController : public QAbstractListModel {
     Q_PROPERTY(bool active READ active NOTIFY changed)
     Q_PROPERTY(bool canReconnect READ canReconnect NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
+    Q_PROPERTY(bool compacting READ compacting NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(QStringList models READ models NOTIFY changed)
     Q_PROPERTY(QString selectedModel READ selectedModel NOTIFY changed)
@@ -243,8 +246,10 @@ class AiController : public QAbstractListModel {
     bool drivesPet_ = true;
     pet::Activity activity_ = pet::Activity::Offline;
     bool active_ = false, ready_ = false, busy_ = false, closing_ = false, stopping_ = false;
+    bool compacting_ = false, compactSawCompacted_ = false, autoCompacting_ = false;
     bool authRetryPending_ = false;
     QString authRetryMessage_;
+    QString compactTurn_;
     AiTerminal terminal_;
     AiWorkspace workspace_;
     QPointer<TerminalSession> monitorTarget_;
@@ -253,6 +258,9 @@ class AiController : public QAbstractListModel {
     QProcess worker_;
     QTimer uploadTimer_;
     QTimer displayTimer_;
+    QTimer compactTimer_;
+    QElapsedTimer lastCompactNotice_;
+    QSet<QString> finishedTurns_;
     QPointer<QProcess> activeLocalCmd_;
     int uploadToken_=0;
     QJsonObject pendingTurn_;
@@ -387,8 +395,27 @@ class AiController : public QAbstractListModel {
             proc->kill();
         }
     }
+    void recordFinishedTurn(const QString& turnId) {
+        if (turnId.isEmpty()) return;
+        if (finishedTurns_.size() >= 128) finishedTurns_.clear();
+        finishedTurns_.insert(turnId);
+    }
+    void clearCompactionState() {
+        compactTimer_.stop();
+        compacting_ = false;
+        compactSawCompacted_ = false;
+        autoCompacting_ = false;
+        compactTurn_.clear();
+    }
+    static QString explainServiceError(const QString& raw) {
+        if (raw.trimmed().isEmpty()) return tr("AI 服务返回错误");
+        return QString::fromStdString(serialctl::ai::ExplainServiceError(raw.toStdString()));
+    }
     void reset(bool failed = false) {
         displayTimer_.stop();
+        clearCompactionState();
+        finishedTurns_.clear();
+        lastCompactNotice_.invalidate();
         cancelActiveLocalCmd();
         pendingText_.clear();
         deferredSend_ = {};
@@ -581,6 +608,7 @@ class AiController : public QAbstractListModel {
         AiHistoryStore::save(settings_, prof, chat.id, snapTitle, chat.directory, chat.model, chat.turnSeq, rows, chat.changes, chat.executions);
     }
     void finish(QString text,pet::Activity activity) {
+        clearCompactionState();
         cancelActiveLocalCmd();
         endExecTracking();
         saveCurrentHistorySnapshot();
@@ -949,6 +977,7 @@ class AiController : public QAbstractListModel {
                     return;
                 }
                 if (op=="new") deferredSend_ = {};
+                if (op=="compact") clearCompactionState();
                 if (op=="restore") restoring_={};
                 else append("notice",reason);
                 finish(reason,pet::Activity::Failed);
@@ -1079,11 +1108,80 @@ class AiController : public QAbstractListModel {
                 task_=result["taskId"].toString();
                 accepted();
                 if (stopping_) stopRequest();
-            } else if (op=="compact") finish(tr("压缩请求已提交"),pet::Activity::Idle);
+            } else if (op=="compact") {
+                if (compacting_) {
+                    compactTimer_.start(compactSawCompacted_ ? (compactTurn_.isEmpty() ? 1500 : 5000) : 180000);
+                    status(compactSawCompacted_ ? tr("上下文已压缩，等待服务收尾…") : tr("正在压缩上下文…"),
+                           pet::Activity::Thinking);
+                }
+            }
             return;
         }
-        if (kind=="contextCompacted" && current_>=0 && event["conversationId"].toString()==chats_[current_].id) {
-            append("notice",tr("服务已压缩当前上下文"));
+        if (kind=="serviceError") {
+            const auto cid = event["conversationId"].toString();
+            if (current_>=0 && !cid.isEmpty() && cid!=chats_[current_].id) return;
+            const auto turn = event["taskId"].toString();
+            if (!turn.isEmpty() && finishedTurns_.contains(turn)) return;
+            if (!compacting_ && !task_.isEmpty() && !turn.isEmpty() && turn!=task_) return;
+            if (compacting_ && !compactTurn_.isEmpty() && !turn.isEmpty() && turn!=compactTurn_) return;
+            const QString explained = explainServiceError(message);
+            const bool willRetry = event["willRetry"].toBool(false);
+            if (willRetry) {
+                append("notice", tr("服务暂时异常，正在重试：%1").arg(explained));
+                status(tr("正在重试：%1").arg(explained), pet::Activity::Thinking);
+            } else {
+                append("notice", explained);
+                if (!turn.isEmpty()) recordFinishedTurn(turn);
+                if (!task_.isEmpty()) recordFinishedTurn(task_);
+                if (!compactTurn_.isEmpty()) recordFinishedTurn(compactTurn_);
+                if (busy_ || compacting_ || !restoring_.isEmpty()) {
+                    restoring_ = {};
+                    clearCompactionState();
+                    finish(explained, pet::Activity::Failed);
+                } else {
+                    status(explained, pet::Activity::Failed);
+                }
+            }
+            return;
+        }
+        if (kind=="contextCompacting" && current_>=0) {
+            const auto cid = event["conversationId"].toString();
+            if (!cid.isEmpty() && cid!=chats_[current_].id) return;
+            const auto turn = event["taskId"].toString();
+            if (compacting_) {
+                if (compactTurn_.isEmpty() && !turn.isEmpty()) compactTurn_ = turn;
+                if (!compactTimer_.isActive()) compactTimer_.start(180000);
+                status(tr("正在压缩上下文…"), pet::Activity::Thinking);
+            } else if (busy_ && !stopping_) {
+                autoCompacting_ = true;
+                status(tr("正在压缩上下文…"), pet::Activity::Thinking);
+            }
+            return;
+        }
+        if (kind=="contextCompacted" && current_>=0) {
+            const auto cid = event["conversationId"].toString();
+            if (!cid.isEmpty() && cid!=chats_[current_].id) return;
+            const auto turn = event["taskId"].toString();
+            if (compacting_) {
+                if (compactTurn_.isEmpty() && !turn.isEmpty()) compactTurn_ = turn;
+                if (!compactSawCompacted_) {
+                    compactSawCompacted_ = true;
+                    append("notice", tr("服务已压缩当前上下文"));
+                    saveCurrentHistorySnapshot();
+                }
+                compactTimer_.start(compactTurn_.isEmpty() ? 1500 : 5000);
+                status(tr("上下文已压缩，等待服务收尾…"), pet::Activity::Thinking);
+            } else {
+                const bool dup = lastCompactNotice_.isValid() && lastCompactNotice_.elapsed() < 2000 && !autoCompacting_;
+                autoCompacting_ = false;
+                if (!dup) {
+                    lastCompactNotice_.start();
+                    append("notice", tr("服务已压缩当前上下文"));
+                    saveCurrentHistorySnapshot();
+                }
+                if (busy_ && !stopping_)
+                    status(tr("上下文已压缩，正在继续生成…"), pet::Activity::Thinking);
+            }
             return;
         }
         if (kind=="unsupportedRequest" || kind=="serverApproval") {
@@ -1095,9 +1193,39 @@ class AiController : public QAbstractListModel {
             handleSerialToolRequest(event);
             return;
         }
+        if (compacting_) {
+            if (current_<0) return;
+            const auto cid = event["conversationId"].toString();
+            if (!cid.isEmpty() && cid!=chats_[current_].id) return;
+            const auto turn = event["taskId"].toString();
+            if (!turn.isEmpty() && finishedTurns_.contains(turn)) return;
+            if (kind=="taskStarted") {
+                if (compactTurn_.isEmpty() && !turn.isEmpty()) compactTurn_ = turn;
+                if (!compactTimer_.isActive()) compactTimer_.start(180000);
+                status(tr("正在压缩上下文…"), pet::Activity::Thinking);
+            } else if (kind=="taskFinished") {
+                if (!compactTurn_.isEmpty() && !turn.isEmpty() && turn!=compactTurn_) return;
+                if (!turn.isEmpty()) recordFinishedTurn(turn);
+                const auto outcome = event["status"].toString();
+                const bool ok = outcome=="completed" || outcome.isEmpty();
+                const bool stopped = outcome=="interrupted" || outcome=="canceled";
+                const bool alreadyNoticed = compactSawCompacted_;
+                clearCompactionState();
+                if (ok) {
+                    if (!alreadyNoticed) append("notice", tr("服务已压缩当前上下文"));
+                    finish(tr("上下文压缩完成"), pet::Activity::Done);
+                } else {
+                    if (!message.isEmpty()) append("notice", explainServiceError(message));
+                    finish(stopped ? tr("已停止压缩") : tr("压缩上下文失败"),
+                           stopped ? pet::Activity::Stopped : pet::Activity::Failed);
+                }
+            }
+            return;
+        }
         if (uploadToken_ || !restoring_.isEmpty() || requests_.values().contains("compact")) return;
         if (current_<0 || !busy_ || event["conversationId"].toString(chats_[current_].id)!=chats_[current_].id) return;
         const auto turn = event["taskId"].toString();
+        if (!turn.isEmpty() && finishedTurns_.contains(turn)) return;
         if (!task_.isEmpty() && !turn.isEmpty() && turn!=task_) return;
         if (!stopping_ && !turn.isEmpty() && turn==task_ && (kind=="serverTool" || kind=="serverToolDelta"))
             recordExec(event);
@@ -1111,10 +1239,12 @@ class AiController : public QAbstractListModel {
             accepted();
             if (stopping_) stopRequest();
         } else if (kind=="taskFinished") {
+            if (!turn.isEmpty()) recordFinishedTurn(turn);
+            if (!task_.isEmpty()) recordFinishedTurn(task_);
             const auto outcome=event["status"].toString();
             const bool ok = outcome=="completed";
             const bool stopped = outcome=="interrupted" || outcome=="canceled";
-            if (!ok && !message.isEmpty()) append("notice",message);
+            if (!ok && !message.isEmpty()) append("notice",explainServiceError(message));
             finish(ok ? tr("回复完成") : stopped ? tr("已停止") : tr("任务失败"),
                 ok ? pet::Activity::Done : stopped ? pet::Activity::Stopped : pet::Activity::Failed);
         } else if (!stopping_ && (kind=="textDelta" || kind=="textComplete" || kind=="thinkingDelta")) {
@@ -1122,7 +1252,8 @@ class AiController : public QAbstractListModel {
             const auto text=event["text"].toString();
             if (text.isEmpty()) return;
             append(thinking ? "thinking" : "assistant",text,event["messageId"].toString("reply"),kind=="textComplete");
-            if (!thinking && status_!=tr("正在回复")) status(tr("正在回复"),pet::Activity::Replying);
+            if (thinking && status_!=tr("正在思考…")) status(tr("正在思考…"),pet::Activity::Thinking);
+            else if (!thinking && status_!=tr("正在回复")) status(tr("正在回复"),pet::Activity::Replying);
         }
     }
     void stopRequest() {
@@ -1271,6 +1402,19 @@ public:
         });
         displayTimer_.setSingleShot(true);
         connect(&displayTimer_, &QTimer::timeout, this, [this] { notifyDisplayUpdated(false); });
+        compactTimer_.setSingleShot(true);
+        connect(&compactTimer_, &QTimer::timeout, this, [this] {
+            if (!compacting_ || closing_) return;
+            const bool alreadyCompacted = compactSawCompacted_;
+            if (!compactTurn_.isEmpty()) recordFinishedTurn(compactTurn_);
+            clearCompactionState();
+            if (alreadyCompacted) {
+                finish(tr("上下文压缩完成"), pet::Activity::Done);
+            } else {
+                append("notice", tr("上下文压缩超时，请确认会话状态后再发送"));
+                finish(tr("上下文压缩超时"), pet::Activity::Failed);
+            }
+        });
         connect(&terminal_,&AiTerminal::revoked,this,[this]{
             append("notice",tr("本轮绑定的终端已断开，授权已撤销"));
             emit changed();
@@ -1354,6 +1498,7 @@ public:
         open(profile_, {}, true);
     }
     bool busy() const { return busy_; }
+    bool compacting() const { return compacting_; }
     int current() const { return current_; }
     QString status() const { return status_; }
     QStringList models() const { return models_; }
@@ -1607,16 +1752,21 @@ public:
         expireOperation(token_);
     }
     Q_INVOKABLE void compact() {
-        if (!ready_ || busy_ || current_<0 || profile_.value("mode").toInt()==0 ||
+        if (!ready_ || busy_ || compacting_ || current_<0 || profile_.value("mode").toInt()==0 ||
             profile_.value("provider").toInt()!=0 || !request("compact",{{"conversationId",chats_[current_].id}})) return;
         busy_=true;
-        status(tr("正在请求压缩上下文"),pet::Activity::Thinking);
+        compacting_=true;
+        compactSawCompacted_=false;
+        compactTurn_.clear();
+        status(tr("正在请求压缩上下文…"),pet::Activity::Thinking);
         expireOperation(token_);
     }
     void expireOperation(int token) {
         QTimer::singleShot(30000,this,[this,token]{
-            if (!requests_.remove(token) || closing_) return;
+            const auto op = requests_.take(token);
+            if (op.isEmpty() || closing_) return;
             restoring_={};
+            if (op == QStringLiteral("compact")) clearCompactionState();
             finish(tr("服务未及时响应，当前对话保持不变"),pet::Activity::Failed);
         });
     }
@@ -1738,6 +1888,7 @@ public:
         if (!active_ || closing_) return;
         closing_=true;
         displayTimer_.stop();
+        clearCompactionState();
         cancelActiveLocalCmd();
         endExecTracking();
         saveCurrentHistorySnapshot();
@@ -1992,7 +2143,7 @@ public:
         return true;
     }
     Q_INVOKABLE void stop() {
-        if (!ready_ || !busy_ || stopping_ || current_<0 || !restoring_.isEmpty() || requests_.values().contains("compact") || requests_.values().contains("new")) return;
+        if (!ready_ || !busy_ || stopping_ || compacting_ || current_<0 || !restoring_.isEmpty() || requests_.values().contains("compact") || requests_.values().contains("new")) return;
         cancelActiveLocalCmd();
         if (uploadToken_) return failUpload(tr("已停止上传"),true);
         stopping_=true;

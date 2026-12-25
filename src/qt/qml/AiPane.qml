@@ -1487,9 +1487,11 @@ Item {
         Tool {
             id: send; anchors.bottom: parent.bottom; anchors.bottomMargin: 8; anchors.right: parent.right; anchors.rightMargin: 8
             width: 32; height: 32; glyph: assistantChat.busy ? 7 : 30
-            hint: assistantChat.busy ? "停止" : "发送"; primary: page.canSend && !assistantChat.busy
+            hint: assistantChat.compacting ? "正在压缩上下文…" : assistantChat.busy ? "停止" : "发送"
+            primary: page.canSend && !assistantChat.busy
             selected: !primary
-            enabled: assistantChat.busy || page.canSend; opacity: enabled ? 1 : 0.55
+            enabled: (assistantChat.busy && !assistantChat.compacting) || (!assistantChat.busy && page.canSend)
+            opacity: enabled ? 1 : 0.55
             onClicked: assistantChat.busy ? assistantChat.stop() : page.submit()
         }
     }

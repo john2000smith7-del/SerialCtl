@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QTimer>
+#include <QVector>
 #include "AiHostProcess.h"
 
 namespace serialctl::qt {
@@ -11,20 +12,40 @@ namespace serialctl::qt {
 // A worker only sees the folder selected for this turn and has no AI secret.
 class AiWorkspace : public QObject {
     Q_OBJECT
+    struct QueuedRequest {
+        QJsonValue id;
+        QByteArray line;
+        int timeoutMs = 30000;
+    };
+    static constexpr int kMaxQueued = 64;
     QString root_;
     int level_=0;
     QProcess* worker_=nullptr;
     QTimer timer_;
     QJsonValue request_;
     bool pending_=false;
+    QVector<QueuedRequest> queue_;
 
+    void sendNext(QueuedRequest req) {
+        pending_=true;
+        request_=std::move(req.id);
+        timer_.start(req.timeoutMs);
+        if (!worker_) launch();
+        if (worker_ && worker_->write(req.line)!=req.line.size()) fail(tr("工作区请求未完整提交"));
+    }
     void reply(QJsonObject result) {
         if (!pending_) return;
+        const auto finishedId=request_;
+        request_={};
         pending_=false;
         timer_.stop();
-        emit finished(request_,result,result["ok"].toBool());
+        emit finished(finishedId,result,result["ok"].toBool());
+        if (!pending_ && level_ && !root_.isEmpty() && !queue_.isEmpty()) {
+            auto next=queue_.takeFirst();
+            sendNext(std::move(next));
+        }
     }
-    void dispose() {
+    void dispose(bool killRunning) {
         if (!worker_) return;
         auto* old=worker_;
         worker_=nullptr;
@@ -32,15 +53,24 @@ class AiWorkspace : public QObject {
         if (old->state()==QProcess::NotRunning) old->deleteLater();
         else {
             connect(old,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),old,&QObject::deleteLater);
-            if (pending_) old->kill();
+            if (killRunning) old->kill();
             else old->closeWriteChannel();
         }
     }
     void fail(const QString& message) {
-        dispose();
+        const bool hadPending=pending_;
+        const auto activeId=request_;
+        auto remaining=std::move(queue_);
+        queue_.clear();
+        request_={};
+        pending_=false;
+        timer_.stop();
+        dispose(hadPending);
         level_=0;
         root_.clear();
-        reply({{"ok",false},{"error",message}});
+        const QJsonObject errorObj{{"ok",false},{"error",message}};
+        if (hadPending) emit finished(activeId,errorObj,false);
+        for (const auto& item : remaining) emit finished(item.id,errorObj,false);
     }
     void launch() {
         worker_=new QProcess(this);
@@ -95,17 +125,18 @@ public:
             emit finished(id,QJsonObject{{"ok",false},{"error",error}},false);
         };
         if (!level_ || root_.isEmpty()) return reject(tr("本轮未授权本地工作区"));
-        if (pending_) return reject(tr("请等待上一个工作区操作完成"));
         if (!args.isObject() || !name.startsWith("mcp_workspace_")) return reject(tr("工作区请求无效"));
         auto method="workspace."+name.mid(14);
         if (method=="workspace.exec" && level_!=3) return reject(tr("本轮未授权执行命令"));
         auto line=QJsonDocument(QJsonObject{{"method",method},{"args",args}}).toJson(QJsonDocument::Compact)+'\n';
         if (line.size()>2*1024*1024) return reject(tr("工作区请求过大"));
-        pending_=true;
-        request_=id;
-        timer_.start(method=="workspace.exec" ? 130000 : 30000);
-        if (!worker_) launch();
-        if (worker_ && worker_->write(line)!=line.size()) fail(tr("工作区请求未完整提交"));
+        const int timeoutMs=method=="workspace.exec" ? 130000 : 30000;
+        if (pending_) {
+            if (queue_.size()>=kMaxQueued) return reject(tr("工作区请求队列已满，请稍后再试"));
+            queue_.push_back({id,std::move(line),timeoutMs});
+            return;
+        }
+        sendNext({id,std::move(line),timeoutMs});
     }
 signals:
     void fileChanged(QJsonObject change);

@@ -5,7 +5,9 @@
 #include <QJsonObject>
 #include <QPointer>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QString>
+#include <QStringList>
 #include <QTextCodec>
 #include <QTimer>
 #include <functional>
@@ -268,10 +270,80 @@ inline QPointer<QProcess> runLocalPowerShellAsync(QObject* context, const QStrin
 
     timer->start(boundedTimeout);
 #ifdef Q_OS_WIN
+    // Ensure Windows PowerShell 5.1 resolves its own system modules (e.g., Microsoft.PowerShell.Utility / Get-FileHash)
+    // even when SerialCtl was launched from a stripped or PowerShell-Core-polluted environment.
+    QProcessEnvironment psEnv = QProcessEnvironment::systemEnvironment();
+    QString systemRoot = psEnv.value(QStringLiteral("SystemRoot")).trimmed();
+    if (systemRoot.isEmpty()) systemRoot = QStringLiteral("C:\\Windows");
+    psEnv.insert(QStringLiteral("SystemRoot"), systemRoot);
+    QString programFiles = psEnv.value(QStringLiteral("ProgramFiles")).trimmed();
+    if (programFiles.isEmpty()) programFiles = QStringLiteral("C:\\Program Files");
+    const QString psHome = QDir::toNativeSeparators(systemRoot + QStringLiteral("\\System32\\WindowsPowerShell\\v1.0"));
+    const QString sys32 = QDir::toNativeSeparators(systemRoot + QStringLiteral("\\System32"));
+    const QString sysModules = psHome + QStringLiteral("\\Modules");
+    const QString pfModules = QDir::toNativeSeparators(programFiles + QStringLiteral("\\WindowsPowerShell\\Modules"));
+    QStringList cleanModules;
+    auto addModuleDir = [&](const QString& rawDir) {
+        const QString dir = QDir::toNativeSeparators(rawDir.trimmed());
+        if (dir.isEmpty() || dir.contains(QLatin1Char('%'))) return;
+        const QString lower = dir.toLower();
+        if (lower.contains(QStringLiteral("\\powershell\\6")) ||
+            lower.contains(QStringLiteral("\\powershell\\7")) ||
+            lower.contains(QStringLiteral("\\powershell\\8")) ||
+            lower.contains(QStringLiteral("\\pwsh"))) return;
+        for (const QString& existing : cleanModules) {
+            if (existing.compare(dir, Qt::CaseInsensitive) == 0) return;
+        }
+        cleanModules.append(dir);
+    };
+    addModuleDir(sysModules);
+    addModuleDir(pfModules);
+    const QString userProfile = psEnv.value(QStringLiteral("USERPROFILE")).trimmed();
+    if (!userProfile.isEmpty())
+        addModuleDir(userProfile + QStringLiteral("\\Documents\\WindowsPowerShell\\Modules"));
+    for (const QString& part : psEnv.value(QStringLiteral("PSModulePath")).split(QLatin1Char(';'), Qt::SkipEmptyParts))
+        addModuleDir(part);
+    psEnv.insert(QStringLiteral("PSModulePath"), cleanModules.join(QLatin1Char(';')));
+    psEnv.remove(QStringLiteral("POWERSHELL_DISTRIBUTION_CHANNEL"));
+    psEnv.remove(QStringLiteral("PSExecutionPolicyPreference"));
+    QString curPath = psEnv.value(QStringLiteral("PATH"));
+    if (!curPath.contains(psHome, Qt::CaseInsensitive))
+        curPath = psHome + QLatin1Char(';') + curPath;
+    if (!curPath.contains(sys32, Qt::CaseInsensitive))
+        curPath = sys32 + QLatin1Char(';') + curPath;
+    psEnv.insert(QStringLiteral("PATH"), curPath);
+    proc->setProcessEnvironment(psEnv);
+
     // Win7 SP1 (PS 2.0) and Win10/11 (PS 5.1) compatible UTF-8 wrapper via UTF-16LE -EncodedCommand.
-    const QString wrapped =
-        QStringLiteral("try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8 } catch {};\n") +
-        script;
+    QString wrapped = QStringLiteral(
+        "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+        "$OutputEncoding = [System.Text.Encoding]::UTF8; "
+        "$ProgressPreference = 'SilentlyContinue' } catch {};\n");
+    if (script.contains(QStringLiteral("Get-FileHash"), Qt::CaseInsensitive)) {
+        wrapped += QStringLiteral(
+            "if (-not (Get-Command Get-FileHash -ErrorAction SilentlyContinue)) {\n"
+            "  try { Import-Module (Join-Path $PSHOME 'Modules\\Microsoft.PowerShell.Utility') -ErrorAction SilentlyContinue } catch {}\n"
+            "}\n"
+            "if (-not (Get-Command Get-FileHash -ErrorAction SilentlyContinue)) {\n"
+            "  function global:Get-FileHash {\n"
+            "    param([Parameter(Position=0,ValueFromPipeline=$true)][string[]]$Path,[string[]]$LiteralPath,[string]$Algorithm='SHA256')\n"
+            "    process {\n"
+            "      $targets = @()\n"
+            "      if ($LiteralPath) { foreach ($lp in $LiteralPath) { $targets += @(Resolve-Path -LiteralPath $lp -ErrorAction SilentlyContinue) } }\n"
+            "      elseif ($Path) { foreach ($p in $Path) { $targets += @(Resolve-Path -Path $p -ErrorAction SilentlyContinue) } }\n"
+            "      foreach ($rp in $targets) {\n"
+            "        $alg = $Algorithm.ToUpperInvariant()\n"
+            "        $ha = [System.Security.Cryptography.HashAlgorithm]::Create($alg)\n"
+            "        $fs = [System.IO.File]::OpenRead($rp.ProviderPath)\n"
+            "        try { $bytes = $ha.ComputeHash($fs) } finally { $fs.Dispose(); $ha.Dispose() }\n"
+            "        $hex = ([System.BitConverter]::ToString($bytes) -replace '-','')\n"
+            "        New-Object PSObject -Property @{ Algorithm=$alg; Hash=$hex; Path=$rp.ProviderPath }\n"
+            "      }\n"
+            "    }\n"
+            "  }\n"
+            "}\n");
+    }
+    wrapped += script;
     QByteArray utf16le;
     utf16le.reserve(wrapped.size() * 2);
     for (QChar ch : wrapped) {
@@ -280,8 +352,12 @@ inline QPointer<QProcess> runLocalPowerShellAsync(QObject* context, const QStrin
         utf16le.append(char((u >> 8) & 0xFF));
     }
     const QString encoded = QString::fromLatin1(utf16le.toBase64());
-    proc->start(QStringLiteral("powershell.exe"),
+    const QString psFullPath = psHome + QStringLiteral("\\powershell.exe");
+    const QString psProgram = QFileInfo::exists(psFullPath) ? psFullPath : QStringLiteral("powershell.exe");
+    proc->start(psProgram,
                 {QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"),
+                 QStringLiteral("-InputFormat"), QStringLiteral("None"),
+                 QStringLiteral("-OutputFormat"), QStringLiteral("Text"),
                  QStringLiteral("-ExecutionPolicy"), QStringLiteral("Bypass"),
                  QStringLiteral("-EncodedCommand"), encoded});
 #else
