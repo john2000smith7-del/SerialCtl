@@ -10,7 +10,7 @@ jobs:
   package:
     if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/feat/') || startsWith(github.ref, 'refs/heads/feature/') }}
     runs-on: windows-2022
-    timeout-minutes: 90
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -19,7 +19,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: C:\qt-static-5.15.2
-          key: qt5152-static-win2022-msvc-v1-${{ hashFiles('scripts/ensure-qt-static.ps1') }}
+          key: qt5152-static-win2022-msvc-v2-${{ hashFiles('scripts/ensure-qt-static.ps1') }}
       - name: Prepare static Qt 5.15.2 SDK
         shell: powershell
         run: ./scripts/ensure-qt-static.ps1 -Prefix C:\qt-static-5.15.2

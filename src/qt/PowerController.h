@@ -45,6 +45,31 @@ class PowerController : public QObject {
     int aiSeq_ = 0;
     QHash<int, std::function<void(QJsonObject)>> aiCallbacks_;
 
+    void loadPendingRecoveryMarker() {
+        QStringList dirs;
+        const QString envDir = qEnvironmentVariable("SERIALCTL_LOG_DIR");
+        if (!envDir.isEmpty()) dirs << envDir;
+        dirs << (QCoreApplication::applicationDirPath() + QStringLiteral("/logs"));
+        for (const auto& dir : dirs) {
+            QFile file(dir + QStringLiteral("/power-recovery.json"));
+            if (!file.open(QIODevice::ReadOnly)) continue;
+            const auto doc = QJsonDocument::fromJson(file.readAll());
+            if (!doc.isObject()) continue;
+            const auto marker = doc.object();
+            if (!marker.value(QStringLiteral("unconfirmedPowerOff")).toBool()) continue;
+            QJsonObject st{
+                {QStringLiteral("connected"), false},
+                {QStringLiteral("unconfirmedPowerOff"), true},
+                {QStringLiteral("error"), tr("上次运行异常退出时电源仍处于活动状态，请核查硬件输出状态")}
+            };
+            if (marker.value(QStringLiteral("channels")).isArray())
+                st[QStringLiteral("unconfirmedPowerOffChannels")] = marker.value(QStringLiteral("channels"));
+            reply_ = {{QStringLiteral("state"), st}, {QStringLiteral("authorized"), false}};
+            outputUnknown_ = true;
+            return;
+        }
+    }
+
     bool cardLive() const { return remote() || reply_["state"].toObject()["connected"].toBool(); }
     void readCardResult(const QJsonObject& next) {
         const auto snapshot = next["state"].toObject();
@@ -185,6 +210,7 @@ public:
     void sendBoard(QJsonObject msg) { msg["type"]="board"; send(msg); }
     explicit PowerController(QSettings* settings = nullptr) : settings_(settings) {
         if (settings_) cardAlias_ = settings_->value("cards/power").toString();
+        loadPendingRecoveryMarker();
         prepareTimer_.setSingleShot(true);
         connect(&prepareTimer_, &QTimer::timeout, this, [this] { release(tr("等待终端超时")); });
         connect(&worker_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {

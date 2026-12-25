@@ -101,7 +101,9 @@ class PowerService {
     std::uint64_t taskRecoveryEpoch_ = 0;
     std::atomic<bool> emergencyActionInFlight_{false};
     std::atomic<bool> emergencyOutputActive_[3]{};
+    static void WriteRecoveryFile(const Json &channels);
     void SyncEmergencyFlagsLocked();
     static void ClearRecoveryFile();
+    unsigned activeRecoveryMask_ = 0;
 };
 } // namespace serialctl

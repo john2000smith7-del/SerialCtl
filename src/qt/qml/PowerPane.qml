@@ -200,7 +200,7 @@ Item {
     }
     readonly property string footerStatusText: {
         if (pane.problem) return pane.problem
-        if (pane.snapshot.unconfirmedPowerOff) return "输出未确认，请检查硬件"
+        if (pane.snapshot.unconfirmedPowerOff) return pane.snapshot.error ? String(pane.snapshot.error) : "输出未确认，请检查硬件"
         if (pane.snapshot.error) return String(pane.snapshot.error)
         if (pane.snapshot.readbackStale) return "读数过期，等待设备回读"
         if (pane.checking) return "正在执行电源一键自检…"
@@ -209,7 +209,7 @@ Item {
         if (pane.editing) return "编辑中 · 修改后请点击「保存」锁定参数"
         if (pane.selected.length === 0) return "请勾选要控制的通道"
         var chText = "已选 " + pane.selected.map(function(n) { return "CH" + n }).join(" ")
-        return chText + (pane.saved ? " · 已保存锁定" : " · 请先设置并保存")
+        return chText + (pane.saved ? " · 已保存锁定" : (powerController.remote ? " · 请在直连电源的本机设置并保存参数" : " · 请先设置并保存"))
     }
     readonly property color footerStatusColor: {
         if (pane.problem || pane.snapshot.unconfirmedPowerOff || pane.snapshot.error || pane.snapshot.readbackStale)
@@ -244,7 +244,12 @@ Item {
     function startAutomationTest() {
         problem = ""
         if (pane.selected.length === 0) { problem = "请先在「监测」页勾选要控制的通道"; return }
-        if (!pane.saved) { problem = "请先在「监测」页点击「设置」并「保存」锁定所选通道参数"; return }
+        if (!pane.saved) {
+            problem = powerController.remote
+                ? "请先在直连电源的本机设置并保存所选通道参数"
+                : "请先在「监测」页点击「设置」并「保存」锁定所选通道参数"
+            return
+        }
         var onVal = Number(onSec.text.trim())
         var offVal = Number(offSec.text.trim())
         var cntVal = Number(cycleCount.text.trim())
@@ -642,16 +647,30 @@ Item {
                             onClicked: pane.ask("清空将关闭输出并清除三路设定参数，是否继续？", { type: "clear" })
                         }
                         Tool {
+                            id: setParamsBtn
                             width: parent.btnW; height: 28; label: editing ? "取消" : "设置"; selected: true
-                            enabled: editing || (ready && pane.selected.length > 0 && pane.outputsOff)
+                            enabled: editing || (ready && !powerController.remote && pane.selected.length > 0 && pane.outputsOff)
                             onClicked: { editing = !editing; problem = "" }
                         }
                         Tool {
                             width: parent.btnW; height: 28; label: "保存"
-                            primary: editing && ready && pane.outputsOff
+                            primary: editing && ready && !powerController.remote && pane.outputsOff
                             selected: !primary
-                            enabled: editing && ready && pane.outputsOff
+                            enabled: editing && ready && !powerController.remote && pane.outputsOff
                             onClicked: pane.save()
+                        }
+                    }
+                    MouseArea {
+                        visible: powerController.remote
+                        x: modeActionRow.x + setParamsBtn.x
+                        y: modeActionRow.y + setParamsBtn.y
+                        width: setParamsBtn.width * 2 + modeActionRow.spacing
+                        height: setParamsBtn.height
+                        hoverEnabled: true
+                        acceptedButtons: Qt.NoButton
+                        AppToolTip {
+                            visible: parent.containsMouse
+                            text: "电压和限流仅支持在直连电源的本机修改，远程端可查看状态并执行上下电及循环任务"
                         }
                     }
                 }

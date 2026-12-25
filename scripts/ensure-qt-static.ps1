@@ -131,7 +131,7 @@ foreach ($item in $downloads) {
             Write-Host "==> Downloading $($item.Name) from $url"
             $tmp = "$dest.part"
             if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
-            & curl.exe -fsSL --retry 3 --retry-delay 5 --connect-timeout 30 -o $tmp $url
+            & curl.exe -fsSL --retry 3 --retry-delay 5 --connect-timeout 30 --speed-time 30 --speed-limit 10240 --max-time 300 -o $tmp $url
             if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $tmp -PathType Leaf)) {
                 $hash = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant()
                 if ($hash -eq $item.Sha256) {
@@ -181,34 +181,35 @@ call "$vcvars"
 if errorlevel 1 exit /b 1
 set "PATH=$jomDir;%PATH%"
 
-echo ==> Configuring qtbase 5.15.2 (static, /MT, software renderer)
+echo [%DATE% %TIME%] ==> Configuring qtbase 5.15.2 (static, /MT, software renderer, trimmed)
 cd /d "$buildBase"
-call "$WorkDir\qtbase-everywhere-src-5.15.2\configure.bat" -prefix "$Prefix" -opensource -confirm-license -release -static -static-runtime -platform win32-msvc -no-opengl -no-angle -no-openssl -no-icu -nomake examples -nomake tests
+call "$WorkDir\qtbase-everywhere-src-5.15.2\configure.bat" -prefix "$Prefix" -opensource -confirm-license -release -static -static-runtime -platform win32-msvc -no-opengl -no-angle -no-openssl -no-icu -no-dbus -no-feature-sql -no-feature-testlib -no-feature-concurrent -no-feature-printer -nomake examples -nomake tests -nomake tools < NUL
 if errorlevel 1 exit /b 1
 
-echo ==> Building and installing qtbase (-j $Jobs)
-jom -j $Jobs
+echo [%DATE% %TIME%] ==> Building and installing qtbase (-j $Jobs)
+jom /NOLOGO /S -j $Jobs < NUL
 if errorlevel 1 exit /b 1
-jom install
+jom /NOLOGO /S install < NUL
 if errorlevel 1 exit /b 1
 
-echo ==> Configuring, building and installing qtdeclarative (-j $Jobs)
+echo [%DATE% %TIME%] ==> Configuring, building and installing qtdeclarative (-j $Jobs)
 cd /d "$buildDecl"
-"$Prefix\bin\qmake.exe" "$WorkDir\qtdeclarative-everywhere-src-5.15.2\qtdeclarative.pro"
+"$Prefix\bin\qmake.exe" "$WorkDir\qtdeclarative-everywhere-src-5.15.2\qtdeclarative.pro" -- -no-qml-debug -no-d3d12 -no-quick-designer -no-feature-quick-particles < NUL
 if errorlevel 1 exit /b 1
-jom -j $Jobs
+jom /NOLOGO /S -j $Jobs < NUL
 if errorlevel 1 exit /b 1
-jom install
+jom /NOLOGO /S install < NUL
 if errorlevel 1 exit /b 1
 
-echo ==> Configuring, building and installing qtquickcontrols2 (-j $Jobs)
+echo [%DATE% %TIME%] ==> Configuring, building and installing qtquickcontrols2 (-j $Jobs)
 cd /d "$buildCtrl"
-"$Prefix\bin\qmake.exe" "$WorkDir\qtquickcontrols2-everywhere-src-5.15.2\qtquickcontrols2.pro"
+"$Prefix\bin\qmake.exe" "$WorkDir\qtquickcontrols2-everywhere-src-5.15.2\qtquickcontrols2.pro" -- -no-style-fusion -no-style-imagine -no-style-material -no-style-universal < NUL
 if errorlevel 1 exit /b 1
-jom -j $Jobs
+jom /NOLOGO /S -j $Jobs < NUL
 if errorlevel 1 exit /b 1
-jom install
+jom /NOLOGO /S install < NUL
 if errorlevel 1 exit /b 1
+echo [%DATE% %TIME%] ==> Static Qt 5.15.2 install complete
 exit /b 0
 "@
 [IO.File]::WriteAllText($batchPath, $batchContent, [Text.UTF8Encoding]::new($false))

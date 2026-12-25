@@ -293,9 +293,36 @@ public:
 }
 
 #include "AuditHost.h"
+#include "OperationAuditLogger.h"
+#include <atomic>
+#include <cstdlib>
+#include <exception>
+
+namespace {
+std::atomic<bool> g_powerWorkerCrashHandling{false};
+LONG WINAPI PowerWorkerUnhandledExceptionFilter(EXCEPTION_POINTERS*) {
+    if (!g_powerWorkerCrashHandling.exchange(true)) {
+        serialctl::PowerService::MarkEmergencyRecoveryNeededAll();
+        serialctl::SessionLogger::EmergencyFlushAll();
+        serialctl::OperationAuditLogger::EmergencyFlushAll();
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+[[noreturn]] void PowerWorkerTerminateHandler() {
+    if (!g_powerWorkerCrashHandling.exchange(true)) {
+        serialctl::PowerService::MarkEmergencyRecoveryNeededAll();
+        serialctl::SessionLogger::EmergencyFlushAll();
+        serialctl::OperationAuditLogger::EmergencyFlushAll();
+    }
+    std::abort();
+}
+} // namespace
+
 int serialctl::qt::ResolveWorkerHost(const wchar_t* host) { return serialctl::RunNetworkResolver(host); }
 
 int serialctl::qt::RunPowerWorker() {
+    SetUnhandledExceptionFilter(&PowerWorkerUnhandledExceptionFilter);
+    std::set_terminate(&PowerWorkerTerminateHandler);
     WSADATA wsa{};
     if (WSAStartup(MAKEWORD(2,2), &wsa)) return 1;
     {
