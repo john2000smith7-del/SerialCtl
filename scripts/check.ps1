@@ -111,6 +111,15 @@ if ($sourceState.State -eq 'unversioned') {
     Write-Host '[NOT RUN] Git provenance: SerialCtl is not yet an independent repository'
 } elseif ($sourceState.State -ne 'clean') {
     Write-Host "[WARN] Git provenance: source state is $($sourceState.State) at $($sourceState.Revision)"
+    if ($sourceState.PSObject.Properties['DirtyEntries'] -and $sourceState.DirtyEntries.Count -gt 0) {
+        $preview = @($sourceState.DirtyEntries | Select-Object -First 20)
+        foreach ($entry in $preview) {
+            Write-Host "  [dirty] $entry"
+        }
+        if ($sourceState.DirtyEntries.Count -gt $preview.Count) {
+            Write-Host "  [dirty] ... ($($sourceState.DirtyEntries.Count - $preview.Count) more)"
+        }
+    }
 } else {
     Write-Host "[PASS] Git provenance: $($sourceState.Revision)"
 }

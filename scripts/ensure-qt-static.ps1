@@ -300,8 +300,13 @@ $modulesToBuild = if ($Module -eq 'All') {
     @($Module)
 }
 
-foreach ($mod in $modulesToBuild) {
-    Invoke-QtModuleBuild -Name $mod
+Push-Location -LiteralPath ([System.IO.Path]::GetTempPath())
+try {
+    foreach ($mod in $modulesToBuild) {
+        Invoke-QtModuleBuild -Name $mod
+    }
+} finally {
+    Pop-Location
 }
 
 if ($Module -eq 'All' -or $Module -eq 'qtquickcontrols2') {

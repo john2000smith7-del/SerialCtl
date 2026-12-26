@@ -394,11 +394,14 @@ function Get-SerialCtlSourceState {
     }
 
     $state = 'clean'
+    $dirtyEntries = @()
     if ($statusOutput.Count -gt 0) {
         $state = 'dirty'
+        $dirtyEntries = @($statusOutput | ForEach-Object { [string]$_ })
     }
     return [pscustomobject]@{
-        Revision = ([string]$revisionOutput[0]).Trim()
-        State    = $state
+        Revision     = ([string]$revisionOutput[0]).Trim()
+        State        = $state
+        DirtyEntries = $dirtyEntries
     }
 }

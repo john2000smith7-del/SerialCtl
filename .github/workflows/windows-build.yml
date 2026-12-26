@@ -18,8 +18,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Cache pinned static Qt 5.15.2 SDK
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - name: Restore pinned static Qt 5.15.2 SDK cache
+        id: qt-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: C:\qt-static-5.15.2
           key: qt5152-static-win2022-msvc-v3-${{ hashFiles('scripts/ensure-qt-static.ps1') }}
@@ -32,6 +33,12 @@ jobs:
       - name: Prepare static Qt 5.15.2 (qtquickcontrols2)
         shell: powershell
         run: ./scripts/ensure-qt-static.ps1 -Prefix C:\qt-static-5.15.2 -Module qtquickcontrols2
+      - name: Save pinned static Qt 5.15.2 SDK cache
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: C:\qt-static-5.15.2
+          key: qt5152-static-win2022-msvc-v3-${{ hashFiles('scripts/ensure-qt-static.ps1') }}
       - name: Cache pinned official VISA offline installer
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
