@@ -137,6 +137,98 @@ function Get-VerifiedArchive {
     throw "Failed to download and verify $($Item.Name)"
 }
 
+function Expand-TarXzArchive {
+    param(
+        [Parameter(Mandatory = $true)][string]$ArchivePath,
+        [Parameter(Mandatory = $true)][string]$DestinationDir
+    )
+
+    # Windows Server 2022 bsdtar (C:\Windows\System32\tar.exe) hangs indefinitely on
+    # Qt 5.15.2 .tar.xz archives. Use 7z.exe (preinstalled on GitHub windows-2022)
+    # with a Python stdlib tarfile fallback.
+    $sevenZipCmd = Get-Command '7z.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+    $sevenZipPath = if ($null -ne $sevenZipCmd) {
+        $sevenZipCmd.Source
+    } elseif (Test-Path -LiteralPath 'C:\Program Files\7-Zip\7z.exe' -PathType Leaf) {
+        'C:\Program Files\7-Zip\7z.exe'
+    } else {
+        $null
+    }
+
+    if ($sevenZipPath) {
+        $tarName = [System.IO.Path]::GetFileNameWithoutExtension($ArchivePath)
+        $tarPath = Join-Path $DestinationDir $tarName
+        if (Test-Path -LiteralPath $tarPath) { Remove-Item -LiteralPath $tarPath -Force }
+        Write-Host ("[{0}] ==> Decompressing .xz with 7z: {1}" -f (Get-Date -Format 'HH:mm:ss'), (Split-Path $ArchivePath -Leaf))
+        & $sevenZipPath x $ArchivePath "-o$DestinationDir" -y -aoa -bd | Out-Null
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $tarPath -PathType Leaf)) {
+            throw "7z failed to decompress $ArchivePath (exit code $LASTEXITCODE)"
+        }
+        Write-Host ("[{0}] ==> Unpacking .tar with 7z: {1}" -f (Get-Date -Format 'HH:mm:ss'), $tarName)
+        & $sevenZipPath x $tarPath "-o$DestinationDir" -y -aoa -bd | Out-Null
+        $tarExit = $LASTEXITCODE
+        Remove-Item -LiteralPath $tarPath -Force -ErrorAction SilentlyContinue
+        if ($tarExit -ne 0) {
+            throw "7z failed to unpack $tarPath (exit code $tarExit)"
+        }
+        Write-Host ("[{0}] [PASS] Extracted with 7z: {1}" -f (Get-Date -Format 'HH:mm:ss'), (Split-Path $ArchivePath -Leaf))
+        return
+    }
+
+    $pythonCmd = Get-Command 'python.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $pythonCmd) {
+        $pythonCmd = Get-Command 'python' -ErrorAction SilentlyContinue | Select-Object -First 1
+    }
+    if ($null -eq $pythonCmd) {
+        throw "Neither 7z.exe nor python is available to extract $ArchivePath safely"
+    }
+    Write-Host ("[{0}] ==> Extracting with Python tarfile: {1}" -f (Get-Date -Format 'HH:mm:ss'), (Split-Path $ArchivePath -Leaf))
+    & $pythonCmd.Source -c "import sys, tarfile; tarfile.open(sys.argv[1], 'r:xz').extractall(sys.argv[2])" $ArchivePath $DestinationDir
+    if ($LASTEXITCODE -ne 0) {
+        throw "Python tarfile failed to extract $ArchivePath (exit code $LASTEXITCODE)"
+    }
+    Write-Host ("[{0}] [PASS] Extracted with Python tarfile: {1}" -f (Get-Date -Format 'HH:mm:ss'), (Split-Path $ArchivePath -Leaf))
+}
+
+function Repair-QtMsvc2022Headers {
+    param(
+        [Parameter(Mandatory = $true)][string]$ModuleName,
+        [Parameter(Mandatory = $true)][string]$SourceDir
+    )
+
+    # Stock Qt 5.15.2 omits #include <limits> in several headers that specialize or use
+    # std::numeric_limits, which fails under MSVC 2022 STL header cleanup.
+    $candidates = switch ($ModuleName) {
+        'qtbase' {
+            @(
+                'src\corelib\global\qfloat16.h',
+                'src\corelib\text\qbytearraymatcher.h',
+                'src\corelib\tools\qoffsetstringarray_p.h'
+            )
+        }
+        'qtdeclarative' {
+            @(
+                'src\qmldebug\qqmlprofilerevent_p.h',
+                'src\qml\jsruntime\qv4global_p.h',
+                'src\qml\compiler\qv4bytecodegenerator_p.h'
+            )
+        }
+        default { @() }
+    }
+
+    foreach ($rel in $candidates) {
+        $fullPath = Join-Path $SourceDir $rel
+        if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) { continue }
+        $text = [System.IO.File]::ReadAllText($fullPath)
+        if ($text -match '(?m)^\s*#\s*include\s*<limits>') { continue }
+        $patched = ([regex]'(?m)^([ \t]*#[ \t]*include\b)').Replace($text, "#include <limits>`r`n`$1", 1)
+        if ($patched -ne $text) {
+            [System.IO.File]::WriteAllText($fullPath, $patched, [System.Text.UTF8Encoding]::new($false))
+            Write-Host "  [patch] Added #include <limits> to $rel"
+        }
+    }
+}
+
 function Invoke-QtModuleBuild {
     param([Parameter(Mandatory = $true)][string]$Name)
 
@@ -145,10 +237,11 @@ function Invoke-QtModuleBuild {
     $srcDir = Join-Path $WorkDir $item.Dir
     if (Test-Path -LiteralPath $srcDir) { Remove-Item -LiteralPath $srcDir -Recurse -Force }
     Write-Host "==> Extracting $($item.Name)"
-    & tar.exe -xf $archive -C $WorkDir
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $srcDir -PathType Container)) {
-        throw "Failed to extract $($item.Name)"
+    Expand-TarXzArchive -ArchivePath $archive -DestinationDir $WorkDir
+    if (-not (Test-Path -LiteralPath $srcDir -PathType Container)) {
+        throw "Failed to extract $($item.Name): expected directory $srcDir"
     }
+    Repair-QtMsvc2022Headers -ModuleName $Name -SourceDir $srcDir
 
     $buildDir = Join-Path $WorkDir ("build-$Name")
     if (Test-Path -LiteralPath $buildDir) { Remove-Item -LiteralPath $buildDir -Recurse -Force }
