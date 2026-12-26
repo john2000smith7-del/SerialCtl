@@ -151,7 +151,7 @@ const std::vector<McpToolDefinition>& McpProtocol::ToolDefinitions() {
                 {"command", {{"type", "string"}, {"description", "Command line to send"}}}
             }}, {"required", {"sessionId", "command"}}
         }},
-        {"terminal.observe", "Observe terminal activity, line cursor, and recent output snapshot", {
+        {"terminal.observe", "Observe terminal activity, line cursor, and recent output state", {
             {"type", "object"}, {"properties", {
                 {"sessionId", {{"type", "string"}, {"description", "Session ID"}}},
                 {"after", {{"type", "integer"}, {"description", "Optional line cursor from a previous read/observe"}}},
