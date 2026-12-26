@@ -660,7 +660,7 @@ ApplicationWindow {
                             Rectangle {
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: 7; height: 7; radius: 3.5
-                                color: channel.connecting
+                                color: (channel.connecting || channel.loginPending)
                                        ? (chosen ? theme.statusPendingOnAccent : theme.statusPending)
                                        : channel.connected
                                          ? (chosen ? theme.statusOnlineOnAccent : theme.statusOnline)
@@ -670,7 +670,8 @@ ApplicationWindow {
                                 width: parent.width - 12
                                 elide: Text.ElideRight
                                 id: sessionState
-                                text: (unreadStatus ? "新状态 · " : "") + (channel.connected ? "已连接" : channel.connecting ? "连接中" : "已断开") +
+                                text: (unreadStatus ? "新状态 · " : "") +
+                                      (channel.loginPending ? "登录中" : channel.connected ? "已连接" : channel.connecting ? "连接中" : "已断开") +
                                       (channel.logLabel ? " · " + channel.logLabel : "")
                                 color: chosen ? "white" : unreadStatus ? (channel.connected ? theme.accent : theme.danger) : theme.muted
                                 font.pixelSize: 12

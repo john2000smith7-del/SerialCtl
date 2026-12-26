@@ -22,7 +22,8 @@
 namespace serialctl::qt {
 
 bool TerminalSession::sftpAvailable() const {
-    return connected() && ssh() && QFileInfo(QCoreApplication::applicationDirPath()+"/psftp.exe").isFile();
+    return connected() && ssh() && authenticated_ && !user_.isEmpty() &&
+           QFileInfo(QCoreApplication::applicationDirPath()+"/psftp.exe").isFile();
 }
 
 int TerminalSession::sidebarTab() const {
@@ -137,6 +138,9 @@ void TerminalSession::connectTelnet(const QString& host, int port) {
         return;
     }
     user_.clear();
+    ssh_ = false;
+    authenticated_ = false;
+    skipVault_ = false;
     serialArgs_.clear();
     hostName_ = name;
     port_ = port;
@@ -148,6 +152,9 @@ void TerminalSession::connectTelnet(const QString& host, int port) {
 void TerminalSession::connectCmd() {
     if (connected_ || connecting_) return;
     user_.clear();
+    ssh_ = false;
+    authenticated_ = false;
+    skipVault_ = false;
     serialArgs_.clear();
     cmd_ = true;
     encoding_ = 3;
@@ -160,7 +167,8 @@ QJsonObject TerminalSession::mcpSummary(int id) const {
     const int mode = ssh() ? 0 : localSerial() ? 1 : serial() ? 3 : cmd() ? 4 : 2;
     static const char* const kinds[] = {"ssh","serial","telnet","remoteSerial","cmd"};
     return {{"id",QString("session-%1").arg(id)},{"name",address_},{"mode",mode},{"kind",kinds[mode]},
-            {"connected",connected_},{"remoteCom",mode==3 ? serialArgs_.value(3) : QString()},
+            {"connected",connected_},{"authenticated",authenticated()},{"loginPending",loginPending()},
+            {"remoteCom",mode==3 ? serialArgs_.value(3) : QString()},
             {"host",serial() ? serialArgs_.value(1) : cmd() ? QString() : hostName_},
             {"port",mode==3 ? serialArgs_.value(2).toInt() : cmd() || serial() ? 0 : port_},
             {"codePage",int(reportedCodePage())}};
@@ -187,11 +195,11 @@ bool TerminalSession::boardRequest(const QJsonObject& msg) {
 }
 
 bool TerminalSession::deviceRequest(const QJsonObject& message) {
-    return connected_ && !running_ && boardRun_.isEmpty() && host_.bytesToWrite() <= 65536 && sendFrame(protocol::Device,message);
+    return connected_ && !loginPending() && !running_ && boardRun_.isEmpty() && host_.bytesToWrite() <= 65536 && sendFrame(protocol::Device,message);
 }
 
 bool TerminalSession::keywordRequest(const QJsonObject& message) {
-    if (!connected_ || (host_.bytesToWrite() > 1024 * 1024 && message["cycle"] != "cancel")) return false;
+    if (!connected_ || loginPending() || (host_.bytesToWrite() > 1024 * 1024 && message["cycle"] != "cancel")) return false;
     return sendFrame(protocol::Keyword,message);
 }
 
@@ -218,6 +226,9 @@ void TerminalSession::connectSerial(const QStringList& settings, const QString& 
                                     int encoding, int ending, bool echo) {
     if (connected_ || connecting_ || settings.size() != (shared ? 4 : 6)) return;
     user_.clear();
+    ssh_ = false;
+    authenticated_ = false;
+    skipVault_ = false;
     serialArgs_ = QStringList{shared ? "--shared" : "--serial"} + settings;
     cmd_ = false;
     if (encoding >= 0 && encoding <= 3) {
@@ -261,20 +272,28 @@ QString TerminalSession::cardStamp() const {
 }
 
 void TerminalSession::reconnect() {
-    if (!address_.isEmpty() && !connected_ && !connecting_) start();
+    if (!address_.isEmpty() && !connected_ && !connecting_) {
+        skipVault_ = false;
+        start();
+    }
 }
 
 void TerminalSession::connectSsh(const QString& host, int port, const QString& user,
-                                 const QString& password, bool save) {
-    if (connected_ || connecting_ || user.isEmpty()) return;
+                                 const QString& password, bool save, bool skipVault) {
+    if (connected_ || connecting_) return;
     if (logging() && (user_ != user || port_ != port || hostName_ != host)) stopLog();
     serialArgs_.clear();
     cmd_ = false;
+    ssh_ = true;
+    authenticated_ = false;
     hostName_ = host;
     user_ = user;
     port_ = port;
     save_ = save;
-    address_ = QStringLiteral("%1@%2:%3").arg(user, host).arg(port);
+    skipVault_ = skipVault;
+    address_ = user.isEmpty()
+        ? QStringLiteral("%1:%2").arg(host).arg(port)
+        : QStringLiteral("%1@%2:%3").arg(user, host).arg(port);
     start(password);
 }
 
@@ -318,8 +337,9 @@ void TerminalSession::start(const QString& password) {
     emit modelChanged();
     emit stateChanged();
     if (ssh()) {
+        const int flags = (save_ ? 1 : 0) | (skipVault_ ? 2 : 0);
         launch(host_, {"--ssh", hostName_, QString::number(port_), user_,
-                       QString::number(model_.Columns()), QString::number(model_.Rows()), save_ ? "1" : "0"});
+                       QString::number(model_.Columns()), QString::number(model_.Rows()), QString::number(flags)});
         auto secret = password.toUtf8();
         QByteArray header;
         QDataStream stream(&header, QIODevice::WriteOnly);
@@ -363,7 +383,7 @@ void TerminalSession::finish(const QString& reason) {
     running_ = stopping_ = false;
     deferred_.clear();
     pendingInput_.reset();
-    connected_ = connecting_ = false;
+    connected_ = connecting_ = authenticated_ = false;
     emit filesChanged();
     emit sftpChanged();
     status_ = reason;
@@ -410,7 +430,7 @@ void TerminalSession::transferAction(QString op, QString path, int mode, bool re
 }
 
 bool TerminalSession::sftpShellAction(const QString& action, const QString& directory, const QString& name) {
-    if (!ssh() || !connected_ || running_ || transferring() || host_.bytesToWrite() > 1024 * 1024 ||
+    if (!ssh() || !connected_ || !authenticated_ || running_ || transferring() || host_.bytesToWrite() > 1024 * 1024 ||
         !sftp_.value("loaded").toBool() || sftp_.value("busy").toBool() ||
         directory != sftp_.value("path").toString()) return false;
     if (action == "enter") {
@@ -432,7 +452,7 @@ bool TerminalSession::sftpShellAction(const QString& action, const QString& dire
 }
 
 QString TerminalSession::projectKey(const QVariantMap& profile) const {
-    if (!connected_ || !ssh() || profile.value("mode").toInt()!=1 ||
+    if (!connected_ || !ssh() || !authenticated_ || user_.isEmpty() || profile.value("mode").toInt()!=1 ||
         profile.value("provider").toInt()!=0 || profile.value("user").toString()!=user_ ||
         profile.value("port",22).toInt()!=port_ ||
         hostName_.compare(profile.value("host").toString(),Qt::CaseInsensitive)!=0) return {};
@@ -454,7 +474,7 @@ void TerminalSession::cancelRemoteDiff() {
 
 void TerminalSession::startRemoteDiffBefore(const QString& directory) {
     cancelRemoteDiff();
-    if (!ssh() || !connected_ || !directories::valid(directory))
+    if (!ssh() || !connected_ || !authenticated_ || !directories::valid(directory))
         return emit remoteDiffBeforeReady({}, tr("请检查 SSH 连接和远程工作区路径"));
     if (!++diffSerial_) ++diffSerial_;
     diffToken_ = diffSerial_;
@@ -469,7 +489,7 @@ void TerminalSession::startRemoteDiffBefore(const QString& directory) {
 
 void TerminalSession::startRemoteDiffAfter(const QString& directory, const QString& mark) {
     cancelRemoteDiff();
-    if (!ssh() || !connected_ || !directories::valid(directory) || mark.isEmpty())
+    if (!ssh() || !connected_ || !authenticated_ || !directories::valid(directory) || mark.isEmpty())
         return emit remoteDiffAfterReady({}, tr("远程工作区状态无效"));
     if (!++diffSerial_) ++diffSerial_;
     diffToken_ = diffSerial_;
@@ -484,7 +504,7 @@ void TerminalSession::startRemoteDiffAfter(const QString& directory, const QStri
 
 void TerminalSession::browseProject(const QString& path) {
     cancelProject();
-    if (!ssh() || !connected_ || (!path.isEmpty() && !directories::valid(path)))
+    if (!ssh() || !connected_ || !authenticated_ || (!path.isEmpty() && !directories::valid(path)))
         return emit projectResult({}, {}, tr("请检查 SSH 连接和项目路径"));
     if (!++projectSerial_) ++projectSerial_;
     projectToken_=projectSerial_;
@@ -500,7 +520,7 @@ void TerminalSession::createProjectDirectory(const QString& parentPath, const QS
     cancelProject();
     const QString name = rawName.trimmed();
     QString base = parentPath;
-    if (!ssh() || !connected_ || !directories::valid(base) || name.isEmpty() || name == "." || name == ".." ||
+    if (!ssh() || !connected_ || !authenticated_ || !directories::valid(base) || name.isEmpty() || name == "." || name == ".." ||
         name.contains('/') || name.contains('\\') || name.toUtf8().size() > 255) {
         return emit projectDirectoryCreated({}, tr("目录名称无效，不能包含路径分隔符或特殊字符"));
     }
@@ -523,7 +543,7 @@ void TerminalSession::createProjectDirectory(const QString& parentPath, const QS
 }
 
 void TerminalSession::fileAction(QVariantMap request) {
-    if (!ssh() || !connected_) return;
+    if (!ssh() || !connected_ || !authenticated_) return;
     if (!request.contains("path")) request.insert("path", sftp_.value("path", "."));
     const auto data = QJsonDocument::fromVariant(request).toJson(QJsonDocument::Compact);
     QByteArray frame;
@@ -651,10 +671,34 @@ void TerminalSession::readStatus() {
         } else if (ssh() && connected_ && line == "SAVE_FAILED") {
             status_ = tr("SSH 已连接，凭据保存失败");
             emit stateChanged();
+        } else if (line == "LOGIN_PENDING" && ssh() && connecting_) {
+            AuditStore::ready(host_);
+            connecting_ = false;
+            connected_ = true;
+            authenticated_ = false;
+            hadSession_ = true;
+            status_ = tr("SSH 登录中，请在终端按提示输入");
+            sendOptions();
+            sendGrid();
+            emit stateChanged();
+        } else if (ssh() && connected_ && !authenticated_ && (line == "AUTHENTICATED" || line.startsWith("AUTHENTICATED "))) {
+            authenticated_ = true;
+            if (line.startsWith("AUTHENTICATED ")) {
+                const auto info = QJsonDocument::fromJson(line.mid(14)).object();
+                const auto resolvedUser = info.value(QStringLiteral("user")).toString().trimmed();
+                if (user_.isEmpty() && !resolvedUser.isEmpty()) {
+                    user_ = resolvedUser;
+                    address_ = QStringLiteral("%1@%2:%3").arg(user_, hostName_).arg(port_);
+                }
+            }
+            projectKey_ = QUuid::createUuid().toString();
+            status_ = tr("已连接：") + address_;
+            emit stateChanged();
         } else if (line == "CONNECTED" && connecting_) {
             AuditStore::ready(host_);
             connecting_ = false;
             connected_ = true;
+            authenticated_ = true;
             if (ssh()) projectKey_=QUuid::createUuid().toString();
             hadSession_ = true;
             status_ = tr("已连接：") + address_;
@@ -823,7 +867,7 @@ bool TerminalSession::exportLog(const QString& path,bool timestamps) {
 }
 
 void TerminalSession::observeDirectory() {
-    if (!ssh() || !connected_) return;
+    if (!ssh() || !connected_ || !authenticated_) return;
     auto prompt = QString::fromStdWString(model_.CurrentLineText()).trimmed();
     if (!prompt.endsWith('$') && !prompt.endsWith('#') && !prompt.endsWith('%')) prompt.clear();
     if (pendingOsc_.isEmpty() && (prompt.isEmpty() || prompt == lastPrompt_)) return;
@@ -879,7 +923,7 @@ void TerminalSession::control(quint32 opcode) {
 }
 
 void TerminalSession::runSelection(const QString& text, int start, int end, int interval, bool repeat) {
-    if (!connected_ || transferring() || running_ || pendingInput_ || text.isEmpty()) return;
+    if (!connected_ || loginPending() || transferring() || running_ || pendingInput_ || text.isEmpty()) return;
     const auto data = text.toUtf8();
     if (data.size() > int(protocol::MaxDocument) || host_.bytesToWrite() > 1024 * 1024) {
         status_ = tr("命令笔记过大或队列已满");

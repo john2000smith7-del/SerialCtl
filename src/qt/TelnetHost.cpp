@@ -35,12 +35,86 @@ using namespace serialctl;
 struct SshLogin {
     serialctl::qt::SshVault vault;
     SftpController::Endpoint endpoint;
-    bool save;
+    bool save = false;
+    bool skipVault = false;
     bool passwordProvided = false;
+    bool fromVault = false;
+    bool interactiveAuth = false;
+    std::mutex mutex;
+    bool announced = false;
+    bool lateAuthenticated = false;
+    std::string userBuf;
+    std::string passBuf;
+    std::string submittedUser;
+    std::string submittedPass;
+    bool lastWasCr = false;
+
+    static void wipe(std::string& s) {
+        if (!s.empty()) SecureZeroMemory(s.data(), s.size());
+        s.clear();
+    }
+    static void wipe(std::wstring& s) {
+        if (!s.empty()) SecureZeroMemory(s.data(), s.size() * sizeof(wchar_t));
+        s.clear();
+    }
+    void clearPending() {
+        wipe(userBuf);
+        wipe(passBuf);
+        wipe(submittedUser);
+        wipe(submittedPass);
+        lastWasCr = false;
+    }
+    // Mirror PlinkConnection::Send's interactive line buffering so once PuTTY
+    // confirms "Started a shell/command", SFTP and remote diff can reuse the
+    // session credentials in memory without saving them to disk.
+    bool recordInteractiveBytes(const Bytes& data, bool isUsernamePrompt) {
+        std::lock_guard<std::mutex> lock(mutex);
+        bool erasedUserChar = false;
+        bool inUser = isUsernamePrompt;
+        for (auto c : data) {
+            if (c == '\n' && lastWasCr) { lastWasCr = false; continue; }
+            lastWasCr = (c == '\r');
+            if (c == '\r' || c == '\n') {
+                if (inUser) {
+                    wipe(submittedUser);
+                    submittedUser = userBuf;
+                    wipe(userBuf);
+                    inUser = false;
+                } else {
+                    wipe(submittedPass);
+                    submittedPass = passBuf;
+                    wipe(passBuf);
+                }
+            } else if (c == '\b' || c == 127) {
+                auto& buf = inUser ? userBuf : passBuf;
+                if (!buf.empty()) {
+                    buf.back() = '\0';
+                    buf.pop_back();
+                    if (inUser) erasedUserChar = true;
+                }
+            } else if (c >= 32) {
+                auto& buf = inUser ? userBuf : passBuf;
+                if (buf.size() < 4096) buf.push_back(static_cast<char>(c));
+            }
+        }
+        return erasedUserChar;
+    }
+    std::string promoteInteractiveLocked() {
+        if (endpoint.username.empty() && !submittedUser.empty()) {
+            endpoint.username = MultiByteToWide(
+                reinterpret_cast<const std::uint8_t*>(submittedUser.data()), submittedUser.size(), CP_UTF8);
+        }
+        if (endpoint.password.empty() && !submittedPass.empty()) {
+            endpoint.password = MultiByteToWide(
+                reinterpret_cast<const std::uint8_t*>(submittedPass.data()), submittedPass.size(), CP_UTF8);
+        }
+        clearPending();
+        return WideToMultiByte(endpoint.username, CP_UTF8);
+    }
     void clear() {
-        auto& password = endpoint.password;
-        if (!password.empty()) SecureZeroMemory(password.data(), password.size()*sizeof(wchar_t));
-        password.clear();
+        std::lock_guard<std::mutex> lock(mutex);
+        clearPending();
+        wipe(endpoint.password);
     }
     ~SshLogin() { clear(); }
 };
@@ -113,10 +187,26 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
         writeStdout(decoded);
     };
     if (shared) options.maxBytes = 65536;
-    const auto status = [&connection, serial, shared, &startWarning](const std::wstring& message, bool failed) {
+    const auto status = [&connection, serial, shared, login, &startWarning](const std::wstring& message, bool failed) {
         // The gateway can recover synchronously during Start by subscribing at the current cursor.
         if (shared && !failed && message.rfind(L"HISTORY_GAP", 0) == 0) {
             startWarning = message;
+            return;
+        }
+        if (login && !failed && message == L"SSH 已登录") {
+            std::string resolvedUser;
+            bool emitNow = false;
+            {
+                std::lock_guard<std::mutex> lock(login->mutex);
+                resolvedUser = login->promoteInteractiveLocked();
+                if (login->announced) emitNow = true;
+                else login->lateAuthenticated = true;
+            }
+            if (emitNow) {
+                const auto payload = nlohmann::json({{"user", resolvedUser}}).dump();
+                std::fprintf(stderr, "AUTHENTICATED %s\n", payload.c_str());
+                std::fflush(stderr);
+            }
             return;
         }
         if (failed || !connection.Transport()->IsConnected()) {
@@ -127,17 +217,27 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
         }
     };
     if (!connection.Start(receive, status, error)) {
-        if (login && IsPuttyAuthenticationFailure(error)) std::fputs("AUTH_FAILED\n", stderr);
+        if (login && (login->passwordProvided || login->fromVault) && IsPuttyAuthenticationFailure(error))
+            std::fputs("AUTH_FAILED\n", stderr);
         else status(error, true);
         return 1;
     }
     bool saveFailed = false;
+    bool initialAuthenticated = true;
     if (login) {
-        if (!connection.IsAuthenticated()) return 1;
-        if (login->save && login->passwordProvided) saveFailed = !login->vault.save(login->endpoint.password);
+        std::lock_guard<std::mutex> lock(login->mutex);
+        initialAuthenticated = connection.IsAuthenticated() || login->lateAuthenticated;
+        login->announced = true;
+        if (initialAuthenticated) {
+            login->promoteInteractiveLocked();
+            if (login->save && login->passwordProvided && !login->endpoint.username.empty())
+                saveFailed = !login->vault.save(login->endpoint.password);
+        } else {
+            login->interactiveAuth = true;
+        }
     }
     audit.start(serial ? "serial" : shared ? "shared" : cmd ? "cmd" : login ? "ssh" : "telnet");
-    std::fputs("CONNECTED\n", stderr);
+    std::fputs(initialAuthenticated ? "CONNECTED\n" : "LOGIN_PENDING\n", stderr);
     if (!startWarning.empty()) std::fprintf(stderr, "WARN %s\n", WideToMultiByte(startWarning, CP_UTF8).c_str());
     if (saveFailed) std::fputs("SAVE_FAILED\n", stderr);
     std::fflush(stderr);
@@ -203,42 +303,71 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
             if (std::fread(input.data(), 1, size, stdin) != size) return 2;
             const auto text = MultiByteToWide(input.data(), input.size(), CP_UTF8);
             if (!serialctl::qt::TextOptions::encode(text, options.effectivePage(), bytes)) {
+                if (!input.empty()) SecureZeroMemory(input.data(), input.size());
                 std::fputs("WARN 当前编码无法无损表示输入，未发送\n", stderr);
                 std::fflush(stderr);
                 continue;
             }
-            if (length == wire::Paste) {
+            const bool sshAuthInput = login && !connection.IsAuthenticated();
+            const bool sshUserPrompt = sshAuthInput && connection.IsUsernamePrompt();
+            if (length == wire::Paste && !sshAuthInput) {
                 const std::string before = "\033[200~", after = "\033[201~";
                 bytes.insert(bytes.begin(), before.begin(), before.end());
                 bytes.insert(bytes.end(), after.begin(), after.end());
             }
             if (bytes.size() > options.maxBytes) {
+                if (!input.empty()) SecureZeroMemory(input.data(), input.size());
+                if (!bytes.empty()) SecureZeroMemory(bytes.data(), bytes.size());
                 std::fputs("WARN 共享串口单次最多发送 65536 字节，未发送\n", stderr);
                 std::fflush(stderr);
                 continue;
             }
-            if (!connection.Send(bytes, error)) {
+            if (sshAuthInput) login->recordInteractiveBytes(bytes, sshUserPrompt);
+            const bool sent = connection.Send(bytes, error);
+            if (sshAuthInput) {
+                if (!input.empty()) SecureZeroMemory(input.data(), input.size());
+                if (!bytes.empty()) SecureZeroMemory(bytes.data(), bytes.size());
+            }
+            if (!sent) {
                 status(error, true);
                 if (serial && connection.IsConnected()) continue;
                 break;
             }
             if (serial || shared) audit.sent(bytes.size());
-            trace.record("TX", bytes);
-            if (options.echo) serialctl::qt::TextOptions::show(text);
+            if (!sshAuthInput) trace.record("TX", bytes);
+            if (sshAuthInput) {
+                const auto newline = text.find_first_of(L"\r\n");
+                // Never echo password prompts or multi-line username+password pastes.
+                if (sshUserPrompt && (newline == std::wstring::npos || newline + 1 == text.size())) {
+                    std::wstring display = text;
+                    if (!display.empty() && display.back() == L'\r') display += L'\n';
+                    serialctl::qt::TextOptions::show(display);
+                }
+            } else if (options.echo) {
+                serialctl::qt::TextOptions::show(text);
+            }
             continue;
         }
         if ((login && length == wire::Sftp) || ((serial || shared) && length == wire::Transfer)) {
             std::uint32_t size;
             if (std::fread(&size, sizeof size, 1, stdin) != 1 || size > 1024 * 1024) return 2;
             std::string request(size, '\0');
-            if (std::fread(request.data(), 1, size, stdin) != size || !connection.IsAuthenticated()) break;
+            if (std::fread(request.data(), 1, size, stdin) != size) break;
+            if (!connection.IsAuthenticated()) continue;
             if (login) {
-                if (login->save) {
-                    std::wstring latest;
-                    if (login->vault.load(latest) && !latest.empty()) login->endpoint.password = std::move(latest);
-                    if (!latest.empty()) SecureZeroMemory(latest.data(), latest.size() * sizeof(wchar_t));
+                SftpController::Endpoint sftpEndpoint;
+                {
+                    std::lock_guard<std::mutex> lock(login->mutex);
+                    if (login->save && !login->skipVault && !login->interactiveAuth && !login->endpoint.username.empty()) {
+                        std::wstring latest;
+                        if (login->vault.load(latest) && !latest.empty()) login->endpoint.password = std::move(latest);
+                        if (!latest.empty()) SecureZeroMemory(latest.data(), latest.size() * sizeof(wchar_t));
+                    }
+                    sftpEndpoint = login->endpoint;
                 }
-                sftp.handle(request, login->endpoint);
+                sftp.handle(request, sftpEndpoint);
+                if (!sftpEndpoint.password.empty())
+                    SecureZeroMemory(sftpEndpoint.password.data(), sftpEndpoint.password.size() * sizeof(wchar_t));
             }
             else transfer.handle(request, owner);
             continue;
@@ -295,10 +424,19 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
         if (length > 1024 * 1024) return 2;
         Bytes data(length);
         if (std::fread(data.data(), 1, length, stdin) != length) break;
-        if (!connection.Send(data, error)) {
+        const bool sshAuthInput = login && !connection.IsAuthenticated();
+        const bool sshUserPrompt = sshAuthInput && connection.IsUsernamePrompt();
+        const bool erasedUserChar = sshAuthInput ? login->recordInteractiveBytes(data, sshUserPrompt) : false;
+        const bool sent = connection.Send(data, error);
+        if (sshAuthInput && !data.empty()) SecureZeroMemory(data.data(), data.size());
+        if (!sent) {
             status(error, true);
             if (serial && connection.IsConnected()) continue;
             break;
+        }
+        if (sshAuthInput) {
+            if (sshUserPrompt && erasedUserChar) serialctl::qt::TextOptions::show(L"\b \b");
+            continue;
         }
         if (serial || shared) audit.sent(data.size());
         trace.record("TX", data);
@@ -371,8 +509,11 @@ static int openSsh(wchar_t** args) {
     const auto port = std::wcstol(args[3], nullptr, 10);
     if (host.empty() || host.front() == L'-' || host.size() > 253 ||
         host.find_first_of(L" \r\n\t@") != std::wstring::npos ||
-        port < 1 || port > 65535 || user.empty() || user.size() > 128) return 2;
-    SshLogin login{{host, static_cast<unsigned>(port), user}, {host, static_cast<unsigned short>(port), user, {}}, std::wstring(args[7]) == L"1", false};
+        port < 1 || port > 65535 || user.size() > 128 ||
+        user.find_first_of(L"\r\n") != std::wstring::npos) return 2;
+    const unsigned flags = std::wcstoul(args[7], nullptr, 10);
+    SshLogin login{{host, static_cast<unsigned>(port), user}, {host, static_cast<unsigned short>(port), user, {}},
+                   (flags & 1u) != 0, (flags & 2u) != 0};
     std::uint32_t size = 0;
     if (std::fread(&size, sizeof size, 1, stdin) != 1 || size > 4096) return 2;
     if (size) {
@@ -382,9 +523,8 @@ static int openSsh(wchar_t** args) {
         SecureZeroMemory(bytes.data(), bytes.size());
         if (!complete || login.endpoint.password.empty()) return 2;
         login.passwordProvided = true;
-    } else if (!login.vault.load(login.endpoint.password)) {
-        std::fputs("NEED_PASSWORD\n", stderr);
-        return 1;
+    } else if (!login.skipVault && !user.empty() && login.vault.load(login.endpoint.password)) {
+        login.fromVault = true;
     }
     if (login.endpoint.password.find_first_of(L"\r\n") != std::wstring::npos ||
         login.endpoint.password.find(L'\0') != std::wstring::npos) return 2;

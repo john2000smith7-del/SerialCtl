@@ -147,7 +147,7 @@ TerminalFeedResult TerminalModel::Feed(const std::wstring& text, const std::wstr
     for (const wchar_t character : text) {
         // Do not enter or finish a pending device VT sequence with local text.
         if (localEcho) {
-            if (character == L'\r' || character == L'\n' || character == L'\t')
+            if (character == L'\r' || character == L'\n' || character == L'\t' || character == L'\b')
                 ControlCharacter(character, timestamp, result);
             else if (character >= 0x20 && !(character >= 0x7f && character <= 0x9f))
                 PutCharacter(character, timestamp, result, false);

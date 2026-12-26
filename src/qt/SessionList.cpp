@@ -77,11 +77,13 @@ void SessionList::forget(int index) {
 void SessionList::openSsh(const QString& host, int port, const QString& user, const QString& password,
                           bool save, TerminalSession* retry) {
     const auto name = host.trimmed(), account = user.trimmed();
-    if (name.isEmpty() || name.startsWith('-') || name.contains('@') || account.isEmpty() ||
+    if (name.isEmpty() || name.startsWith('-') || name.contains('@') ||
+        account.size() > 128 || account.contains('\r') || account.contains('\n') ||
         port <= 0 || port > 65535 || password.size() > 1024) return;
     const bool reuse = retry && items_.contains(retry) && retry->ssh() && !retry->connecting() && !retry->connected();
+    const bool skipVault = retry != nullptr && password.isEmpty();
     if (reuse) select(items_.indexOf(retry));
-    (reuse ? retry : append())->connectSsh(name, port, account, password, save);
+    (reuse ? retry : append())->connectSsh(name, port, account, password, save, skipVault);
 }
 
 void SessionList::discoverShared(const QString& address) {

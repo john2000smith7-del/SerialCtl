@@ -198,7 +198,7 @@ Popup {
             visible: box.ssh
             y: 144
             label: "用户名"
-            input.placeholderText: "例如 linux"
+            input.placeholderText: "可留空，在终端输入"
             input.maximumLength: 128
             input.onAccepted: password.input.forceActiveFocus()
         }
@@ -210,7 +210,7 @@ Popup {
             label: "密码"
             input.echoMode: TextInput.Password
             input.maximumLength: 1024
-            input.placeholderText: box.retry ? "输入新的 SSH 密码" : box.remembered ? "已保存，留空直接登录" : "输入 SSH 密码"
+            input.placeholderText: box.retry ? "新密码（留空终端输入）" : box.remembered ? "已保存，留空直接登录" : "可留空，在终端输入"
             input.onAccepted: if (connectButton.enabled) connectButton.clicked()
         }
         CompactCheck {
@@ -322,8 +322,7 @@ Popup {
             enabled: box.shared ? sessions.sharedPorts.length > 0 && sharedDevice.index >= 0 :
                      box.serial ? box.validStop && sessions.ports.length > 0 && device.index >= 0 &&
                                   /^[1-9][0-9]*$/.test(baud.input.editText) && Number(baud.input.editText) <= 2147483647
-                                : (!box.ssh || (user.text.trim().length > 0 && !/[\s@]/.test(host.text.trim()) &&
-                                  (password.text.length > 0 || box.remembered))) &&
+                                : (!box.ssh || (!/[\s@]/.test(host.text.trim()) && !/[\r\n]/.test(user.text))) &&
                                   root.terminalSession.available && host.text.trim().length > 0 &&
                                   !host.text.trim().startsWith("-") && port.input.acceptableInput
             onClicked: {

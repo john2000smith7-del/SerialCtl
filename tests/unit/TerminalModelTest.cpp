@@ -771,6 +771,13 @@ int main() {
         Expect(!kline.cells[0].attributes.inverse,
                "Primary-screen full clear (CSI 2 J) must clear stale SGR 7 inverse before kernel boot");
     }
+    {
+        serialctl::TerminalModel echoModel(40, 10);
+        echoModel.Feed(L"login as: ", L"");
+        echoModel.FeedLocalEcho(L"roox\b \bt\r\n", L"");
+        ExpectLine(echoModel, 0, L"login as: root",
+                   "FeedLocalEcho backspace must erase cleanly during interactive SSH username prompt");
+    }
     if (failures == 0) std::cout << "Terminal model tests passed\n";
     return failures == 0 ? 0 : 1;
 }

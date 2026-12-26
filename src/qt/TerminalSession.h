@@ -44,6 +44,7 @@ class TerminalSession : public QObject {
     Q_PROPERTY(bool cmd READ cmd NOTIFY stateChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY stateChanged)
     Q_PROPERTY(bool connecting READ connecting NOTIFY stateChanged)
+    Q_PROPERTY(bool loginPending READ loginPending NOTIFY stateChanged)
     Q_PROPERTY(bool running READ running NOTIFY stateChanged)
     Q_PROPERTY(QString address READ address NOTIFY stateChanged)
     Q_PROPERTY(QString status READ status NOTIFY stateChanged)
@@ -63,7 +64,7 @@ public:
     void setSidebarTab(int tab);
     Q_INVOKABLE bool sftpShellAction(const QString& action, const QString& directory, const QString& name);
     QString projectKey(const QVariantMap& profile) const;
-    QString sshProjectKey() const { return connected_ && ssh() ? projectKey_ : QString(); }
+    QString sshProjectKey() const { return connected_ && ssh_ && authenticated_ ? projectKey_ : QString(); }
     Q_INVOKABLE void browseProject(const QString& path);
     Q_INVOKABLE void createProjectDirectory(const QString& parentPath, const QString& name);
     Q_INVOKABLE void cancelProject();
@@ -83,7 +84,7 @@ public:
     bool exporting() const { return bool(export_); }
     bool exportLog(const QString& path, bool timestamps);
     Q_INVOKABLE void cancelExport();
-    bool ssh() const { return !user_.isEmpty(); }
+    bool ssh() const { return ssh_; }
     bool localSerial() const { return serialArgs_.value(0) == "--serial"; }
     bool testHelper() const {
         return serialArgs_.value(0) == QStringLiteral("--shared") &&
@@ -104,6 +105,8 @@ public:
     bool cmd() const { return cmd_; }
     bool connected() const { return connected_; }
     bool connecting() const { return connecting_; }
+    bool authenticated() const { return connected_ && (!ssh_ || authenticated_); }
+    bool loginPending() const { return connected_ && ssh_ && !authenticated_; }
     bool running() const { return running_; }
     bool bootInterruptActive() const { return bootInterruptActive_; }
     void flushOutput();
@@ -140,7 +143,8 @@ public:
 
     Q_INVOKABLE void connectTelnet(const QString& host, int port);
     void connectCmd();
-    void connectSsh(const QString& host, int port, const QString& user, const QString& password, bool save);
+    void connectSsh(const QString& host, int port, const QString& user, const QString& password,
+                    bool save, bool skipVault = false);
     void answerIdentity(bool accept);
     void connectSerial(const QStringList& settings, const QString& label, bool shared = false,
                        int encoding = -1, int ending = -1, bool echo = false);
@@ -195,7 +199,10 @@ private:
     void observeDirectory();
     void start(const QString& password = {});
     QString user_;
+    bool ssh_ = false;
+    bool authenticated_ = false;
     bool save_ = false;
+    bool skipVault_ = false;
     bool verifying_ = false;
     bool retry_ = false;
     CmdLineEditor draft_;
