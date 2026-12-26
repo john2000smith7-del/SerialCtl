@@ -6185,21 +6185,7 @@ INT_PTR CALLBACK AiPane::ConnectProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             self->client_.Connect(
                 std::move(s),
                 [self](Json event) { self->QueueEvent(std::move(event)); },
-                [self, manualReverify](const HostKeyChallenge &challenge) {
-                    if (!manualReverify)
-                        return true;
-                    auto prompt = std::make_shared<HostPrompt>();
-                    prompt->challenge = challenge;
-                    auto answer = prompt->answer.get_future();
-                    {
-                        std::lock_guard<std::mutex> lock(self->eventsMutex_);
-                        self->hostPrompt_ = prompt;
-                    }
-                    while (answer.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready)
-                        if (self->closing_ || self->client_.Cancelled())
-                            return false;
-                    return answer.get();
-                },
+                HostKeyConfirmation{},
                 manualReverify);
             self->UpdateActions();
             return TRUE;

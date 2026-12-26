@@ -103,11 +103,12 @@ int main(int argc,char** argv) {
         CHECK(dir.isValid() && pipe.open(stdin,QIODevice::ReadOnly));
         ai.open({{"mode",1},{"provider",0},{"host","qt-upload-fixture.invalid"},{"port",22},
                  {"user","fixture"},{"cwd","/tmp"}},QString::fromUtf8(pipe.readLine().trimmed()));
+        bool sawVerify = false;
         CHECK(waitFor([&]{
-            if (!ai.verification().isEmpty())
-                ai.verify(ai.verification()["fingerprint"].toString().contains("44uodpMmNt68MktdLXKNyvUzZhOewpe0uE2NpYtDoHM"));
+            if (!ai.verification().isEmpty()) sawVerify = true;
             return ai.connected() && ai.current()==0 && !ai.busy();
         }));
+        CHECK(!sawVerify && ai.verification().isEmpty());
         ai.newChat("/other");
         CHECK(waitFor([&]{return ai.current()==1 && !ai.busy();}) && ai.directory()=="/other");
         ai.select(0);
@@ -461,6 +462,25 @@ int main(int argc,char** argv) {
             CHECK(output.remove());
         }
     }
+    // Verify synced active local workspace is inherited by sendWithActiveWorkspace (MCP ai.send path)
+    // and defaults mcp_ps_exec working directory to the authorized local workspace directory.
+    ai.newChat();
+    CHECK(waitFor([&]{ return !ai.busy(); }));
+    ai.setActiveWorkspace(root, 3);
+    CHECK(ai.activeLocalFolder() == root && ai.activeLocalLevel() == 3);
+    CHECK(ai.sendWithActiveWorkspace("qt-files-3", "fixture", "low"));
+    CHECK(waitFor([&]{ return !ai.busy(); }, 18000));
+    CHECK(ai.index(ai.rowCount()-1).data(Qt::UserRole+1).toString()=="files-pass");
+    CHECK(output.exists() && output.remove());
+    ai.newChat();
+    CHECK(waitFor([&]{ return !ai.busy(); }));
+    CHECK(ai.sendWithActiveWorkspace("qt-ps-cwd", "fixture", "low"));
+    CHECK(waitFor([&]{ return !ai.busy(); }, 18000));
+    const QString psReply = ai.index(ai.rowCount()-1).data(Qt::UserRole+1).toString();
+    const QString expectedDir = QDir::fromNativeSeparators(QFileInfo(root).absoluteFilePath());
+    CHECK(QDir::fromNativeSeparators(psReply).contains(expectedDir, Qt::CaseInsensitive));
+    ai.setActiveWorkspace({}, 0);
+    CHECK(ai.activeLocalFolder().isEmpty() && ai.activeLocalLevel() == 0);
     ai.close();
     CHECK(waitFor([&]{ return !ai.active(); }));
     QFile file(settings.fileName());

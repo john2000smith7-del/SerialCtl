@@ -218,9 +218,6 @@ int workspaceMain() {
 }
 
 class Host {
-    std::mutex gate_;
-    std::condition_variable wake_;
-    bool closing_ = false, answered_ = false, accepted_ = false;
     serialctl::qt::LocalAttachments attachments_;
     serialctl::qt::RemoteAttachments upload_;
     bool local_ = false, gateway_ = false, remoteCodex_ = false, platformMode_ = false;
@@ -848,17 +845,6 @@ except Exception as ex:
         publish(event);
     }
 
-    bool verify(const HostKeyChallenge& challenge) {
-        std::unique_lock<std::mutex> lock(gate_);
-        if (closing_) return false;
-        answered_ = false;
-        publish({{"event","verify"},{"host",WideToMultiByte(challenge.host,CP_UTF8)},{"port",challenge.port},
-                 {"old",WideToMultiByte(challenge.previousFingerprint,CP_UTF8)},
-                 {"fingerprint",WideToMultiByte(challenge.fingerprint,CP_UTF8)}});
-        wake_.wait_for(lock,std::chrono::minutes(2),[this] { return closing_ || answered_; });
-        return !closing_ && answered_ && accepted_;
-    }
-
     void connect(const Json& msg) {
         ServerSettings settings;
         const auto mode = msg.at("mode").get<int>();
@@ -897,26 +883,18 @@ except Exception as ex:
             profile+=local_ ? L"local" : settings.host+L":"+std::to_wstring(settings.port)+L"/"+settings.username;
         }
         historyProfile_=WideToMultiByte(profile,CP_UTF8);
-        if (!session_.Connect(std::move(settings),[this](const Json& e){onEvent(e);},[this](const auto& prompt) { return verify(prompt); }))
+        if (!session_.Connect(std::move(settings),[this](const Json& e){onEvent(e);},HostKeyConfirmation{}))
             throw std::runtime_error(u8"未能启动 AI 客户端");
     }
 public:
     ~Host() {
-        { std::lock_guard<std::mutex> lock(gate_); closing_ = true; }
-        wake_.notify_all();
         session_.Shutdown();
     }
     void handle(Json& msg) {
         const auto op = msg.at("op").get<std::string>();
         if (op == "uploadCancel") { upload_={}; return; }
         if (op == "connect") return connect(msg);
-        if (op == "verify") {
-            std::lock_guard<std::mutex> lock(gate_);
-            accepted_ = msg.value("accept",false);
-            answered_ = true;
-            wake_.notify_all();
-            return;
-        }
+        if (op == "verify") return;
         if (op == "reply") {
             if (!session_.ReplyTool(msg.at("requestId"),msg.at("result"),msg.value("ok",false)))
                 throw std::runtime_error(u8"工具请求已结束");

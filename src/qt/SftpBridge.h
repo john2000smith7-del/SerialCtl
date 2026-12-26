@@ -715,7 +715,15 @@ SERIALCTL_DIFF_AFTER_EOF
             if (local.empty() || !validRemote(remote, false)) { error_ = L"无效的下载路径"; return; }
             if (!controller_.ActiveTransfer() && !controller_.Next()) controller_.ClearFinished();
             const bool replace = request.value("replace", false);
-            controller_.EnqueueDownload(1, remote, local, 0, replace, error_, replace);
+            std::uint64_t knownSize = 0;
+            const auto& listedDir = controller_.Directory();
+            if (!listedDir.empty() && ParentSftpRemotePath(remote) == listedDir) {
+                const auto base = BaseNameSftpRemotePath(remote);
+                for (const auto& entry : controller_.Entries()) {
+                    if (!entry.directory && entry.name == base) { knownSize = entry.size; break; }
+                }
+            }
+            controller_.EnqueueDownload(1, remote, local, knownSize, replace, error_, replace);
             return;
         }
         const auto& dir = controller_.Directory();

@@ -44,12 +44,6 @@ inline bool CaptureRemoteSshCommand(SshRemoteSnapshotConfig config, const std::w
         error = L"SSH 主机或用户名无效";
         return false;
     }
-    if (config.hostKey.empty()) config.hostKey = TrustedPuttyHostKey(config.host, config.port);
-    if (config.hostKey.empty()) {
-        error = L"远程发布需要先在 SerialCtl 中核验该 SSH 主机的身份";
-        return false;
-    }
-
     std::vector<wchar_t> module(32768);
     const auto count = GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size()));
     if (!count || count >= module.size()) {
@@ -57,6 +51,14 @@ inline bool CaptureRemoteSshCommand(SshRemoteSnapshotConfig config, const std::w
         return false;
     }
     const auto plink = std::filesystem::path(std::wstring(module.data(), count)).parent_path() / L"plink.exe";
+    if (config.hostKey.empty()) config.hostKey = TrustedPuttyHostKey(config.host, config.port);
+    if (config.hostKey.empty()) {
+        const std::uint64_t hostKeyDeadline = timeoutMs ? (GetTickCount64() + timeoutMs) : 0;
+        if (!ResolvePuttyHostKey(plink.native(), config.host, config.port, config.username, config.password,
+                                 config.hostKey, error, cancelled, {}, false, hostKeyDeadline)) {
+            return false;
+        }
+    }
 
     PasswordPipe password;
     if (!config.password.empty() && !password.Open(config.password, error)) return false;

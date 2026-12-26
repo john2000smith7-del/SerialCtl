@@ -52,6 +52,13 @@ Item {
         : hasRemoteWorkspace
         ? (activeRemotePermission === 2 ? "远程读写 · " : "远程只读 · ") + activeRemoteSession.address + ":" + activeRemotePath
         : (project || "工作区")
+    function syncActiveWorkspace() {
+        if (assistantChat) {
+            assistantChat.setActiveWorkspace(
+                page.activeLocalFolder, page.activeLocalLevel,
+                page.activeRemoteSession, page.activeRemotePath, page.activeRemotePermission)
+        }
+    }
     function saveCurrentWorkspaceState() {
         if (assistantChat && assistantChat.current >= 0) {
             page.localWorkspaces[assistantChat.current] = {
@@ -62,6 +69,7 @@ Item {
                 remotePermission: page.activeRemotePermission
             }
         }
+        syncActiveWorkspace()
     }
     function clearRemoteWorkspace(notifyUser) {
         if (!activeRemoteSession && !activeRemotePath) return
@@ -188,6 +196,7 @@ Item {
     onAssistantChatChanged: {
         chat.stickToBottom = true
         chat.hasUnreadBelow = false
+        syncActiveWorkspace()
         Qt.callLater(chat.jumpToBottom)
     }
     Connections {
@@ -206,6 +215,7 @@ Item {
                 page.activeRemoteSession = null
                 page.activeRemotePath = ""
                 page.activeRemotePermission = 0
+                page.syncActiveWorkspace()
                 localWorkspacePopup.close()
             } else if (assistantChat.busy) {
                 localWorkspacePopup.close()
@@ -246,6 +256,7 @@ Item {
                         page.activeRemotePermission = savedRemote ? (savedWs.remotePermission || 0) : 0
                     }
                 }
+                page.syncActiveWorkspace()
                 page.lastChat = assistantChat.current
                 chat.stickToBottom = true
                 chat.hasUnreadBelow = false

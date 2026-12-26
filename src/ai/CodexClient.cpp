@@ -680,7 +680,7 @@ void CodexClient::Run(ServerSettings settings, HostKeyConfirmation confirm, bool
             Emit({{"event", "error"}, {"message", u8"未找到配套 plink.exe"}});
             return;
         }
-        Emit({{"event", "status"}, {"message", u8"正在验证 SSH 连接与主机身份…"}});
+        Emit({{"event", "status"}, {"message", u8"正在连接 SSH 服务器…"}});
         if (!ResolvePuttyHostKey(plink, settings.host, static_cast<uint16_t>(settings.port), settings.username,
                                  settings.password, fingerprint, error, &stop_, confirm, reverifyHostKey)) {
             // SSH output is never retained as a transcript or diagnostic log.
@@ -694,8 +694,8 @@ void CodexClient::Run(ServerSettings settings, HostKeyConfirmation confirm, bool
             return;
         Emit({{"event", "status"},
               {"message", settings.provider == AiProvider::Antigravity
-                              ? u8"SSH 已核验；正在检测 Antigravity (agy) 并启动 ACP…"
-                              : u8"SSH 已核验；正在检测 Codex 并启动 App Server…"}});
+                              ? u8"SSH 已连接；正在检测 Antigravity (agy) 并启动 ACP…"
+                              : u8"SSH 已连接；正在检测 Codex 并启动 App Server…"}});
         if (!password.Open(settings.password, error)) {
             Emit({{"event", "error"}, {"message", u8"安全密码通道创建失败"}});
             return;

@@ -38,9 +38,7 @@ def exercise(ai, power):
     send(ai, op="connect", mode=1, cwd="/tmp", **endpoint)
     while True:
         event = receive(ai)
-        if event["event"] == "verify":
-            assert "44uodpMmNt68MktdLXKNyvUzZhOewpe0uE2NpYtDoHM" in event["fingerprint"]
-            send(ai, op="verify", accept=True)
+        assert event["event"] != "verify"
         if event["event"] == "ready":
             break
         assert event["event"] not in ("error", "disconnected")

@@ -47,6 +47,14 @@ class Gateway(BaseHTTPRequestHandler):
                 emit("response.completed", response={"id": "loopback-card", "status": "completed"})
                 return
             outputs = [row["output"] for row in turns if row.get("type") == "function_call_output"]
+            if b"qt-ps-cwd" in body:
+                if not outputs:
+                    emit("response.output_item.done", item=dict(type="function_call", name="mcp_ps_exec",
+                         call_id="ps_cwd_0", arguments=json.dumps({"command": "(Get-Location).Path"})))
+                else:
+                    emit("response.output_text.delta", delta=outputs[0])
+                emit("response.completed", response={"status": "completed"})
+                return
             scope = re.search(rb"qt-files-([0123])", body)
             if scope:
                 level = int(scope[1])

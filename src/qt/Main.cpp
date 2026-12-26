@@ -439,19 +439,8 @@ int main(int argc, char** argv) {
     serialctl::qt::SessionList sessions(&settings);
     serialctl::qt::McpController mcp(sessions,&settings);
     QObject::connect(&sessions, &serialctl::qt::SessionList::challenge, &app,
-        [](serialctl::qt::TerminalSession* session, const QString& previous, const QString& next) {
-            auto* prompt = new QMessageBox(QMessageBox::Warning, QStringLiteral("核对 SSH 主机身份"),
-                QStringLiteral("服务器 %1 的身份需要重新核验。请通过独立渠道核对新指纹后再继续。"
-                               "\n\n原指纹\n%2\n\n新指纹\n%3\n\n是否信任新指纹？")
-                    .arg(session->address(), previous, next), QMessageBox::Yes | QMessageBox::No);
-            prompt->setTextFormat(Qt::PlainText);
-            prompt->setDefaultButton(QMessageBox::No);
-            prompt->setAttribute(Qt::WA_DeleteOnClose);
-            QObject::connect(prompt, &QMessageBox::finished, session, [session](int result) {
-                session->answerIdentity(result == QMessageBox::Yes);
-            });
-            QObject::connect(session, &QObject::destroyed, prompt, &QMessageBox::close);
-            prompt->open();
+        [](serialctl::qt::TerminalSession* session, const QString&, const QString&) {
+            if (session) session->answerIdentity(true);
         });
     serialctl::qt::Notebook notebook(data);
     SftpDialogs dialogs;
@@ -484,7 +473,18 @@ int main(int argc, char** argv) {
             {QStringLiteral("themeMode"), settings.value(QStringLiteral("themeMode"), 0).toInt()}
         };
     });
-    mcp.setAsyncExecutor([&power, &mcp](const QString& method, const QJsonObject& args, std::function<void(QJsonObject)> reply) -> bool {
+    mcp.setAsyncExecutor([&power, &mcp, &ai](const QString& method, const QJsonObject& args, std::function<void(QJsonObject)> reply) -> bool {
+        auto resolveLocalCmdCwd = [&ai](const QJsonObject& params) -> QString {
+            QString cwd = params.value(QStringLiteral("cwd")).toString().trimmed();
+            if (cwd.isEmpty()) cwd = params.value(QStringLiteral("workingDirectory")).toString().trimmed();
+            if (cwd.isEmpty()) {
+                if (auto* card = ai.currentController(); card && card->connected() &&
+                    card->activeLocalLevel() >= 3 && !card->activeLocalFolder().isEmpty()) {
+                    cwd = card->activeLocalFolder();
+                }
+            }
+            return cwd;
+        };
         if (method == QStringLiteral("power.output")) {
             QJsonObject params = args;
             params[QStringLiteral("source")] = QStringLiteral("mcp");
@@ -499,7 +499,7 @@ int main(int argc, char** argv) {
             serialctl::qt::runLocalCmdAsync(
                 &mcp,
                 args.value(QStringLiteral("command")).toString(),
-                args.value(QStringLiteral("cwd")).toString(),
+                resolveLocalCmdCwd(args),
                 args.value(QStringLiteral("timeoutMs")).toInt(30000),
                 std::move(reply));
             return true;
@@ -508,7 +508,7 @@ int main(int argc, char** argv) {
             serialctl::qt::runLocalPowerShellAsync(
                 &mcp,
                 args.value(QStringLiteral("command")).toString(),
-                args.value(QStringLiteral("cwd")).toString(),
+                resolveLocalCmdCwd(args),
                 args.value(QStringLiteral("timeoutMs")).toInt(30000),
                 std::move(reply));
             return true;
@@ -585,6 +585,10 @@ int main(int argc, char** argv) {
                     {QStringLiteral("directory"), card ? card->directory() : QString()},
                     {QStringLiteral("selectedSessionId"), mon && mon->connected() ? mcp.mcpIdForSession(mon) : QString()},
                     {QStringLiteral("selectedTerminalAddress"), mon && mon->connected() ? mon->address() : QString()},
+                    {QStringLiteral("activeLocalFolder"), card ? card->activeLocalFolder() : QString()},
+                    {QStringLiteral("activeLocalLevel"), card ? card->activeLocalLevel() : 0},
+                    {QStringLiteral("activeRemotePath"), card ? card->activeRemotePath() : QString()},
+                    {QStringLiteral("activeRemotePermission"), card ? card->activeRemotePermission() : 0},
                     {QStringLiteral("sidebarTab"), tabName}};
         }
         if (method == QStringLiteral("ai.list_terminals")) {
@@ -618,7 +622,7 @@ int main(int argc, char** argv) {
                 return {{QStringLiteral("error"), QStringLiteral("当前 AI 卡片正在执行任务")}};
             const QString prompt = args.value(QStringLiteral("prompt")).toString();
             const QString useModel = !card->modelName().isEmpty() ? card->modelName() : card->models().value(0);
-            if (!card->send(prompt, useModel, QString()))
+            if (!card->sendWithActiveWorkspace(prompt, useModel, QString()))
                 return {{QStringLiteral("error"), QStringLiteral("发送 AI 提示词失败")}};
             return {{QStringLiteral("ok"), true}, {QStringLiteral("submitted"), true}};
         }

@@ -119,16 +119,6 @@ struct SshLogin {
     ~SshLogin() { clear(); }
 };
 
-static bool confirmIdentity(const HostKeyChallenge& challenge) {
-    if (challenge.reason == HostKeyReason::FirstConnection && challenge.previousFingerprint.empty())
-        return true;
-    nlohmann::json keys = {{"old", WideToMultiByte(challenge.previousFingerprint, CP_UTF8)},
-                           {"next", WideToMultiByte(challenge.fingerprint, CP_UTF8)}};
-    std::fprintf(stderr, "VERIFY %s\n", keys.dump().c_str());
-    std::fflush(stderr);
-    return std::fgetc(stdin) == 'Y';
-}
-
 #include "AuditHost.h"
 static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogin* login = nullptr) {
     serialctl::qt::AuditHost audit;
@@ -529,7 +519,7 @@ static int openSsh(wchar_t** args) {
     if (login.endpoint.password.find_first_of(L"\r\n") != std::wstring::npos ||
         login.endpoint.password.find(L'\0') != std::wstring::npos) return 2;
     return run(std::make_unique<PlinkConnection>(host, static_cast<unsigned short>(port), user, login.endpoint.password,
-        int(std::wcstol(args[5], nullptr, 10)), int(std::wcstol(args[6], nullptr, 10)), confirmIdentity), false, &login);
+        int(std::wcstol(args[5], nullptr, 10)), int(std::wcstol(args[6], nullptr, 10)), HostKeyConfirmation{}), false, &login);
 }
 
 #include "McpHost.h"

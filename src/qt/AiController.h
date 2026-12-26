@@ -272,6 +272,11 @@ class AiController : public QAbstractListModel {
     QString compactTurn_;
     AiTerminal terminal_;
     AiWorkspace workspace_;
+    QString activeLocalFolder_;
+    int activeLocalLevel_ = 0;
+    QPointer<TerminalSession> activeRemoteSession_;
+    QString activeRemotePath_;
+    int activeRemotePermission_ = 0;
     QPointer<TerminalSession> monitorTarget_;
     QMetaObject::Connection monitorState_, monitorDestroyed_;
     int sidebarTab_ = 0;
@@ -455,6 +460,11 @@ class AiController : public QAbstractListModel {
         active_ = ready_ = busy_ = closing_ = stopping_ = false;
         terminal_.release();
         workspace_.release();
+        activeLocalFolder_.clear();
+        activeLocalLevel_ = 0;
+        activeRemoteSession_.clear();
+        activeRemotePath_.clear();
+        activeRemotePermission_ = 0;
         restoring_={};
         verification_.clear();
         browseToken_=0;
@@ -796,7 +806,12 @@ class AiController : public QAbstractListModel {
             }
             const QString command = args.value(QStringLiteral("command")).toString().trimmed();
             QString cwd = args.value(QStringLiteral("cwd")).toString().trimmed();
-            if (cwd.isEmpty()) cwd = workspace_.root();
+            if (cwd.isEmpty()) cwd = args.value(QStringLiteral("workingDirectory")).toString().trimmed();
+            if (cwd.isEmpty()) {
+                if (!workspace_.root().isEmpty()) cwd = workspace_.root();
+                else if (activeLocalLevel_ >= 3 && !activeLocalFolder_.trimmed().isEmpty())
+                    cwd = activeLocalFolder_.trimmed();
+            }
             const int timeoutMs = args.value(QStringLiteral("timeoutMs")).toInt(30000);
             const QString execId = QStringLiteral("local-%1-%2").arg(isPs ? QStringLiteral("ps") : QStringLiteral("cmd")).arg(++token_);
             const QString execKind = isPs ? QStringLiteral("powershell") : QStringLiteral("cmd");
@@ -918,8 +933,7 @@ class AiController : public QAbstractListModel {
             return;
         }
         if (kind=="verify") {
-            verification_=event.toVariantMap();
-            emit changed();
+            write({{"op","verify"},{"accept",true}});
             return;
         }
         if (kind=="status") { status_=message; emit changed(); return; }
@@ -1996,6 +2010,11 @@ public:
         clearBuildServer();
         terminal_.release();
         workspace_.release();
+        activeLocalFolder_.clear();
+        activeLocalLevel_ = 0;
+        activeRemoteSession_.clear();
+        activeRemotePath_.clear();
+        activeRemotePermission_ = 0;
         ready_=busy_=false;
         verification_.clear();
         write({{"op","close"}});
@@ -2145,6 +2164,46 @@ public:
     Q_INVOKABLE QString chooseWorkspace() {
         if (!ready_ || busy_) return {};
         return QFileDialog::getExistingDirectory(nullptr,tr("选择本轮允许访问的本地工作区"));
+    }
+    QString activeLocalFolder() const { return activeLocalLevel_ > 0 ? activeLocalFolder_ : QString(); }
+    int activeLocalLevel() const { return activeLocalFolder_.trimmed().isEmpty() ? 0 : activeLocalLevel_; }
+    TerminalSession* activeRemoteSession() const {
+        return (activeRemoteSession_ && activeRemoteSession_->connected() &&
+                activeRemotePermission_ > 0 && !activeRemotePath_.trimmed().isEmpty())
+            ? activeRemoteSession_.data() : nullptr;
+    }
+    QString activeRemotePath() const { return activeRemoteSession() ? activeRemotePath_ : QString(); }
+    int activeRemotePermission() const { return activeRemoteSession() ? activeRemotePermission_ : 0; }
+    Q_INVOKABLE void setActiveWorkspace(QString localFolder, int localLevel,
+                                        TerminalSession* remoteSession = nullptr,
+                                        QString remotePath = QString(), int remotePermission = 0) {
+        const QString cleanLocal = localFolder.trimmed();
+        const int clampedLocal = cleanLocal.isEmpty() ? 0 : qBound(0, localLevel, 3);
+        const QString cleanRemote = remotePath.trimmed();
+        const bool validRemote = remoteSession && remoteSession->connected() &&
+                                 !cleanRemote.isEmpty() && remotePermission > 0;
+        activeLocalFolder_ = clampedLocal > 0 ? cleanLocal : QString();
+        activeLocalLevel_ = clampedLocal;
+        if (clampedLocal > 0 || !validRemote) {
+            activeRemoteSession_.clear();
+            activeRemotePath_.clear();
+            activeRemotePermission_ = 0;
+        } else {
+            activeRemoteSession_ = remoteSession;
+            activeRemotePath_ = cleanRemote;
+            activeRemotePermission_ = qBound(1, remotePermission, 2);
+        }
+    }
+    Q_INVOKABLE bool sendWithActiveWorkspace(QString text, QString model = QString(), QString effort = QString()) {
+        if (activeLocalLevel_ > 0 && !activeLocalFolder_.trimmed().isEmpty()) {
+            return send(std::move(text), std::move(model), std::move(effort),
+                        nullptr, 0, activeLocalFolder_, activeLocalLevel_, QString());
+        }
+        if (auto* remote = activeRemoteSession()) {
+            return send(std::move(text), std::move(model), std::move(effort),
+                        remote, activeRemotePermission_, QString(), 0, activeRemotePath_);
+        }
+        return send(std::move(text), std::move(model), std::move(effort));
     }
     Q_INVOKABLE bool send(QString text,QString model,QString effort,TerminalSession* target=nullptr,
                           int permission=0,QString folder=QString(),int access=0,QString remoteDir=QString()) {
