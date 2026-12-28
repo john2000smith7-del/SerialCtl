@@ -75,10 +75,45 @@ std::string TruncateMiddleText(const std::string &input, size_t maxBytes) {
     }
     return result;
 }
+std::string FormatWinHttpTransportError(DWORD value) {
+    const char *reason = nullptr;
+    switch (value) {
+    case ERROR_WINHTTP_TIMEOUT:
+        reason = u8"连接或响应超时";
+        break;
+    case ERROR_WINHTTP_NAME_NOT_RESOLVED:
+        reason = u8"无法解析服务器域名";
+        break;
+    case ERROR_WINHTTP_CANNOT_CONNECT:
+        reason = u8"无法连接到服务器（端口未开放或被拒绝）";
+        break;
+    case ERROR_WINHTTP_CONNECTION_ERROR:
+        reason = u8"与服务器的网络连接异常中断";
+        break;
+    case ERROR_WINHTTP_INVALID_SERVER_RESPONSE:
+        reason = u8"服务器未返回有效 HTTP 响应或提前断开连接";
+        break;
+    case ERROR_WINHTTP_SECURE_CHANNEL_ERROR:
+        reason = u8"TLS/HTTPS 握手失败";
+        break;
+    case ERROR_WINHTTP_CLIENT_AUTH_CERT_NEEDED:
+        reason = u8"服务器要求客户端证书";
+        break;
+    case ERROR_WINHTTP_INVALID_URL:
+        reason = u8"网关地址格式无效";
+        break;
+    default:
+        break;
+    }
+    if (reason)
+        return std::string(u8"网关网络错误：") + reason + u8"（WinHTTP 错误码 " + std::to_string(value) + u8"）";
+    return u8"网关网络错误（WinHTTP 错误码 " + std::to_string(value) + u8"）";
+}
+
 struct GatewayTransportError : std::runtime_error {
     DWORD code;
     explicit GatewayTransportError(DWORD value)
-        : std::runtime_error(u8"网关网络错误（WinHTTP 错误码 " + std::to_string(value) + u8"）"), code(value) {}
+        : std::runtime_error(FormatWinHttpTransportError(value)), code(value) {}
 };
 
 struct CancelledException : public std::exception {

@@ -108,6 +108,7 @@ class AiController : public QAbstractListModel {
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool compacting READ compacting NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
+    Q_PROPERTY(QString connectionError READ connectionError NOTIFY changed)
     Q_PROPERTY(QStringList models READ models NOTIFY changed)
     Q_PROPERTY(QString selectedModel READ selectedModel NOTIFY changed)
     Q_PROPERTY(QString modelName READ modelName NOTIFY changed)
@@ -269,6 +270,10 @@ class AiController : public QAbstractListModel {
     bool compacting_ = false, compactSawCompacted_ = false, autoCompacting_ = false;
     bool authRetryPending_ = false;
     QString authRetryMessage_;
+    QString connectionError_;
+    bool failedDisconnect_ = false;
+    QByteArray retrySecret_;
+    bool pendingSaveOnRetry_ = false;
     QString compactTurn_;
     AiTerminal terminal_;
     AiWorkspace workspace_;
@@ -358,6 +363,11 @@ class AiController : public QAbstractListModel {
         if (!pendingSecret_.isEmpty()) pendingSecret_.fill(0);
         pendingSecret_.clear();
         pendingSaveSecret_=false;
+    }
+    void clearRetrySecret() {
+        if (!retrySecret_.isEmpty()) retrySecret_.fill(0);
+        retrySecret_.clear();
+        pendingSaveOnRetry_ = false;
     }
     void saveActiveSecret() {
         if (!pendingSaveSecret_ || pendingSecret_.isEmpty()) {
@@ -457,6 +467,10 @@ class AiController : public QAbstractListModel {
         clearUpload();
         clearPendingSecret();
         clearBuildServer();
+        if (!failed) {
+            connectionError_.clear();
+            clearRetrySecret();
+        }
         active_ = ready_ = busy_ = closing_ = stopping_ = false;
         terminal_.release();
         workspace_.release();
@@ -474,7 +488,9 @@ class AiController : public QAbstractListModel {
         practiceToken_=0;
         clearRemoteDiff();
         task_.clear();
-        status(status_.isEmpty() || status_ == tr("正在断开") ? tr("AI 未连接") : status_,
+        status(failed && !connectionError_.isEmpty()
+                   ? connectionError_
+                   : (status_.isEmpty() || status_ == tr("正在断开") ? tr("AI 未连接") : status_),
                failed ? pet::Activity::Failed : pet::Activity::Offline);
     }
     bool write(const QJsonObject& message) {
@@ -959,6 +975,9 @@ class AiController : public QAbstractListModel {
             for (auto it=profile_.cbegin(); it!=profile_.cend(); ++it)
                 settings_.setValue("ai/"+it.key(),it.value());
             settings_.sync();
+            connectionError_.clear();
+            failedDisconnect_ = false;
+            clearRetrySecret();
             saveActiveSecret();
             if (models_.isEmpty()) request("models");
             if (profile_.value("mode").toInt()!=0 && !antigravity()) request("defaults");
@@ -967,15 +986,20 @@ class AiController : public QAbstractListModel {
             return;
         }
         if (kind=="disconnected" || kind=="error") {
-            const auto reason = message.isEmpty() ? (ready_ ? tr("AI 已断开") : status_) : message;
+            if (kind=="disconnected" && closing_) return;
+            const auto reason = message.isEmpty() ? (ready_ ? tr("AI 连接已意外断开") : status_) : message;
             const bool authErr = kind=="error" && event["category"].toString()==QStringLiteral("authentication");
             if (kind=="disconnected" || !ready_) {
-                close();
+                if (authErr) clearRetrySecret();
+                if (!reason.isEmpty() && (!failedDisconnect_ || connectionError_.isEmpty()))
+                    connectionError_ = reason;
+                failedDisconnect_ = true;
                 if (authErr) {
                     authRetryPending_ = true;
                     authRetryMessage_ = reason;
                 }
-                status(reason,pet::Activity::Failed);
+                shutdownWorker(true);
+                status(connectionError_.isEmpty() ? reason : connectionError_, pet::Activity::Failed);
             } else {
                 append("notice",reason);
                 status(reason,pet::Activity::Failed);
@@ -1558,20 +1582,35 @@ public:
         });
         connect(&worker_,&QProcess::readyReadStandardError,this,[this]{ worker_.readAllStandardError(); });
         connect(&worker_,&QProcess::errorOccurred,this,[this](QProcess::ProcessError error){
-            if (error==QProcess::FailedToStart) { status_=tr("无法启动 AI 组件"); reset(true); }
+            if (error==QProcess::FailedToStart) {
+                connectionError_ = tr("无法启动 AI 组件");
+                status_ = connectionError_;
+                failedDisconnect_ = false;
+                reset(true);
+                emit connectionFailed(connectionError_);
+            }
         });
         connect(&worker_,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this]{
-            if (!closing_) status_=tr("AI 组件已退出");
+            if (!closing_ && !failedDisconnect_) {
+                connectionError_ = tr("AI 组件已意外退出");
+                status_ = connectionError_;
+                failedDisconnect_ = true;
+            }
             const bool triggerAuth = authRetryPending_;
             const QString authMsg = authRetryMessage_;
+            const bool failed = failedDisconnect_ || triggerAuth || !closing_;
+            const QString errMsg = connectionError_;
             authRetryPending_ = false;
             authRetryMessage_.clear();
-            reset(!closing_ || triggerAuth);
+            failedDisconnect_ = false;
+            reset(failed);
             if (triggerAuth) emit authFailed(authMsg);
+            else if (failed && !errMsg.isEmpty()) emit connectionFailed(errMsg);
         });
     }
     ~AiController() override {
         clearPendingSecret();
+        clearRetrySecret();
         close();
         worker_.disconnect(this);
         if (worker_.state()!=QProcess::NotRunning && !worker_.waitForFinished(5000)) {
@@ -1605,12 +1644,27 @@ public:
     }
     Q_INVOKABLE void reconnect() {
         if (!canReconnect()) return;
-        open(profile_, {}, true);
+        QString secret;
+        bool saveSecret = true;
+        if (!retrySecret_.isEmpty()) {
+            secret = QString::fromUtf8(retrySecret_);
+            saveSecret = pendingSaveOnRetry_;
+            clearRetrySecret();
+        }
+        open(profile_, secret, saveSecret);
+        if (!secret.isEmpty()) secret.fill(QChar(0));
     }
     bool busy() const { return busy_; }
     bool compacting() const { return compacting_; }
     int current() const { return current_; }
     QString status() const { return status_; }
+    QString connectionError() const { return connectionError_; }
+    Q_INVOKABLE void clearConnectionError() {
+        if (connectionError_.isEmpty()) return;
+        connectionError_.clear();
+        if (!active_ && !ready_) status(tr("AI 未连接"), pet::Activity::Offline);
+        else emit changed();
+    }
     QStringList models() const { return models_; }
     QString selectedModel() const { return selectedModel_; }
     QString modelName() const {
@@ -1940,6 +1994,8 @@ public:
         if (active_) return;
         authRetryPending_ = false;
         authRetryMessage_.clear();
+        connectionError_.clear();
+        failedDisconnect_ = false;
         const int mode=profile.value("mode").toInt();
         auto storeProfile = [&] {
             profile_.clear();
@@ -1950,6 +2006,7 @@ public:
             if (!AiVault::gateway(profile.value("url").toString()).load(secret)) {
                 storeProfile();
                 const QString msg = tr("未找到已保存的 API 密钥，请重新输入");
+                connectionError_ = msg;
                 status(msg,pet::Activity::Failed);
                 emit authFailed(msg);
                 return;
@@ -1959,6 +2016,7 @@ public:
                               profile.value("user").toString()).load(secret)) {
                 storeProfile();
                 const QString msg = tr("未找到已保存的 SSH 密码，请重新输入");
+                connectionError_ = msg;
                 status(msg,pet::Activity::Failed);
                 emit authFailed(msg);
                 return;
@@ -1972,6 +2030,7 @@ public:
         models_.clear();
         connectionModel_.clear();
         clearPendingSecret();
+        clearRetrySecret();
         storeProfile();
         cwd_=profile.value("cwd").toString();
         requestedModel_=profile.value("model").toString();
@@ -1979,14 +2038,24 @@ public:
         startAiHost(worker_);
         auto msg=QJsonObject::fromVariantMap(profile_);
         if (buildServer && profile_["mode"].toInt()==1) joiningSecret_=secret.toUtf8();
-        if (saveSecret && !secret.isEmpty() && (mode==0 || mode==1)) {
-            pendingSaveSecret_=true;
-            pendingSecret_=secret.toUtf8();
+        if (!secret.isEmpty() && (mode==0 || mode==1)) {
+            retrySecret_ = secret.toUtf8();
+            pendingSaveOnRetry_ = saveSecret;
+            if (saveSecret) {
+                pendingSaveSecret_=true;
+                pendingSecret_=secret.toUtf8();
+            }
         }
         msg["secret"]=secret;
         if (!secret.isEmpty()) secret.fill(QChar(0));
         msg["op"]="connect";
-        if (!write(msg)) { close(); return; }
+        if (!write(msg)) {
+            connectionError_ = tr("无法与 AI 组件通信");
+            failedDisconnect_ = true;
+            shutdownWorker(true);
+            status(connectionError_, pet::Activity::Failed);
+            return;
+        }
         status(tr("正在连接 AI…"),pet::Activity::Connecting);
     }
     Q_INVOKABLE void verify(bool accepted) {
@@ -1995,9 +2064,14 @@ public:
         write({{"op","verify"},{"accept",accepted}});
         emit changed();
     }
-    Q_INVOKABLE void close() {
-        authRetryPending_ = false;
-        authRetryMessage_.clear();
+    void shutdownWorker(bool keepFailure) {
+        if (!keepFailure) {
+            authRetryPending_ = false;
+            authRetryMessage_.clear();
+            connectionError_.clear();
+            failedDisconnect_ = false;
+            clearRetrySecret();
+        }
         if (!active_ || closing_) return;
         closing_=true;
         displayTimer_.stop();
@@ -2019,7 +2093,10 @@ public:
         verification_.clear();
         write({{"op","close"}});
         worker_.closeWriteChannel();
-        status(tr("正在断开"),pet::Activity::Offline);
+        if (!keepFailure) status(tr("正在断开"),pet::Activity::Offline);
+    }
+    Q_INVOKABLE void close() {
+        shutdownWorker(false);
     }
     QVariantList turnChanges() const {
         QVariantList result;
@@ -2396,6 +2473,7 @@ signals:
     void directoryResult(QString path,QStringList children,QString error);
     void directoryCreated(QString path,QString error);
     void authFailed(QString message);
+    void connectionFailed(QString message);
     void changed();
     void updated();
 };

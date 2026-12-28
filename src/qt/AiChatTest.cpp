@@ -530,5 +530,71 @@ int main(int argc,char** argv) {
     CHECK(ai.models().value(0)=="unlisted" && ai.modelName().isEmpty());
     ai.close();
     CHECK(waitFor([&]{return !ai.active();}));
+    CHECK(ai.connectionError().isEmpty() && ai.activity()==serialctl::pet::Activity::Offline);
+    {
+        QTcpServer flaky;
+        CHECK(flaky.listen(QHostAddress::LocalHost, 0));
+        int hits = 0;
+        QObject::connect(&flaky, &QTcpServer::newConnection, &flaky, [&] {
+            while (auto* sock = flaky.nextPendingConnection()) {
+                QObject::connect(sock, &QTcpSocket::readyRead, sock, [sock, &hits] {
+                    const QByteArray req = sock->readAll();
+                    if (!req.contains("\r\n\r\n")) return;
+                    ++hits;
+                    if (hits == 1 || hits >= 3) {
+                        const QByteArray body = R"({"error":{"message":"gateway test failure"}})";
+                        sock->write("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "
+                                    + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                    } else {
+                        const QByteArray body = R"({"data":[{"id":"retry-ok-model"}]})";
+                        sock->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "
+                                    + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                    }
+                    sock->flush();
+                    sock->disconnectFromHost();
+                });
+                QObject::connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+            }
+        });
+        QSettings cardSettings(dir.filePath("card-err.ini"), QSettings::IniFormat);
+        serialctl::qt::AiCards cards(cardSettings, pet);
+        QString failedSignalMsg;
+        QObject::connect(&cards, &serialctl::qt::AiCards::connectionFailed, &cards,
+                         [&](QObject*, const QString& msg) { failedSignalMsg = msg; });
+        CHECK(cards.create(false));
+        auto* cardChat = cards.currentController();
+        CHECK(cardChat != nullptr);
+        cardChat->open({{"url", QString("http://127.0.0.1:%1/v1").arg(flaky.serverPort())}, {"mode", 0}},
+                       QStringLiteral("ram-retry-secret"), false);
+        CHECK(waitFor([&]{ return !cardChat->active() && !failedSignalMsg.isEmpty(); }, 10000));
+        CHECK(cardChat->connectionError().contains("gateway test failure"));
+        CHECK(cardChat->status().contains("gateway test failure"));
+        CHECK(cardChat->activity() == serialctl::pet::Activity::Failed);
+        CHECK(cards.index(0).data(serialctl::qt::AiCards::Caption).toString() == QStringLiteral("连接失败"));
+        CHECK(cards.index(0).data(serialctl::qt::AiCards::Alert).toInt() == 2);
+        cards.setVisible(true);
+        CHECK(cards.index(0).data(serialctl::qt::AiCards::Alert).toInt() == 0);
+        CHECK(cards.index(0).data(serialctl::qt::AiCards::Caption).toString() == QStringLiteral("连接失败"));
+        CHECK(cardChat->canReconnect());
+        // Verify 1-click reconnect reuses the RAM-only secret even when saveSecret=false, then clears error on success.
+        cardChat->reconnect();
+        CHECK(waitFor([&]{ return cardChat->connected(); }, 10000));
+        CHECK(cardChat->connectionError().isEmpty());
+        CHECK(cards.index(0).data(serialctl::qt::AiCards::Caption).toString() == QStringLiteral("已连接"));
+        CHECK(cards.index(0).data(serialctl::qt::AiCards::Alert).toInt() == 0);
+        cardChat->close();
+        CHECK(waitFor([&]{ return !cardChat->active(); }));
+        CHECK(cardChat->connectionError().isEmpty());
+        CHECK(cards.index(0).data(serialctl::qt::AiCards::Caption).toString() == QStringLiteral("已断开"));
+        // Also verify clearConnectionError resets failure state cleanly.
+        cardChat->open({{"url", QString("http://127.0.0.1:%1/v1").arg(flaky.serverPort())}, {"mode", 0}},
+                       QStringLiteral("ram-retry-secret"), false);
+        CHECK(waitFor([&]{ return !cardChat->active() && !cardChat->connectionError().isEmpty(); }, 10000));
+        CHECK(cards.index(0).data(serialctl::qt::AiCards::Caption).toString() == QStringLiteral("连接失败"));
+        cardChat->clearConnectionError();
+        CHECK(cardChat->connectionError().isEmpty());
+        CHECK(cards.index(0).data(serialctl::qt::AiCards::Caption).toString() == QStringLiteral("已断开"));
+        qInfo() << "PASS AI connection failure banner state, card caption, and RAM-secret reconnect";
+    }
     qInfo()<<"PASS Qt AI gateway, Unicode stream, conversation isolation, stop, secret excluded, device access and revocation, gateway image and file reference isolation, history reconnect, rename and removal, workspace permissions";
 }

@@ -778,6 +778,25 @@ int main() {
         ExpectLine(echoModel, 0, L"login as: root",
                    "FeedLocalEcho backspace must erase cleanly during interactive SSH username prompt");
     }
+    {
+        serialctl::TerminalModel narrow(44, 8);
+        // Exact-width 44-col prompt flushed by GNU Readline ("$  \r") wraps cursor onto row 2.
+        narrow.Feed(L"cmd output\r\nlinux@JJGDZC-01-21-1704:/tmp/sctl_e2e_sftp$  \r", L"");
+        Expect(narrow.CurrentLineText().empty(),
+               "readline wrap-flush after 44-col prompt puts cursor on second visual row");
+        Expect(narrow.CurrentLogicalLineText() == L"linux@JJGDZC-01-21-1704:/tmp/sctl_e2e_sftp$",
+               "CurrentLogicalLineText reconstructs exact-width prompt wrapped onto second row");
+        narrow.Feed(L"\r\nuser@host:/tmp/中文边界目录_0123456789/sub$ ", L"");
+        Expect(narrow.CurrentLogicalLineText() == L"user@host:/tmp/中文边界目录_0123456789/sub$",
+               "CurrentLogicalLineText joins multi-row wrapped CJK prompt without padding spaces");
+        narrow.Feed(L"\r\nlinux@JJGDZC-01-21-1704:/tmp/sctl_e2e_sftp/\r\n\r深层子目录_测试$ ", L"");
+        Expect(narrow.CurrentLogicalLineText(true, 64, true) ==
+                   L"linux@JJGDZC-01-21-1704:/tmp/sctl_e2e_sftp/深层子目录_测试$",
+               "CurrentLogicalLineText stitches GNU Readline wide-char margin hard break when requested");
+        narrow.Feed(L"\r\n" + std::wstring(44 * 70, L'x') + L"$ ", L"");
+        Expect(narrow.CurrentLogicalLineText(true, 64).empty(),
+               "CurrentLogicalLineText stays bounded on overly long unwrapped lines");
+    }
     if (failures == 0) std::cout << "Terminal model tests passed\n";
     return failures == 0 ? 0 : 1;
 }

@@ -152,6 +152,10 @@ ApplicationWindow {
                     assistantPane.openAuthRetry(message)
             })
         }
+        function onConnectionFailed(chat, message) {
+            if (message && (!root.aiVisible || aiCards.current !== chat))
+                statusPopup.show("AI 连接失败：" + message)
+        }
     }
     function openAi(forBoard) {
         if (!aiCards.create(forBoard)) { statusPopup.show("最多同时打开 12 个 AI 卡片"); return }
@@ -576,7 +580,7 @@ ApplicationWindow {
                                                : (chosen ? theme.statusOfflineOnAccent : theme.statusOffline)
                                     }
                                     Text { width: parent.width-12; text: cardCaption; textFormat: Text.PlainText; elide: Text.ElideRight;
-                                           font.family: uiFontFamily; font.pixelSize: 12; color: chosen ? "white" : cardAlert===2 ? theme.danger : cardAlert===1 ? theme.accent : theme.muted }
+                                           font.family: uiFontFamily; font.pixelSize: 12; color: chosen ? "white" : (cardAlert===2 || (!cardChat.active && !!cardChat.connectionError)) ? theme.danger : cardAlert===1 ? theme.accent : theme.muted }
                                 }
                             }
                             MouseArea {
@@ -698,7 +702,7 @@ ApplicationWindow {
             Image {
                 source: "image://art/holly"
                 sourceSize: Qt.size(48, 26)
-                visible: theme.christmas
+                visible: theme.christmas && pet.visible
                 x: 28
                 y: parent.height - 192
                 width: 48
@@ -713,17 +717,23 @@ ApplicationWindow {
                 color: theme.border
             }
             Text {
+                id: leftStatusText
+                readonly property var currentAi: root.aiVisible && root.assistantPane ? root.assistantPane.assistantChat : null
+                readonly property bool aiError: !!currentAi && !currentAi.connected && !currentAi.active && !!currentAi.connectionError
                 x: 16
                 y: parent.height - 132
                 width: parent.width - 32
                 height: 74
                 text: root.powerCard.warning ? "电源输出未确认，请检查硬件。\n" + terminalSession.status :
-                      root.powerVisible ? powerController.notice : terminalSession.status
+                      root.powerVisible ? powerController.notice :
+                      currentAi ? (currentAi.connectionError || currentAi.status) : terminalSession.status
                 textFormat: Text.PlainText
                 wrapMode: Text.WrapAnywhere
                 elide: Text.ElideRight
-                color: root.powerCard.warning ? theme.danger : theme.muted
+                color: (root.powerCard.warning || aiError) ? theme.danger : theme.muted
                 font.pixelSize: 13
+                MouseArea { id: leftStatusHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+                AppToolTip { visible: leftStatusHover.containsMouse && leftStatusText.truncated && !!leftStatusText.text; text: leftStatusText.text }
             }
             Tool {
                 x: 16

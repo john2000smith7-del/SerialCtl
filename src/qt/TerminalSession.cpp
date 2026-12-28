@@ -868,7 +868,9 @@ bool TerminalSession::exportLog(const QString& path,bool timestamps) {
 
 void TerminalSession::observeDirectory() {
     if (!ssh() || !connected_ || !authenticated_) return;
-    auto prompt = QString::fromStdWString(model_.CurrentLineText()).trimmed();
+    auto prompt = model_.AlternateScreen()
+        ? QString()
+        : QString::fromStdWString(model_.CurrentLogicalLineText(true, 64, true)).trimmed();
     if (!prompt.endsWith('$') && !prompt.endsWith('#') && !prompt.endsWith('%')) prompt.clear();
     if (pendingOsc_.isEmpty() && (prompt.isEmpty() || prompt == lastPrompt_)) return;
     lastPrompt_ = prompt;
@@ -969,7 +971,7 @@ void TerminalSession::setLineEditor(bool enabled) {
 }
 
 bool TerminalSession::isPasswordPrompt() const {
-    const QString line = QString::fromStdWString(model_.CurrentLineText()).trimmed().toLower();
+    const QString line = QString::fromStdWString(model_.CurrentLogicalLineText()).trimmed().toLower();
     return line.contains(QStringLiteral("password")) ||
            line.contains(QStringLiteral("passphrase")) ||
            line.contains(QStringLiteral("密码"));

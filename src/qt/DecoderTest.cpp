@@ -1,3 +1,4 @@
+#include "SerialDevice.h"
 #include "TerminalDecoder.h"
 #include <iostream>
 #include <string>
@@ -116,6 +117,66 @@ int main() {
         CHECK(!out.empty());
     }
 
-    std::cout << "PASS TerminalDecoder auto Chinese UTF-8/GBK streaming detection" << std::endl;
+    // 10. SerialDevice::ConfigureDcb explicitly overwrites residual DCB flow/handshake bits
+    {
+        auto poisonedDcb = []() {
+            DCB dcb{};
+            dcb.DCBlength = sizeof(dcb);
+            dcb.fBinary = FALSE;
+            dcb.fParity = TRUE;
+            dcb.fOutxCtsFlow = TRUE;
+            dcb.fOutxDsrFlow = TRUE;
+            dcb.fDtrControl = DTR_CONTROL_HANDSHAKE;
+            dcb.fDsrSensitivity = TRUE;
+            dcb.fTXContinueOnXoff = FALSE;
+            dcb.fOutX = TRUE;
+            dcb.fInX = TRUE;
+            dcb.fErrorChar = TRUE;
+            dcb.fNull = TRUE;
+            dcb.fRtsControl = RTS_CONTROL_TOGGLE;
+            dcb.fAbortOnError = TRUE;
+            dcb.XonChar = 0;
+            dcb.XoffChar = 0;
+            return dcb;
+        };
+
+        // Flow = None (0)
+        {
+            DCB dcb = poisonedDcb();
+            serialctl::SerialSettings s{L"COM5", 1500000, 8, NOPARITY, ONESTOPBIT, 0};
+            serialctl::SerialDevice::ConfigureDcb(dcb, s);
+            CHECK(dcb.BaudRate == 1500000 && dcb.ByteSize == 8 && dcb.Parity == NOPARITY && dcb.StopBits == ONESTOPBIT);
+            CHECK(dcb.fBinary == TRUE && dcb.fParity == FALSE);
+            CHECK(dcb.fOutxCtsFlow == FALSE && dcb.fOutxDsrFlow == FALSE && dcb.fDsrSensitivity == FALSE);
+            CHECK(dcb.fDtrControl == DTR_CONTROL_ENABLE && dcb.fRtsControl == RTS_CONTROL_ENABLE);
+            CHECK(dcb.fOutX == FALSE && dcb.fInX == FALSE && dcb.fTXContinueOnXoff == TRUE);
+            CHECK(dcb.fErrorChar == FALSE && dcb.fNull == FALSE && dcb.fAbortOnError == FALSE);
+            CHECK(dcb.XonChar == 0x11 && dcb.XoffChar == 0x13);
+        }
+
+        // Flow = CTS/RTS (1)
+        {
+            DCB dcb = poisonedDcb();
+            serialctl::SerialSettings s{L"COM5", 115200, 8, EVENPARITY, TWOSTOPBITS, 1};
+            serialctl::SerialDevice::ConfigureDcb(dcb, s);
+            CHECK(dcb.BaudRate == 115200 && dcb.fParity == TRUE);
+            CHECK(dcb.fOutxCtsFlow == TRUE && dcb.fOutxDsrFlow == FALSE && dcb.fDsrSensitivity == FALSE);
+            CHECK(dcb.fDtrControl == DTR_CONTROL_ENABLE && dcb.fRtsControl == RTS_CONTROL_HANDSHAKE);
+            CHECK(dcb.fOutX == FALSE && dcb.fInX == FALSE && dcb.fTXContinueOnXoff == TRUE);
+        }
+
+        // Flow = XON/XOFF (2)
+        {
+            DCB dcb = poisonedDcb();
+            serialctl::SerialSettings s{L"COM5", 921600, 8, NOPARITY, ONESTOPBIT, 2};
+            serialctl::SerialDevice::ConfigureDcb(dcb, s);
+            CHECK(dcb.fOutxCtsFlow == FALSE && dcb.fOutxDsrFlow == FALSE && dcb.fDsrSensitivity == FALSE);
+            CHECK(dcb.fDtrControl == DTR_CONTROL_ENABLE && dcb.fRtsControl == RTS_CONTROL_ENABLE);
+            CHECK(dcb.fOutX == TRUE && dcb.fInX == TRUE && dcb.fTXContinueOnXoff == TRUE);
+            CHECK(dcb.XonChar == 0x11 && dcb.XoffChar == 0x13);
+        }
+    }
+
+    std::cout << "PASS TerminalDecoder auto Chinese UTF-8/GBK streaming detection and SerialDevice DCB initialization" << std::endl;
     return 0;
 }

@@ -88,6 +88,7 @@ class AiCards : public QAbstractListModel {
         auto& card=items_[row];
         if (card.closePending && !chat->active()) return remove(row);
         const auto activity=chat->activity();
+        if (activity==pet::Activity::Connecting) card.unread=0;
         if ((!visible_ || chat!=current_) && card.activity!=activity) {
             if (activity==pet::Activity::Done) card.unread=1;
             if (activity==pet::Activity::Failed) card.unread=2;
@@ -141,6 +142,8 @@ public:
         }
         case Caption:
             if (card.chat->busy()) return tr("运行中…");
+            if (!card.chat->connected() && !card.chat->active() && !card.chat->connectionError().isEmpty())
+                return tr("连接失败");
             if (card.unread==2) return tr("任务失败");
             if (card.unread==1) return tr("已完成");
             if (card.chat->connected()) return tr("已连接");
@@ -161,6 +164,7 @@ public:
         connect(chat,&AiController::changed,this,[this,chat]{ refresh(chat); });
         connect(chat,&AiController::liveMonitorRequested,this,[this,chat]{ emit liveMonitorRequested(chat); });
         connect(chat,&AiController::authFailed,this,[this,chat](const QString& message){ emit authFailed(chat,message); });
+        connect(chat,&AiController::connectionFailed,this,[this,chat](const QString& message){ emit connectionFailed(chat,message); });
         if (board) {
             board_=chat;
             chat->buildServer=[this](QJsonObject profile){ if (bindBoard) bindBoard(std::move(profile)); };
@@ -255,5 +259,6 @@ signals:
     void changed();
     void liveMonitorRequested(AiController* chat);
     void authFailed(QObject* chat, const QString& message);
+    void connectionFailed(QObject* chat, const QString& message);
 };
 }

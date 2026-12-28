@@ -293,9 +293,10 @@ Item {
         Text { x: 28; y: 5; visible: !page.compact; text: "AI"; color: theme.ink; font.family: uiFontFamily; font.pixelSize: 15 }
         RoundedBox {
             x: page.compact ? 28 : 52; y: 10; width: 8; height: 8; radius: 4
-            color: assistantChat.connected ? theme.accent : "transparent"
-            borderWidth: theme.hairline; borderColor: assistantChat.connected ? theme.accent : theme.muted
-            AppToolTip { visible: stateHover.containsMouse; text: assistantChat.status }
+            readonly property bool hasConnErr: !!assistantChat && !assistantChat.connected && !assistantChat.active && !!assistantChat.connectionError
+            color: assistantChat.connected ? theme.accent : hasConnErr ? theme.danger : "transparent"
+            borderWidth: theme.hairline; borderColor: assistantChat.connected ? theme.accent : hasConnErr ? theme.danger : theme.muted
+            AppToolTip { visible: stateHover.containsMouse; text: assistantChat.connectionError || assistantChat.status }
             MouseArea { id: stateHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
         }
         RoundedBox {
@@ -596,9 +597,80 @@ Item {
             }
         }
     }
+    Item {
+        id: connErrorWrap
+        readonly property bool showConnError: !!assistantChat && !assistantChat.connected && !assistantChat.active && !!assistantChat.connectionError
+        visible: showConnError
+        x: 0; width: parent.width
+        anchors.top: header.bottom; anchors.topMargin: visible ? 10 : 0
+        height: visible ? connErrorCard.height : 0
+        RoundedBox {
+            id: connErrorCard
+            width: Math.min(820, Math.max(120, parent.width - 30))
+            anchors.horizontalCenter: parent.horizontalCenter
+            height: connErrorCol.implicitHeight + theme.cardPadding * 2
+            radius: theme.cardRadius
+            color: theme.processBg
+            borderWidth: theme.hairline
+            borderColor: theme.danger
+            Column {
+                id: connErrorCol
+                x: theme.cardPadding; y: theme.cardPadding
+                width: parent.width - theme.cardPadding * 2
+                spacing: theme.rowGap
+                Item {
+                    width: parent.width; height: 24
+                    Row {
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 8
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 8; height: 8; radius: 4
+                            color: theme.danger
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "AI 连接失败"
+                            color: theme.danger
+                            font.family: uiFontFamily; font.pixelSize: 13; font.weight: Font.DemiBold
+                            textFormat: Text.PlainText
+                        }
+                    }
+                    Tool {
+                        anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                        width: 24; height: 24; iconSize: 12; glyph: 29; hint: "关闭提示"
+                        onClicked: assistantChat.clearConnectionError()
+                    }
+                }
+                TextEdit {
+                    width: parent.width
+                    readOnly: true; selectByMouse: true
+                    wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText
+                    text: assistantChat ? assistantChat.connectionError : ""
+                    color: theme.ink; selectionColor: theme.accent; selectedTextColor: "white"
+                    font.family: uiFontFamily; font.pixelSize: 13
+                }
+                Flow {
+                    width: parent.width
+                    spacing: theme.rowGap
+                    layoutDirection: Qt.RightToLeft
+                    Tool {
+                        height: 28; primary: true; label: "重试连接"
+                        visible: !!assistantChat && assistantChat.canReconnect && !page.boardLocked
+                        onClicked: assistantChat.reconnect()
+                    }
+                    Tool {
+                        height: 28; selected: true; label: "修改连接设置"
+                        visible: !page.boardLocked
+                        onClicked: page.openConnection()
+                    }
+                }
+            }
+        }
+    }
     Flickable {
         id: chat; clip: true; x: 0; width: parent.width
-        anchors.top: header.bottom; anchors.topMargin: 6
+        anchors.top: connErrorWrap.bottom; anchors.topMargin: 6
         anchors.bottom: quoteBar.top; anchors.bottomMargin: 8
         boundsBehavior: Flickable.StopAtBounds
         flickableDirection: Flickable.VerticalFlick
@@ -1299,7 +1371,7 @@ Item {
 
         Column {
             anchors.horizontalCenter: parent.horizontalCenter; y: 56; width: parent.width-20; spacing: 16
-            visible: chat.count===0 && (!assistantChat || !assistantChat.busy)
+            visible: chat.count===0 && (!assistantChat || !assistantChat.busy) && !connErrorWrap.showConnError
             Item {
                 width: parent.width; height: heading.implicitHeight
                 readonly property bool decorated: theme.christmas && width >= heading.implicitWidth+132

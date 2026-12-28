@@ -1453,6 +1453,54 @@ std::wstring TerminalModel::CurrentLineText() const {
     return LineText(CursorDisplayLine());
 }
 
+std::wstring TerminalModel::CurrentLogicalLineText(
+    bool trimRight, size_t maximumRows, bool joinReadlineWideBreak) const {
+    const size_t total = HistorySize() + ActiveScreen().lines.size();
+    if (!total) return {};
+    if (alternateScreen_) return LineText(CursorDisplayLine(), trimRight);
+    const size_t cursor = std::min(HistorySize() + static_cast<size_t>(ActiveScreen().cursorRow), total - 1);
+    auto continuesLine = [&](const TerminalLine& prev, const TerminalLine& curr) {
+        if (prev.wrapped && curr.logicalId && curr.logicalId == prev.logicalId &&
+            curr.logicalOffset > prev.logicalOffset)
+            return true;
+        // GNU Readline emits "\r\n\r" before a 2-column glyph when only 1 cell remains at the right margin.
+        return joinReadlineWideBreak && columns_ >= 2 &&
+               prev.used == static_cast<size_t>(columns_ - 1) &&
+               curr.used >= 2 && !curr.cells.empty() && IsWideCharacter(curr.cells[0].character);
+    };
+    size_t first = cursor;
+    size_t span = 1;
+    while (first > 0) {
+        const auto& prev = RawDisplayLine(first - 1);
+        const auto& curr = RawDisplayLine(first);
+        if (!continuesLine(prev, curr)) break;
+        if (maximumRows && span >= maximumRows) return {};
+        --first;
+        ++span;
+    }
+    size_t last = cursor;
+    while (last + 1 < total) {
+        const auto& curr = RawDisplayLine(last);
+        const auto& next = RawDisplayLine(last + 1);
+        if (!continuesLine(curr, next)) break;
+        if (maximumRows && span >= maximumRows) return {};
+        ++last;
+        ++span;
+    }
+    std::wstring text;
+    for (size_t row = first; row <= last; ++row) {
+        const auto& line = RawDisplayLine(row);
+        const size_t used = std::min(line.used, line.cells.size());
+        for (size_t col = 0; col < used; ++col) {
+            if (!line.cells[col].continuation) text += line.cells[col].character;
+        }
+    }
+    if (trimRight) {
+        while (!text.empty() && text.back() == L' ') text.pop_back();
+    }
+    return text;
+}
+
 std::wstring TerminalModel::SelectedText(size_t firstLine, int firstColumn,
     size_t lastLine, int lastColumn) const {
     const auto count = DisplayLineCount();

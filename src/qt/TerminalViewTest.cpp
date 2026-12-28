@@ -262,5 +262,25 @@ int main(int argc,char** argv) {
     otherModel.Feed(L"\x1b[?1049l", L"");
     CHECK(!other.model().AlternateScreen() && view.wheelSequenceFor({106, 150}, 120, Qt::NoModifier).isEmpty());
 
-    qInfo()<<"PASS register preview, bit toggle, selection, clipboard, invalidation, page overlap, zoom, long-line pan, cursor style, keys, TestHelper 2B editor, TUI wheel and WCAG contrast";
+    // Wrapped prompt logical-line reconstruction (SFTP terminal-follow and wrapped password prompts on narrow terminals).
+    {
+        other.resize(44, 12);
+        otherModel.Clear();
+        // GNU Readline flushes an exact-width (44-col) prompt onto row 2 via an extra space + CR ("$  \r").
+        otherModel.Feed(L"prev output\r\nlinux@JJGDZC-01-21-1704:/tmp/sctl_e2e_sftp$  \r", L"");
+        CHECK(otherModel.CurrentLineText().empty());
+        CHECK(otherModel.CurrentLogicalLineText() == L"linux@JJGDZC-01-21-1704:/tmp/sctl_e2e_sftp$");
+        otherModel.Feed(L"\r\nlinux@JJGDZC-01-21-1704:/tmp/sctl_e2e_sftp/深层目录/sub_dir$ ", L"");
+        CHECK(otherModel.CurrentLogicalLineText() == L"linux@JJGDZC-01-21-1704:/tmp/sctl_e2e_sftp/深层目录/sub_dir$");
+        // GNU Readline emits "\r\n\r" before a 2-column CJK glyph when column 43/44 has only 1 cell left.
+        otherModel.Feed(L"\r\nlinux@JJGDZC-01-21-1704:/tmp/sctl_e2e_sftp/\r\n\r深层子目录_测试$ ", L"");
+        CHECK(otherModel.CurrentLogicalLineText(true, 64, false) == L"深层子目录_测试$");
+        CHECK(otherModel.CurrentLogicalLineText(true, 64, true) == L"linux@JJGDZC-01-21-1704:/tmp/sctl_e2e_sftp/深层子目录_测试$");
+        otherModel.Feed(L"\r\nEnter passphrase for key '/home/linux/.ssh/very_long_key_name': ", L"");
+        CHECK(other.isPasswordPrompt());
+        otherModel.Feed(L"\r\n" + std::wstring(44 * 70, L'a') + L"$ ", L"");
+        CHECK(otherModel.CurrentLogicalLineText(true, 64).empty());
+    }
+
+    qInfo()<<"PASS register preview, bit toggle, selection, clipboard, invalidation, page overlap, zoom, long-line pan, cursor style, keys, TestHelper 2B editor, TUI wheel, wrapped prompt and WCAG contrast";
 }
