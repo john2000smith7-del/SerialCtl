@@ -22,6 +22,32 @@ template<class Condition> static bool waitFor(Condition done, int timeout=12000)
 }
 #define CHECK(expr) do { if (!(expr)) { qCritical() << __LINE__ << #expr << ai.status(); return 1; } } while(false)
 
+namespace serialctl::qt {
+struct AiControllerTestAccess {
+    static void seedActiveTurn(AiController& c, const QString& convId, const QString& turnId) {
+        c.ready_ = true;
+        c.active_ = true;
+        c.busy_ = true;
+        c.stopping_ = false;
+        c.task_ = turnId;
+        c.chats_.clear();
+        c.chats_.push_back({convId, QStringLiteral("compaction-test"), {}});
+        c.current_ = 0;
+        c.append(QStringLiteral("user"), QStringLiteral("开始长任务"));
+        c.notifyDisplayUpdated(true);
+    }
+    static void feed(AiController& c, const QJsonObject& ev) { c.handle(ev); }
+    static void appendRow(AiController& c, const QString& role, const QString& body, const QString& id = {}) {
+        c.append(role, body, id, false);
+    }
+    static void resetTest(AiController& c) {
+        c.chats_.clear();
+        c.current_ = -1;
+        c.reset(false);
+    }
+};
+}
+
 int main(int argc,char** argv) {
     QCoreApplication app(argc,argv);
     QTemporaryDir dir;
@@ -39,6 +65,7 @@ int main(int argc,char** argv) {
             CHECK(params.value("sandbox", std::string()) == "danger-full-access");
             CHECK(params.at("sandboxPolicy").value("type", std::string()) == "dangerFullAccess");
             CHECK(params.value("approvalPolicy", std::string()) == "never");
+            CHECK(params.at("config").value("model_reasoning_summary", std::string()) == "auto");
             const auto devInstr = params.value("developerInstructions", std::string());
             CHECK(devInstr.find("mcp_workspace_*") != std::string::npos);
             std::set<std::string> toolNames;
@@ -55,6 +82,73 @@ int main(int argc,char** argv) {
                 CHECK(toolNames.count(required) == 1);
             }
         }
+        const auto turnReq = serialctl::ai::MakeRequest(
+            serialctl::ai::Operation::StartTask, 2, {{"conversationId", "t1"}, {"text", "check"}});
+        CHECK(turnReq.at("params").value("summary", std::string()) == "auto");
+    }
+    // Deterministic state-machine test: auto-compaction divider, post-compaction thinking/commentary
+    // isolation (never backtracks across notice/compacted), thinkingComplete, and tool/reasoning status recovery.
+    {
+        using TA = serialctl::qt::AiControllerTestAccess;
+        TA::seedActiveTurn(ai, QStringLiteral("conv-compact"), QStringLiteral("turn-1"));
+        // 1) Pre-compaction thinking + separatorOnly + commentary + tool notice
+        TA::feed(ai, {{"event", "thinkingDelta"}, {"conversationId", "conv-compact"}, {"taskId", "turn-1"},
+                      {"messageId", "thinking:reasoning"}, {"text", "先检查串口状态"}});
+        TA::feed(ai, {{"event", "thinkingDelta"}, {"conversationId", "conv-compact"}, {"taskId", "turn-1"},
+                      {"messageId", "thinking:reasoning"}, {"text", "\n\n"}, {"separatorOnly", true}});
+        TA::feed(ai, {{"event", "thinkingDelta"}, {"conversationId", "conv-compact"}, {"taskId", "turn-1"},
+                      {"messageId", "thinking:reasoning"}, {"text", "\n\n"}, {"separatorOnly", true}});
+        TA::feed(ai, {{"event", "thinkingDelta"}, {"conversationId", "conv-compact"}, {"taskId", "turn-1"},
+                      {"messageId", "thinking:reasoning"}, {"text", "再读取终端输出"}});
+        CHECK(ai.status() == QStringLiteral("正在思考…"));
+        TA::feed(ai, {{"event", "textStarted"}, {"conversationId", "conv-compact"}, {"taskId", "turn-1"},
+                      {"messageId", "c-1"}, {"commentary", true}, {"final", false}});
+        TA::feed(ai, {{"event", "textDelta"}, {"conversationId", "conv-compact"}, {"taskId", "turn-1"},
+                      {"messageId", "c-1"}, {"text", "准备调用终端工具。"}});
+        TA::feed(ai, {{"event", "textComplete"}, {"conversationId", "conv-compact"}, {"taskId", "turn-1"},
+                      {"messageId", "c-1"}, {"text", "准备调用终端工具。"}, {"commentary", true}, {"final", false}});
+        CHECK(ai.status() == QStringLiteral("正在思考…"));
+        TA::appendRow(ai, QStringLiteral("notice"), QStringLiteral("serialctl_read 读写"));
+        // 2) Auto-compaction fires mid-turn -> dedicated compacted divider, not merged with notice
+        TA::feed(ai, {{"event", "contextCompacting"}, {"conversationId", "conv-compact"}, {"taskId", "turn-1"}});
+        CHECK(ai.status() == QStringLiteral("正在压缩上下文…"));
+        TA::feed(ai, {{"event", "contextCompacted"}, {"conversationId", "conv-compact"}, {"taskId", "turn-1"}});
+        CHECK(ai.status() == QStringLiteral("上下文已压缩，正在继续生成…"));
+        // 3) Post-compaction reasoning started -> recovers "正在思考…" even before delta arrives
+        TA::feed(ai, {{"event", "taskActivity"}, {"conversationId", "conv-compact"}, {"taskId", "turn-1"},
+                      {"activity", "reasoning"}});
+        CHECK(ai.status() == QStringLiteral("正在思考…"));
+        // 4) Post-compaction thinkingComplete with SAME fallback messageId must NOT merge back above compacted divider
+        TA::feed(ai, {{"event", "thinkingComplete"}, {"conversationId", "conv-compact"}, {"taskId", "turn-1"},
+                      {"messageId", "thinking:reasoning"}, {"text", "压缩后的新一轮思考"}});
+        // 5) Post-compaction non-commentary reply sets "正在回复", then serverTool switches to working & back to thinking
+        TA::feed(ai, {{"event", "textComplete"}, {"conversationId", "conv-compact"}, {"taskId", "turn-1"},
+                      {"messageId", "m-mid"}, {"text", "继续推进。"}, {"commentary", false}, {"final", true}});
+        CHECK(ai.status() == QStringLiteral("正在回复"));
+        TA::feed(ai, {{"event", "serverTool"}, {"conversationId", "conv-compact"}, {"taskId", "turn-1"},
+                      {"execId", "cmd-1"}, {"execKind", "codex"}, {"command", "dmesg"}, {"completed", false}});
+        CHECK(ai.status() == QStringLiteral("正在执行服务器命令…"));
+        TA::feed(ai, {{"event", "serverTool"}, {"conversationId", "conv-compact"}, {"taskId", "turn-1"},
+                      {"execId", "cmd-1"}, {"execKind", "codex"}, {"command", "dmesg"}, {"completed", true}});
+        CHECK(ai.status() == QStringLiteral("正在思考…"));
+        const auto items = ai.displayItems();
+        // Expected order: user -> thinking("思考") -> thinking("过程说明") -> execution(1) -> compacted -> thinking("思考") -> assistant
+        CHECK(items.size() == 7);
+        CHECK(items[0].toMap()["kind"].toString() == "user");
+        CHECK(items[1].toMap()["kind"].toString() == "thinking" &&
+              items[1].toMap()["title"].toString() == QStringLiteral("思考") &&
+              items[1].toMap()["body"].toString() == QStringLiteral("先检查串口状态\n\n再读取终端输出"));
+        CHECK(items[2].toMap()["kind"].toString() == "thinking" &&
+              items[2].toMap()["title"].toString() == QStringLiteral("过程说明") &&
+              items[2].toMap()["body"].toString() == QStringLiteral("准备调用终端工具。"));
+        CHECK(items[3].toMap()["kind"].toString() == "execution" && items[3].toMap()["count"].toInt() == 1);
+        CHECK(items[4].toMap()["kind"].toString() == "compacted");
+        CHECK(items[5].toMap()["kind"].toString() == "thinking" &&
+              items[5].toMap()["title"].toString() == QStringLiteral("思考") &&
+              items[5].toMap()["body"].toString() == QStringLiteral("压缩后的新一轮思考"));
+        CHECK(items[6].toMap()["kind"].toString() == "assistant" &&
+              items[6].toMap()["body"].toString() == QStringLiteral("继续推进。"));
+        TA::resetTest(ai);
     }
     const QJsonObject ls{{"entries",QJsonArray{
         QJsonObject{{"fileName","z"},{"isDirectory",true}},

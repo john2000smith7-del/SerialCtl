@@ -87,6 +87,7 @@ public:
 
 class AiController : public QAbstractListModel {
     Q_OBJECT
+    friend struct AiControllerTestAccess;
     Q_PROPERTY(QVariantList turnChanges READ turnChanges NOTIFY changesUpdated)
     Q_PROPERTY(QVariantList changes READ changes NOTIFY changesUpdated)
     Q_PROPERTY(QVariantList remoteGitEntries READ remoteGitEntries NOTIFY remoteGitUpdated)
@@ -291,6 +292,7 @@ class AiController : public QAbstractListModel {
     QTimer compactTimer_;
     QElapsedTimer lastCompactNotice_;
     QSet<QString> finishedTurns_;
+    QSet<QString> commentaryMessageIds_;
     QPointer<QProcess> activeLocalCmd_;
     int uploadToken_=0;
     QJsonObject pendingTurn_;
@@ -451,6 +453,7 @@ class AiController : public QAbstractListModel {
         displayTimer_.stop();
         clearCompactionState();
         finishedTurns_.clear();
+        commentaryMessageIds_.clear();
         lastCompactNotice_.invalidate();
         cancelActiveLocalCmd();
         pendingText_.clear();
@@ -524,11 +527,20 @@ class AiController : public QAbstractListModel {
         if (current_<0) return;
         auto& rows = chats_[current_].rows;
         if (!id.isEmpty()) {
-            for (int i=rows.size()-1; i>=0 && rows[i].role!="user"; --i) {
-                if (rows[i].id!=id || rows[i].role!=role) continue;
-                if (replace) rows[i].body=body;
-                else rows[i].body+=body;
-                emit dataChanged(index(i),index(i),{Qt::UserRole+1});
+            for (int i=rows.size()-1; i>=0; --i) {
+                const auto& existingRole = rows[i].role;
+                if (existingRole == QStringLiteral("user") || existingRole == QStringLiteral("compacted"))
+                    break;
+                if (existingRole != role) {
+                    if (!(replace && role == QStringLiteral("assistant") &&
+                          existingRole == QStringLiteral("commentary") && rows[i].id == id))
+                        break;
+                }
+                if (rows[i].id != id) continue;
+                rows[i].role = role;
+                if (replace) rows[i].body = body;
+                else rows[i].body += body;
+                emit dataChanged(index(i),index(i),{Qt::UserRole, Qt::UserRole+1});
                 if (replace) notifyDisplayUpdated();
                 else scheduleDisplayUpdate();
                 return;
@@ -537,7 +549,8 @@ class AiController : public QAbstractListModel {
         beginInsertRows({},rows.size(),rows.size());
         rows.push_back({role,id,body});
         endInsertRows();
-        if (role == QStringLiteral("assistant") || role == QStringLiteral("thinking")) scheduleDisplayUpdate();
+        if (role == QStringLiteral("assistant") || role == QStringLiteral("thinking") ||
+            role == QStringLiteral("commentary")) scheduleDisplayUpdate();
         else notifyDisplayUpdated();
     }
     void setModels(const QJsonObject& result) {
@@ -661,6 +674,7 @@ class AiController : public QAbstractListModel {
         cancelActiveLocalCmd();
         endExecTracking();
         saveCurrentHistorySnapshot();
+        commentaryMessageIds_.clear();
         pendingText_.clear();
         pendingRemoteDir_.clear();
         turnExplicitTerminalLock_ = false;
@@ -691,7 +705,7 @@ class AiController : public QAbstractListModel {
         if (name.startsWith("mcp_workspace_")) {
             const auto detail = name == "mcp_workspace_exec" ? args["command"].toString() : args["path"].toString();
             append("notice", name + "  " + detail.left(4096));
-            setActivity(pet::Activity::Thinking);
+            status(tr("正在操作工作区…"), pet::Activity::Working);
             return workspace_.dispatch(event);
         }
         if ((name == "serialctl_power_get" || name == "mcp_power_get") && hostHooks.powerGet) {
@@ -723,7 +737,7 @@ class AiController : public QAbstractListModel {
             append("notice", tr("电源%1请求（%2）").arg(
                 args.value("enabled").toBool() ? tr("上电") : tr("下电"),
                 snap.value("remote").toBool() ? tr("远程") : tr("本地")));
-            setActivity(pet::Activity::Working);
+            status(tr("正在执行电源操作…"), pet::Activity::Working);
             const auto turnTask = task_;
             const auto turnGen = generation_;
             hostHooks.powerAsync(QStringLiteral("output"), args, [this, reqId, turnTask, turnGen](QJsonObject res) {
@@ -732,6 +746,7 @@ class AiController : public QAbstractListModel {
                 append("notice", ok ? tr("电源指令已提交（动作 %1）").arg(res.value("id").toString())
                                     : res.value("error").toString(tr("电源操作失败")));
                 replyTool(reqId, res, ok);
+                status(tr("正在思考…"), pet::Activity::Thinking);
             });
             return;
         }
@@ -837,7 +852,7 @@ class AiController : public QAbstractListModel {
                         {QStringLiteral("command"), command},
                         {QStringLiteral("completed"), false}});
             append("notice", label + QStringLiteral("  ") + command.left(1024));
-            setActivity(pet::Activity::Working);
+            status(tr("正在执行本机命令…"), pet::Activity::Working);
             const auto turnTask = task_;
             const auto turnGen = generation_;
             cancelActiveLocalCmd();
@@ -857,6 +872,7 @@ class AiController : public QAbstractListModel {
                 if (!ok) append("notice", res.value(QStringLiteral("error")).toString(tr("本机命令执行失败")));
                 else append("notice", tr("%1 退出码 %2").arg(label).arg(code));
                 replyTool(reqId, res, ok);
+                status(tr("正在思考…"), pet::Activity::Thinking);
             };
             activeLocalCmd_ = isPs ? runLocalPowerShellAsync(this, command, cwd, timeoutMs, std::move(cb))
                                    : runLocalCmdAsync(this, command, cwd, timeoutMs, std::move(cb));
@@ -924,13 +940,14 @@ class AiController : public QAbstractListModel {
                 }
             }
             append("notice", QStringLiteral("MCP  ") + mcpMethod);
-            setActivity(pet::Activity::Working);
+            status(tr("正在执行工具…"), pet::Activity::Working);
             const auto res = hostHooks.mcpInvoke(mcpMethod, effectiveArgs);
             replyTool(reqId, res, !res.contains("error"));
+            if (busy_ && !stopping_) status(tr("正在思考…"), pet::Activity::Thinking);
             return;
         }
         append("notice", name + "  " + terminal_.label());
-        setActivity(pet::Activity::Working);
+        status(tr("正在操作授权终端…"), pet::Activity::Working);
         terminal_.dispatch(event, hostHooks.sessionById
             ? tr("请求的终端与当前 AI 实时终端不符，请先调用 mcp_ai_select_terminal 切换到目标 sessionId")
             : QString());
@@ -1103,9 +1120,15 @@ class AiController : public QAbstractListModel {
                     const auto role=message["role"].toString();
                     const auto text=message["text"].toString();
                     if (text.isEmpty()) continue;
-                    restored.rows.push_back({role=="我" || role=="user" ? "user" :
-                        role=="AI" || role=="assistant" ? "assistant" : role=="思考" ? "thinking" : "notice",
-                        message["messageId"].toString(),text});
+                    const bool isAiRole = (role=="AI" || role=="assistant");
+                    const QString mappedRole = (role=="我" || role=="user") ? QStringLiteral("user")
+                        : (isAiRole && message["process"].toBool()) ? QStringLiteral("commentary")
+                        : isAiRole ? QStringLiteral("assistant")
+                        : (role=="思考" || role=="thinking") ? QStringLiteral("thinking")
+                        : role=="commentary" ? QStringLiteral("commentary")
+                        : role=="compacted" ? QStringLiteral("compacted")
+                        : QStringLiteral("notice");
+                    restored.rows.push_back({mappedRole, message["messageId"].toString(), text});
                 }
                 const bool serverReturnedMessages = !restored.rows.isEmpty();
                 if (!serverReturnedMessages) {
@@ -1268,7 +1291,7 @@ class AiController : public QAbstractListModel {
                 if (compactTurn_.isEmpty() && !turn.isEmpty()) compactTurn_ = turn;
                 if (!compactSawCompacted_) {
                     compactSawCompacted_ = true;
-                    append("notice", tr("服务已压缩当前上下文"));
+                    append("compacted", tr("服务已压缩当前上下文"));
                     saveCurrentHistorySnapshot();
                 }
                 compactTimer_.start(compactTurn_.isEmpty() ? 1500 : 5000);
@@ -1278,7 +1301,7 @@ class AiController : public QAbstractListModel {
                 autoCompacting_ = false;
                 if (!dup) {
                     lastCompactNotice_.start();
-                    append("notice", tr("服务已压缩当前上下文"));
+                    append("compacted", tr("服务已压缩当前上下文"));
                     saveCurrentHistorySnapshot();
                 }
                 if (busy_ && !stopping_)
@@ -1312,9 +1335,13 @@ class AiController : public QAbstractListModel {
                 const bool ok = outcome=="completed" || outcome.isEmpty();
                 const bool stopped = outcome=="interrupted" || outcome=="canceled";
                 const bool alreadyNoticed = compactSawCompacted_;
+                for (auto it = requests_.begin(); it != requests_.end(); ) {
+                    if (it.value() == QStringLiteral("compact")) it = requests_.erase(it);
+                    else ++it;
+                }
                 clearCompactionState();
                 if (ok) {
-                    if (!alreadyNoticed) append("notice", tr("服务已压缩当前上下文"));
+                    if (!alreadyNoticed) append("compacted", tr("服务已压缩当前上下文"));
                     finish(tr("上下文压缩完成"), pet::Activity::Done);
                 } else {
                     if (!message.isEmpty()) append("notice", explainServiceError(message));
@@ -1329,8 +1356,17 @@ class AiController : public QAbstractListModel {
         const auto turn = event["taskId"].toString();
         if (!turn.isEmpty() && finishedTurns_.contains(turn)) return;
         if (!task_.isEmpty() && !turn.isEmpty() && turn!=task_) return;
-        if (!stopping_ && !turn.isEmpty() && turn==task_ && (kind=="serverTool" || kind=="serverToolDelta"))
+        if (!stopping_ && !turn.isEmpty() && turn==task_ && (kind=="serverTool" || kind=="serverToolDelta")) {
             recordExec(event);
+            if (kind=="serverTool") {
+                if (!event["completed"].toBool()) {
+                    if (status_ != tr("正在执行服务器命令…"))
+                        status(tr("正在执行服务器命令…"), pet::Activity::Working);
+                } else if (status_ == tr("正在执行服务器命令…")) {
+                    status(tr("正在思考…"), pet::Activity::Thinking);
+                }
+            }
+        }
         if ((kind=="serverTool" || kind=="turnDiff") && !event["failed"].toBool() && !turn.isEmpty() && turn==task_) {
             for (const auto& change: event["fileChanges"].toArray())
                 recordChange(change.toObject(),profile_.value("mode").toInt()==1 ? tr("SSH") : tr("CLI"));
@@ -1340,6 +1376,16 @@ class AiController : public QAbstractListModel {
             task_=turn;
             accepted();
             if (stopping_) stopRequest();
+        } else if (kind=="taskActivity") {
+            if (!stopping_ && event["activity"].toString() == QStringLiteral("reasoning") &&
+                status_ != tr("正在思考…"))
+                status(tr("正在思考…"), pet::Activity::Thinking);
+        } else if (kind=="textStarted") {
+            const auto mid = event["messageId"].toString();
+            if (!mid.isEmpty()) {
+                if (event["commentary"].toBool()) commentaryMessageIds_.insert(mid);
+                else commentaryMessageIds_.remove(mid);
+            }
         } else if (kind=="taskFinished") {
             if (!turn.isEmpty()) recordFinishedTurn(turn);
             if (!task_.isEmpty()) recordFinishedTurn(task_);
@@ -1381,13 +1427,42 @@ class AiController : public QAbstractListModel {
                 return;
             }
             finish(finalText, finalAct);
-        } else if (!stopping_ && (kind=="textDelta" || kind=="textComplete" || kind=="thinkingDelta")) {
-            const bool thinking=kind=="thinkingDelta";
-            const auto text=event["text"].toString();
+        } else if (!stopping_ && (kind=="thinkingDelta" || kind=="thinkingComplete")) {
+            const QString mid = event["messageId"].toString(QStringLiteral("thinking:reasoning"));
+            if (kind=="thinkingDelta" && event["separatorOnly"].toBool()) {
+                auto& rows = chats_[current_].rows;
+                if (!rows.isEmpty() && rows.last().role == QStringLiteral("thinking") &&
+                    rows.last().id == mid && !rows.last().body.isEmpty() &&
+                    !rows.last().body.endsWith(QStringLiteral("\n\n"))) {
+                    rows.last().body += QStringLiteral("\n\n");
+                    const int lastIdx = rows.size() - 1;
+                    emit dataChanged(index(lastIdx), index(lastIdx), {Qt::UserRole+1});
+                    scheduleDisplayUpdate();
+                }
+                if (status_ != tr("正在思考…")) status(tr("正在思考…"), pet::Activity::Thinking);
+                return;
+            }
+            const auto text = event["text"].toString();
             if (text.isEmpty()) return;
-            append(thinking ? "thinking" : "assistant",text,event["messageId"].toString("reply"),kind=="textComplete");
-            if (thinking && status_!=tr("正在思考…")) status(tr("正在思考…"),pet::Activity::Thinking);
-            else if (!thinking && status_!=tr("正在回复")) status(tr("正在回复"),pet::Activity::Replying);
+            append("thinking", text, mid, kind=="thinkingComplete");
+            if (status_ != tr("正在思考…")) status(tr("正在思考…"), pet::Activity::Thinking);
+        } else if (!stopping_ && (kind=="textDelta" || kind=="textComplete")) {
+            const auto text = event["text"].toString();
+            if (text.isEmpty()) return;
+            const QString mid = event["messageId"].toString(QStringLiteral("reply"));
+            const bool isCommentary = (kind=="textComplete" && event.contains("commentary"))
+                ? event["commentary"].toBool()
+                : commentaryMessageIds_.contains(mid);
+            if (kind=="textComplete") {
+                if (isCommentary) commentaryMessageIds_.insert(mid);
+                else commentaryMessageIds_.remove(mid);
+            }
+            append(isCommentary ? "commentary" : "assistant", text, mid, kind=="textComplete");
+            if (isCommentary) {
+                if (status_ != tr("正在思考…")) status(tr("正在思考…"), pet::Activity::Thinking);
+            } else if (status_ != tr("正在回复")) {
+                status(tr("正在回复"), pet::Activity::Replying);
+            }
         }
     }
     void stopRequest() {
@@ -1569,6 +1644,7 @@ public:
             }
             else append("notice",tr("工作区操作完成"));
             if (!write({{"op","reply"},{"requestId",id},{"ok",ok},{"result",result}})) close();
+            else if (busy_ && !stopping_) status(tr("正在思考…"), pet::Activity::Thinking);
         });
         connect(&terminal_,&AiTerminal::finished,this,[this](QJsonValue id,QJsonValue result,bool ok) {
             if (!active_ || closing_) return;
@@ -1576,6 +1652,7 @@ public:
             else append("notice",result.toObject().contains("accepted") ?
                         tr("终端命令已入队，设备执行结果待核对") : tr("已读取授权终端"));
             if (!write({{"op","reply"},{"requestId",id},{"ok",ok},{"result",result}})) close();
+            else if (busy_ && !stopping_) status(tr("正在思考…"), pet::Activity::Thinking);
         });
         connect(&worker_,&QProcess::readyReadStandardOutput,this,[this]{
             while (worker_.canReadLine()) handle(QJsonDocument::fromJson(worker_.readLine()).object());
@@ -1747,20 +1824,32 @@ public:
                 ++i;
                 continue;
             }
-            if (r.role == QStringLiteral("thinking")) {
+            if (r.role == QStringLiteral("thinking") || r.role == QStringLiteral("commentary")) {
+                const QString blockRole = r.role;
                 const int start = i;
                 QStringList parts;
-                while (i < rows.size() && rows[i].role == QStringLiteral("thinking")) {
+                while (i < rows.size() && rows[i].role == blockRole) {
                     if (!rows[i].body.trimmed().isEmpty()) parts.append(rows[i].body);
                     ++i;
                 }
                 if (!parts.isEmpty()) {
+                    const bool isComment = (blockRole == QStringLiteral("commentary"));
                     out.append(QVariantMap{
                         {QStringLiteral("kind"), QStringLiteral("thinking")},
-                        {QStringLiteral("key"), chat.id + QStringLiteral(":t%1").arg(start)},
+                        {QStringLiteral("title"), isComment ? tr("过程说明") : tr("思考")},
+                        {QStringLiteral("key"), chat.id + (isComment ? QStringLiteral(":p%1") : QStringLiteral(":t%1")).arg(start)},
                         {QStringLiteral("body"), parts.join(QStringLiteral("\n\n"))}
                     });
                 }
+                continue;
+            }
+            if (r.role == QStringLiteral("compacted")) {
+                out.append(QVariantMap{
+                    {QStringLiteral("kind"), QStringLiteral("compacted")},
+                    {QStringLiteral("key"), chat.id + QStringLiteral(":c%1").arg(i)},
+                    {QStringLiteral("body"), r.body}
+                });
+                ++i;
                 continue;
             }
             const int start = i;
@@ -1768,7 +1857,8 @@ public:
             bool hasError = false;
             QString summary;
             while (i < rows.size() && rows[i].role != QStringLiteral("user") &&
-                   rows[i].role != QStringLiteral("assistant") && rows[i].role != QStringLiteral("thinking")) {
+                   rows[i].role != QStringLiteral("assistant") && rows[i].role != QStringLiteral("thinking") &&
+                   rows[i].role != QStringLiteral("commentary") && rows[i].role != QStringLiteral("compacted")) {
                 if (looksLikeFailureNotice(rows[i].body)) hasError = true;
                 const QString preview = stepPreviewText(rows[i].body);
                 if (!preview.isEmpty()) summary = preview;

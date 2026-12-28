@@ -23,7 +23,10 @@ enum class Operation {
 inline Json MakeRequest(Operation operation, std::uint64_t token, const Json &data) {
     Json params = Json::object();
     const char *method = "";
-    const Json policy = {{"features.shell_tool", true}, {"features.multi_agent", false}, {"web_search", "disabled"}};
+    const Json policy = {{"features.shell_tool", true},
+                         {"features.multi_agent", false},
+                         {"web_search", "disabled"},
+                         {"model_reasoning_summary", "auto"}};
     switch (operation) {
     case Operation::RunCommand:
         method = "command/exec";
@@ -78,6 +81,11 @@ inline Json MakeRequest(Operation operation, std::uint64_t token, const Json &da
             for (const auto &path : data.at("images"))
                 params["input"].push_back({{"type", "localImage"}, {"path", path}});
         params["sandboxPolicy"] = {{"type", "dangerFullAccess"}};
+        {
+            const auto summary = data.value("summary", std::string("auto"));
+            if (!summary.empty())
+                params["summary"] = summary;
+        }
         break;
     case Operation::StopTask:
         method = "turn/interrupt";
@@ -115,6 +123,33 @@ inline Json MakeRequest(Operation operation, std::uint64_t token, const Json &da
     }
     return {{"id", token}, {"method", method}, {"params", params}};
 }
+inline std::string ExtractReasoningItemText(const Json &item) {
+    std::string text;
+    auto appendPart = [&](const Json &entry) {
+        std::string part;
+        if (entry.is_string()) {
+            part = entry.get<std::string>();
+        } else if (entry.is_object() && entry.contains("text") && entry["text"].is_string()) {
+            part = entry["text"].get<std::string>();
+        }
+        if (part.empty()) return;
+        if (!text.empty()) text += "\n\n";
+        text += part;
+    };
+    if (item.is_object()) {
+        for (const auto &s : item.value("summary", Json::array())) appendPart(s);
+        for (const auto &c : item.value("content", Json::array())) appendPart(c);
+    }
+    return text;
+}
+
+inline std::string ReasoningMessageId(const Json &obj, const char *key = "itemId") {
+    std::string id;
+    if (obj.is_object() && obj.contains(key) && obj[key].is_string())
+        id = obj[key].get<std::string>();
+    return "thinking:" + (id.empty() ? std::string("reasoning") : id);
+}
+
 inline std::string TranslateItemStatus(const std::string &status) {
     if (status == "completed") return u8"已完成";
     if (status == "failed") return u8"失败";
@@ -444,21 +479,11 @@ inline Json DecodeResponse(Operation operation, const Json &result) {
                     }
                 }
                 else if (type == "reasoning") {
-                    std::string text;
-                    for (const auto &s : item.value("summary", Json::array()))
-                        if (s.is_string() && !s.get_ref<const std::string &>().empty()) {
-                            if (!text.empty()) text += "\n\n";
-                            text += s.get<std::string>();
-                        }
-                    for (const auto &c : item.value("content", Json::array()))
-                        if (c.is_string() && !c.get_ref<const std::string &>().empty()) {
-                            if (!text.empty()) text += "\n\n";
-                            text += c.get<std::string>();
-                        }
+                    std::string text = ExtractReasoningItemText(item);
                     if (!text.empty())
                         messages.push_back({{"role", u8"思考"},
                                             {"text", std::move(text)},
-                                            {"messageId", "thinking:" + item.value("id", std::string())},
+                                            {"messageId", ReasoningMessageId(item, "id")},
                                             {"process", true}});
                 } else if (type == "userMessage") {
                     std::string text;
@@ -663,7 +688,9 @@ inline Json DecodeNotification(const Json &wire) {
     } else if (method == "item/started" && itemType == "agentMessage") {
         event["event"] = "textStarted";
         event["messageId"] = p["item"].value("id", std::string());
-        event["final"] = p["item"].value("phase", Json()) == "final_answer";
+        const auto phase = p["item"].value("phase", Json());
+        event["final"] = phase == "final_answer";
+        event["commentary"] = phase == "commentary";
     } else if (method == "item/agentMessage/delta") {
         event["event"] = "textDelta";
         event["messageId"] = p.value("itemId", std::string());
@@ -673,7 +700,20 @@ inline Json DecodeNotification(const Json &wire) {
         event["event"] = "textComplete";
         event["messageId"] = item.value("id", std::string());
         event["text"] = item.value("text", std::string());
-        event["final"] = !item.contains("phase") || item["phase"].is_null() || item["phase"] == "final_answer";
+        const auto phase = item.value("phase", Json());
+        event["final"] = !item.contains("phase") || phase.is_null() || phase == "final_answer";
+        event["commentary"] = phase == "commentary";
+    } else if (method == "item/completed" && itemType == "reasoning") {
+        const auto &item = p["item"];
+        const auto text = ExtractReasoningItemText(item);
+        if (text.empty()) {
+            event["event"] = "taskActivity";
+            event["activity"] = "reasoning";
+        } else {
+            event["event"] = "thinkingComplete";
+            event["messageId"] = ReasoningMessageId(item, "id");
+            event["text"] = text;
+        }
     } else if (method == "item/started" && itemType == "contextCompaction") {
         event["event"] = "contextCompacting";
     } else if (method == "item/completed" && itemType == "contextCompaction") {
@@ -681,23 +721,27 @@ inline Json DecodeNotification(const Json &wire) {
     } else if (method == "item/reasoning/summaryPartAdded") {
         if (p.value("summaryIndex", 0) > 0) {
             event["event"] = "thinkingDelta";
-            event["messageId"] = "thinking:" + p.value("itemId", std::string("reasoning"));
+            event["messageId"] = ReasoningMessageId(p);
             event["text"] = "\n\n";
             event["separatorOnly"] = true;
         } else {
             event["event"] = "taskActivity";
+            event["activity"] = "reasoning";
         }
     } else if (method == "item/reasoning/textDelta" || method == "item/reasoning/summaryTextDelta") {
         const auto delta = p.value("delta", std::string());
         if (delta.empty()) {
             event["event"] = "taskActivity";
+            event["activity"] = "reasoning";
         } else {
             event["event"] = "thinkingDelta";
-            event["messageId"] = "thinking:" + p.value("itemId", std::string("reasoning"));
+            event["messageId"] = ReasoningMessageId(p);
             event["text"] = delta;
         }
     } else if (method == "item/started") {
         event["event"] = "taskActivity";
+        if (itemType == "reasoning")
+            event["activity"] = "reasoning";
     } else if (method == "turn/started") {
         event["event"] = "taskStarted";
         event["taskId"] = p.at("turn").value("id", std::string());
