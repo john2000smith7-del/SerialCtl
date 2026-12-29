@@ -1,9 +1,11 @@
 #pragma once
 #include "PowerHostEntry.h"
 #include "AuditStore.h"
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QFile>
 #include <QFileDialog>
+#include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -31,6 +33,13 @@ class PowerController : public QObject {
     Q_PROPERTY(QString notice READ notice NOTIFY changed)
     Q_PROPERTY(QVariantMap card READ card NOTIFY changed)
 
+    int cardId_ = 1;
+    int displayNumber_ = 1;
+    bool managed_ = false;
+    std::function<bool(QJsonObject)> externalSender_;
+    std::function<bool()> externalWorkerRunning_;
+    std::function<bool(qint64)> externalBackpressured_;
+
     QProcess worker_;
     QTimer timer_;
     QJsonObject reply_;
@@ -44,6 +53,15 @@ class PowerController : public QObject {
     QJsonObject recoveryBinding_;
     int aiSeq_ = 0;
     QHash<int, std::function<void(QJsonObject)>> aiCallbacks_;
+
+    bool workerRunning() const {
+        if (managed_) return externalWorkerRunning_ && externalWorkerRunning_();
+        return worker_.state() == QProcess::Running;
+    }
+    bool workerBackpressured(qint64 limit) const {
+        if (managed_) return externalBackpressured_ && externalBackpressured_(limit);
+        return worker_.bytesToWrite() > limit;
+    }
 
     void loadPendingRecoveryMarker() {
         QStringList dirs;
@@ -77,12 +95,17 @@ class PowerController : public QObject {
         if (snapshot["connected"].toBool() && !snapshot["readbackStale"].toBool()) outputUnknown_ = false;
         const auto result = next["cardResult"].toObject();
         if (cardRequest_.isEmpty() || result["request"].toString() != cardRequest_ || result["state"] == "pending") return;
+        bool closedNow = false;
         if (result["state"] == "completed" && !next["remote"].toBool() && !snapshot["connected"].toBool()) {
             outputUnknown_ = remote() || cardOperation_ != "all" || snapshot["unconfirmedPowerOff"].toBool();
-            if (cardOperation_ == "close") cardOpen_ = false;
+            if (cardOperation_ == "close") {
+                cardOpen_ = false;
+                closedNow = true;
+            }
         } else emit cardError(next["notice"].toString(tr("电源断开未确认，请检查设备输出")));
         cardRequest_.clear();
         cardOperation_.clear();
+        if (closedNow) emit cardClosed();
     }
 
     QPointer<TerminalSession> bound_;
@@ -100,7 +123,7 @@ class PowerController : public QObject {
         disconnect(stateChange_);
         disconnect(destroyed_);
         if (bound_) bound_->keywordRequest({{"cycle",finished ? "finish" : "cancel"},{"run",int(token_)}});
-        if (notify && started_ && worker_.state() == QProcess::Running)
+        if (notify && started_ && workerRunning())
             send({{"type","cycleReply"},{"run",int(token_)},{"ok",false}});
         bound_.clear();
         task_ = {};
@@ -119,7 +142,7 @@ class PowerController : public QObject {
     void terminalReply(QJsonObject msg) {
         if (!bound_ || msg["run"].toInt() != int(token_)) return;
         if (msg.contains("audit")) {
-            if (worker_.bytesToWrite() > 1024 * 1024) return release(tr("关键词日志积压，停止任务"));
+            if (workerBackpressured(1024 * 1024)) return release(tr("关键词日志积压，停止任务"));
             msg["type"] = "cycleReply";
             send(msg);
             return;
@@ -160,34 +183,43 @@ class PowerController : public QObject {
     }
     void send(QJsonObject msg) {
         const bool poll = msg["type"] == "poll";
-        if (worker_.state() == QProcess::NotRunning) {
-            if (poll) return;
+        msg["cardId"] = cardId_;
+        if (managed_) {
+            if (poll && !workerRunning()) return;
+            if (!externalSender_ || !externalSender_(msg)) {
+                reset();
+                return;
+            }
+        } else {
+            if (worker_.state() == QProcess::NotRunning) {
+                if (poll) return;
 #ifdef SERIALCTL_QT_POWER_SIM
-            const auto exe = QCoreApplication::applicationDirPath() + "/serialctl-power-sim.exe";
+                const auto exe = QCoreApplication::applicationDirPath() + "/serialctl-power-sim.exe";
 #elif defined(SERIALCTL_QT_EMBEDDED_POWER_HOST)
-            const auto exe = QCoreApplication::applicationFilePath();
+                const auto exe = QCoreApplication::applicationFilePath();
 #else
-            const auto exe = QCoreApplication::applicationDirPath() + "/serialctl-power.exe";
+                const auto exe = QCoreApplication::applicationDirPath() + "/serialctl-power.exe";
 #endif
-            auto env = QProcessEnvironment::systemEnvironment();
-            AuditStore::attach(worker_,env,true);
-            worker_.setProcessEnvironment(env);
+                auto env = QProcessEnvironment::systemEnvironment();
+                AuditStore::attach(worker_,env,true);
+                worker_.setProcessEnvironment(env);
 #ifdef Q_OS_WIN
-            QStringList arguments;
+                QStringList arguments;
 #ifdef SERIALCTL_QT_EMBEDDED_POWER_HOST
-            arguments << QString::fromWCharArray(PowerWorkerArgument);
+                arguments << QString::fromWCharArray(PowerWorkerArgument);
 #endif
-            worker_.start(exe, arguments);
+                worker_.start(exe, arguments);
 #else
-            worker_.start(qEnvironmentVariable("SERIALCTL_WINE"), {exe});
+                worker_.start(qEnvironmentVariable("SERIALCTL_WINE"), {exe});
 #endif
-        }
-        auto data = QJsonDocument(msg).toJson(QJsonDocument::Compact) + '\n';
-        auto written=worker_.write(data);
-        data.fill(0);
-        if (written != data.size()) {
-            reset();
-            return;
+            }
+            auto data = QJsonDocument(msg).toJson(QJsonDocument::Compact) + '\n';
+            auto written = worker_.write(data);
+            data.fill(0);
+            if (written != data.size()) {
+                reset();
+                return;
+            }
         }
         if (msg["type"] == "gateway" ||
             msg["type"] == "cycleReply" || msg["type"] == "aiOutput" || msg["type"] == "aiAction") return;
@@ -197,12 +229,18 @@ class PowerController : public QObject {
             emit changed();
         }
     }
+    void initTimers() {
+        prepareTimer_.setSingleShot(true);
+        connect(&prepareTimer_, &QTimer::timeout, this, [this] { release(tr("等待终端超时")); });
+        connect(&timer_, &QTimer::timeout, this, [this] {
+            if (!inFlight_) send({{"type","poll"}});
+        });
+    }
 public:
     explicit PowerController(QSettings* settings = nullptr) : settings_(settings) {
         if (settings_) cardAlias_ = settings_->value("cards/power").toString();
         loadPendingRecoveryMarker();
-        prepareTimer_.setSingleShot(true);
-        connect(&prepareTimer_, &QTimer::timeout, this, [this] { release(tr("等待终端超时")); });
+        initTimers();
         connect(&worker_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
             if (error == QProcess::FailedToStart) reset();
         });
@@ -211,52 +249,99 @@ public:
             while (worker_.canReadLine()) {
                 const auto next = QJsonDocument::fromJson(worker_.readLine()).object();
                 if (next.contains("auditCleared")) { AuditStore::ack(worker_,next["auditCleared"].toBool()); continue; }
-                if (next.contains("cycle")) { cycle(next); continue; }
-                if (next.contains("aiReply")) {
-                    const int seq = next["aiReply"].toInt();
-                    auto it = aiCallbacks_.find(seq);
-                    if (it != aiCallbacks_.end()) {
-                        auto cb = std::move(it.value());
-                        aiCallbacks_.erase(it);
-                        if (cb) cb(next["result"].toObject());
-                    }
-                    continue;
-                }
-                if (next.contains("reply")) {
-                    emit gatewayReply(next);
-                    continue;
-                }
-                if (!next.contains("authorized")) continue;
-                if (inFlight_ > 0) --inFlight_;
-                const bool finished = submitting_ && inFlight_ == 0;
-                if (finished) submitting_ = false;
-                if (started_ && !inFlight_ && next["run"].toInt() != int(token_))
-                    release(tr("关键词任务已停止或启动失败"),false);
-                if (!next["authorized"].toBool() || !next["state"].toObject()["connected"].toBool()) {
-                    selectedChannels_.clear();
-                    recoveryBinding_ = {};
-                }
-                if (finished || next != reply_) {
-                    readCardResult(next);
-                    reply_ = next;
-                    emit changed();
-                }
-                if (authorized() || pending() || cardLive()) timer_.start(350);
-                else timer_.stop();
+                handleWorkerMessage(next);
             }
         });
-        connect(&timer_, &QTimer::timeout, this, [this] {
-            if (!inFlight_) send({{"type","poll"}});
-        });
+    }
+    PowerController(int cardId, int displayNumber, QSettings* settings,
+                    std::function<bool(QJsonObject)> sender,
+                    std::function<bool()> workerRunningFn,
+                    std::function<bool(qint64)> backpressuredFn,
+                    bool initialAuthorized,
+                    bool loadRecoveryMarker,
+                    QObject* parent = nullptr)
+        : QObject(parent), cardId_(cardId), displayNumber_(displayNumber), managed_(true),
+          externalSender_(std::move(sender)),
+          externalWorkerRunning_(std::move(workerRunningFn)),
+          externalBackpressured_(std::move(backpressuredFn)),
+          settings_(settings), cardOpen_(true), cardGeneration_(1) {
+        if (displayNumber_ == 1 && settings_) cardAlias_ = settings_->value("cards/power").toString();
+        if (loadRecoveryMarker) loadPendingRecoveryMarker();
+        if (initialAuthorized) reply_["authorized"] = true;
+        initTimers();
     }
     ~PowerController() override {
         release({},false);
-        worker_.disconnect(this);
-        worker_.closeWriteChannel();
-        if (worker_.state() != QProcess::NotRunning) worker_.waitForFinished(-1);
+        timer_.stop();
+        if (!managed_) {
+            worker_.disconnect(this);
+            worker_.closeWriteChannel();
+            if (worker_.state() != QProcess::NotRunning) worker_.waitForFinished(-1);
+        }
+    }
+    int cardId() const { return cardId_; }
+    int displayNumber() const { return displayNumber_; }
+    void handleWorkerReset() { reset(); }
+    void syncAuthorized(bool value) {
+        if (reply_.value("authorized").toBool() == value) return;
+        reply_["authorized"] = value;
+        if (!value) {
+            selectedChannels_.clear();
+            recoveryBinding_ = {};
+            if (!cardLive() && !pending()) timer_.stop();
+        }
+        emit changed();
+    }
+    void handleWorkerMessage(const QJsonObject& next) {
+        if (next.contains("cycle")) { cycle(next); return; }
+        if (next.contains("aiReply")) {
+            const int seq = next["aiReply"].toInt();
+            auto it = aiCallbacks_.find(seq);
+            if (it != aiCallbacks_.end()) {
+                auto cb = std::move(it.value());
+                aiCallbacks_.erase(it);
+                if (cb) cb(next["result"].toObject());
+            }
+            return;
+        }
+        if (next.contains("reply")) {
+            emit gatewayReply(next);
+            return;
+        }
+        if (!next.contains("authorized")) return;
+        const bool isSync = next.value("sync").toBool();
+        if (!isSync && inFlight_ > 0) --inFlight_;
+        const bool finished = !isSync && submitting_ && inFlight_ == 0;
+        if (finished) submitting_ = false;
+        if (started_ && !inFlight_ && next["run"].toInt() != int(token_))
+            release(tr("关键词任务已停止或启动失败"),false);
+        if (!next["authorized"].toBool() || !next["state"].toObject()["connected"].toBool()) {
+            selectedChannels_.clear();
+            recoveryBinding_ = {};
+        }
+        QJsonObject cleaned = next;
+        cleaned.remove("sync");
+        if (finished || cleaned != reply_) {
+            readCardResult(cleaned);
+            reply_ = cleaned;
+            emit changed();
+        }
+        if (cardLive() || pending() || !cardRequest_.isEmpty()) timer_.start(350);
+        else if (authorized()) timer_.start(managed_ ? 1200 : 350);
+        else timer_.stop();
     }
     QVariantMap state() const { return reply_["state"].toObject().toVariantMap(); }
     bool authorized() const { return reply_["authorized"].toBool(); }
+    bool isLive() const { return cardLive(); }
+    bool isConnected() const { return authorized() && reply_["state"].toObject()["connected"].toBool(); }
+    bool isSharing() const { return isConnected() && !remote() && !reply_["state"].toObject()["pairingCode"].toString().isEmpty(); }
+    bool hasWarning() const {
+        const auto snapshot = reply_["state"].toObject();
+        return snapshot["unconfirmedPowerOff"].toBool() || snapshot["remoteLost"].toBool() || outputUnknown_;
+    }
+    QString defaultAddress() const {
+        return displayNumber_ <= 1 ? QStringLiteral("IT6332A") : QStringLiteral("IT6332A · %1").arg(displayNumber_);
+    }
     Q_INVOKABLE void setSelectedChannels(const QVariantList& channels) {
         QVariantList clean;
         for (const auto& v : channels) {
@@ -456,7 +541,7 @@ public:
     }
     void submitAiPower(const QString& op, const QJsonObject& params, std::function<void(QJsonObject)> callback) {
         if (!callback) return;
-        if (worker_.state() != QProcess::Running) {
+        if (!workerRunning()) {
             callback({{QStringLiteral("error"), tr("电源未解锁或未连接")}});
             return;
         }
@@ -530,8 +615,7 @@ public:
         }
         callback({{QStringLiteral("error"), tr("不支持的电源操作")}});
     }
-    bool updateIdle() const { return worker_.state()==QProcess::NotRunning && !pending() && !cardLive() &&
-        !card()["warning"].toBool(); }
+    bool updateIdle() const { return !workerRunning() && !pending() && !cardLive() && !hasWarning(); }
     bool remote() const { return reply_["remote"].toBool(); }
     QVariantMap selfTest() const { return reply_["selfTest"].toObject().toVariantMap(); }
     bool pending() const { return reply_["selfTest"].toObject()["running"].toBool() || (bound_ && !started_) || submitting_ || reply_["pending"].toBool(); }
@@ -540,19 +624,23 @@ public:
     QVariantMap card() const {
         const auto snapshot = reply_["state"].toObject();
         const bool live = cardLive(), connected = snapshot["connected"].toBool();
-        const bool warning = snapshot["unconfirmedPowerOff"].toBool() || snapshot["remoteLost"].toBool() || outputUnknown_;
+        const bool warning = hasWarning();
         const bool changing = !cardRequest_.isEmpty();
         const bool ready = cardOpen_ && !changing && !pending() && !snapshot["task"].toObject()["running"].toBool();
         const auto host = snapshot["remoteHost"].toString();
-        const auto stamp = QJsonDocument(QJsonArray{int(cardGeneration_), snapshot["connectionId"], host,
+        const auto port = snapshot["port"].toString();
+        const auto stamp = QJsonDocument(QJsonArray{cardId_, int(cardGeneration_), snapshot["connectionId"], host,
                                                    remote(), connected, cardAlias_}).toJson(QJsonDocument::Compact);
-        const auto label = changing ? tr("正在断开…") : warning && !connected ? tr("断开 · 输出未确认") :
+        const auto label = changing ? tr("正在断开…") :
+            snapshot["remoteLost"].toBool() && !connected ? tr("远程已断开 · %1").arg(host) :
+            warning && !connected ? tr("断开 · 输出未确认") :
             remote() ? (connected ? tr("远程 · %1").arg(host) : tr("远程未连接 · %1").arg(host)) :
-            connected ? tr("已连接") : tr("已断开");
+            connected ? (port.isEmpty() ? tr("已连接") : tr("本地 · %1").arg(port)) : tr("已断开");
         return {{"open",cardOpen_},{"stamp",cardOpen_ ? QString::fromUtf8(stamp) : QString{}},
-                {"address",QStringLiteral("IT6332A")},{"alias",cardAlias_},{"label",label},
+                {"address",defaultAddress()},{"alias",cardAlias_},{"label",label},
                 {"live",live},{"connected",connected},{"warning",warning},{"changing",changing},
-                {"close",ready},{"rename",ready && settings_},{"disconnect",ready && live}};
+                {"close",ready},{"rename",ready && (displayNumber_ > 1 || settings_)},{"disconnect",ready && live},
+                {"reconnect",false}};
     }
     Q_INVOKABLE void openCard() {
         if (cardOpen_) return;
@@ -571,15 +659,18 @@ public:
             if (name.size() > 64 || name.contains(QRegularExpression("[\\x00-\\x1f\\x7f]")))
                 return tr("名称最多 64 个字符，不能包含控制字符");
             name = name.trimmed();
-            if (name.isEmpty()) settings_->remove("cards/power");
-            else settings_->setValue("cards/power",name);
-            settings_->sync();
-            if (settings_->status() != QSettings::NoError) return tr("无法保存卡片名称");
+            if (displayNumber_ == 1 && settings_) {
+                if (name.isEmpty()) settings_->remove("cards/power");
+                else settings_->setValue("cards/power",name);
+                settings_->sync();
+                if (settings_->status() != QSettings::NoError) return tr("无法保存卡片名称");
+            }
             cardAlias_ = name;
             emit changed();
         } else if (!live) {
             cardOpen_ = false;
             emit changed();
+            emit cardClosed();
         } else {
             const auto snapshot = reply_["state"].toObject();
             cardRequest_ = QString::number(++cardSequence_);
@@ -645,7 +736,7 @@ public:
     }
     void gateway(QJsonObject msg) {
         if (!authorized() || !state().contains("pairingCode") ||
-            worker_.state() != QProcess::Running || worker_.bytesToWrite() > 65536) {
+            !workerRunning() || workerBackpressured(65536)) {
             emit gatewayReply({{"reply",msg["seq"]},{"generation",msg["generation"]},
                                {"result",QJsonObject{{"error","Power unavailable"}}}});
             return;
@@ -665,6 +756,13 @@ public:
             (op == "output" && !command.value("enabled").toBool())) release(tr("操作已停止"));
         send(QJsonObject::fromVariantMap(command));
     }
+    Q_INVOKABLE void copyPairingCode() const {
+        const auto code = reply_["state"].toObject()["pairingCode"].toString();
+        if (code.isEmpty()) return;
+        if (qobject_cast<QGuiApplication*>(QCoreApplication::instance())) {
+            if (auto* cb = QGuiApplication::clipboard()) cb->setText(code);
+        }
+    }
     Q_INVOKABLE void exportLog(bool csv) {
         if (!authorized() || remote() || pending()) return;
         auto path = QFileDialog::getSaveFileName(nullptr, tr("导出电源记录"),
@@ -678,6 +776,7 @@ public:
 signals:
     void changed();
     void cardError(QString message);
+    void cardClosed();
     void gatewayReply(QJsonObject reply);
 };
 }

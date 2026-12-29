@@ -35,11 +35,11 @@ Popup {
             }
         }
     }
-    function present(item,point,isAi) {
+    function present(item,point,isAi,isPower) {
         owner=item
         aiTarget=!!isAi
-        powerTarget=!item && !aiTarget
-        info=aiTarget ? aiCards.cardInfo(item) : powerTarget ? powerController.card : sessions.cardInfo(item)
+        powerTarget=!!isPower && !aiTarget
+        info=aiTarget ? aiCards.cardInfo(item) : powerTarget ? powerCards.cardInfo(item) : sessions.cardInfo(item)
         if (!info.stamp) return
         error=operation=""
         place(point)
@@ -50,23 +50,23 @@ Popup {
         owner=item
         powerTarget=!!isPower
         aiTarget=!!isAi
-        groupPower=action==="all" ? powerController.card : ({})
+        groupPower=action==="all" ? powerCards.groupInfo() : ({})
         groupAi=action==="all" ? aiCards.groupInfo() : ({})
-        info=action==="all" ? sessions.groupInfo() : aiTarget ? aiCards.cardInfo(item) : powerTarget ? powerController.card : sessions.cardInfo(item)
+        info=action==="all" ? sessions.groupInfo() : aiTarget ? aiCards.cardInfo(item) : powerTarget ? powerCards.cardInfo(item) : sessions.cardInfo(item)
         error=operation=""
-        if (!info.stamp && !(action==="all" && (groupPower.stamp || aiCards.count))) return
+        if (!info.stamp && !(action==="all" && (powerCards.count || aiCards.count))) return
         choose(action)
     }
     function applyGroup(confirmed) {
-        const power=powerController.card
-        if (groupPower.stamp!==power.stamp || (power.open && !power.close)) return "电源连接已变化或正忙，请重试"
+        const power=powerCards.groupInfo()
+        if (groupPower.stamp!==power.stamp || !power.ready) return "电源连接已变化或正忙，请重试"
         const ai=aiCards.groupInfo()
         if (groupAi.stamp!==ai.stamp || !ai.ready) return "AI 连接已变化或正忙，请重试"
         if (info.stamp!==sessions.groupInfo().stamp) return "连接或传输已变化，请重试"
         const disconnect=sessions.busy || !!power.live || aiCards.live
         const failure=info.stamp ? sessions.groupAction(info.stamp,confirmed,disconnect) : ""
         if (failure) return failure
-        const powerFailure=power.open && (power.live || !disconnect) ? powerController.cardAction(power.stamp,"all","") : ""
+        const powerFailure=powerCards.count ? powerCards.groupAction(disconnect) : ""
         aiCards.groupAction(disconnect)
         return powerFailure
     }
@@ -81,7 +81,7 @@ Popup {
     }
     function apply(confirmed) {
         const failure=operation==="all" ? applyGroup(confirmed) : aiTarget ? aiCards.cardAction(owner,info.stamp,operation,name.text) : powerTarget ?
-              powerController.cardAction(info.stamp,operation,name.text) :
+              powerCards.cardAction(owner,info.stamp,operation,name.text) :
               sessions.cardAction(owner,info.stamp,operation,name.text,confirmed)
         if (failure && operation==="rename") { error=failure; return }
         close()

@@ -13,6 +13,7 @@ Popup {
     focus: true
     padding: theme.dialogPadding
     background: RoundedBox { color: theme.panel; borderWidth: theme.hairline; borderColor: theme.border; radius: theme.cardRadius }
+    property var powerController: null
     property var config: ({ready:"",rules:[]})
     property var draft: []
     property string problem
@@ -46,7 +47,7 @@ Popup {
             }
         }
         var result = {ready:marker.text,rules:draft}
-        if (exportOnly) { problem = powerController.exportRules(result); return }
+        if (exportOnly) { problem = powerController ? powerController.exportRules(result) : ""; return }
         config = result
         applied()
         close()
@@ -75,6 +76,7 @@ Popup {
                 ConnectionField { id: marker; width: rows.width - importRuleBtn.width - exportRuleBtn.width - 16; label: "上电完成标志（可选）" }
                 Tool { id: importRuleBtn; y: 24; height: 28; label: "导入规则"; selected: true
                     onClicked: {
+                        if (!powerController) return
                         var incoming = powerController.importRules()
                         editor.problem = incoming.error || ""
                         if (!incoming.rules) return

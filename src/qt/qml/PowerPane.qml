@@ -4,6 +4,7 @@ import SerialCtl 1.0
 
 Item {
     id: pane
+    property var powerController: null
     clip: true
     RoundedBox {
         anchors.fill: parent
@@ -11,16 +12,16 @@ Item {
         color: theme.dark ? theme.window : theme.panel
         borderWidth: 0
     }
-    readonly property var snapshot: powerController.state
-    readonly property bool unlocked: powerController.authorized
+    readonly property var snapshot: powerController ? powerController.state : ({})
+    readonly property bool unlocked: !!powerController && powerController.authorized
     readonly property bool connected: unlocked && !!pane.snapshot.connected
-    readonly property var selfTest: powerController.selfTest
+    readonly property var selfTest: powerController ? powerController.selfTest : ({})
     readonly property bool checking: !!selfTest.running
     readonly property bool hasReport: connected && selfTest.target === pane.snapshot.connectionId && !!selfTest.lines
     readonly property var taskInfo: pane.snapshot.task || ({})
     readonly property bool running: connected && !!taskInfo.running
     readonly property bool recovering: running && taskInfo.type === "recover"
-    readonly property bool ready: connected && !running && !powerController.pending && !pane.snapshot.readbackStale
+    readonly property bool ready: connected && !running && !!powerController && !powerController.pending && !pane.snapshot.readbackStale
     readonly property var modes: ["independent", "parallel", "series", "tracking"]
     readonly property string modeName: pane.snapshot.mode || "independent"
     readonly property bool combineCh12: connected && (modeName === "parallel" || modeName === "series")
@@ -31,24 +32,32 @@ Item {
     property int tab: 0
     property var monitorTarget: null
     property bool longLines: true
-    readonly property var monitor: powerController.keyword
+    readonly property var monitor: powerController ? powerController.keyword : ({})
     PowerRules {
         id: rules
+        powerController: pane.powerController
         onApplied: {
-            powerController.clearKeywordResult()
+            if (powerController) powerController.clearKeywordResult()
             pane.linked = true
             pane.persistTaskDefaults()
         }
     }
+    property bool wasChecking: false
+    onCheckingChanged: {
+        if (wasChecking && !checking && pane.visible && pane.hasReport) report.open()
+        wasChecking = checking
+    }
     property bool editing: false
     property int mask: 0
     property string problem: ""
+    property string autoSharedConnId: ""
+    property bool pendingSelfTestAfterUnshare: false
     property bool trendPaused: false
     property var trendHistory: []
     property string lastSampleStamp: ""
     readonly property var selected: [1,2,3].filter(function(n) { return mask & (1 << (n-1)) })
     onSelectedChanged: {
-        powerController.setSelectedChannels(selected)
+        if (powerController) powerController.setSelectedChannels(selected)
         resetRecoveryBinding()
     }
     readonly property var recoveryTarget: (pane.monitorTarget && pane.monitorTarget.connected)
@@ -62,18 +71,30 @@ Item {
         return ch && ch.paramsConfirmed && typeof ch.setVoltage === "number" && typeof ch.setCurrent === "number"
     })
     readonly property string identity: connected ? pane.snapshot.connectionId + "/" + pane.modeName : ""
+    function maybeAutoShare() {
+        if (!pane.connected || !powerController || powerController.remote || powerController.pending) return
+        const cid = pane.snapshot.connectionId || ""
+        if (!cid || cid === pane.autoSharedConnId) return
+        pane.autoSharedConnId = cid
+        if (serialSharing.active && !pane.snapshot.pairingCode && !powerCards.anySharing) {
+            pane.submit({ type: "share" })
+        }
+    }
     onIdentityChanged: {
         editing = false
         rules.close()
         confirm.close()
         problem = ""
+        pendingSelfTestAfterUnshare = false
         resetRecoveryBinding()
         if (!connected) {
             mask = 0
+            autoSharedConnId = ""
             trendHistory = []
             lastSampleStamp = ""
-        } else if (syncCh12 && ((mask & 1) || (mask & 2))) {
-            mask |= 3
+        } else {
+            if (syncCh12 && ((mask & 1) || (mask & 2))) mask |= 3
+            maybeAutoShare()
         }
         requestChartsRepaint()
     }
@@ -83,8 +104,12 @@ Item {
     }
     onUnlockedChanged: if (unlocked) sessions.refreshPorts()
     onConnectedChanged: {
-        if (connected) connection.close()
-        else {
+        if (connected) {
+            connection.close()
+            maybeAutoShare()
+        } else {
+            autoSharedConnId = ""
+            pendingSelfTestAfterUnshare = false
             trendHistory = []
             lastSampleStamp = ""
             resetRecoveryBinding()
@@ -96,6 +121,7 @@ Item {
         if (body) body.contentY = 0
     }
     Component.onCompleted: {
+        if (!powerController) return
         var def = powerController.loadTaskDefaults()
         if (def.onSeconds) onSec.text = String(def.onSeconds)
         if (def.offSeconds) offSec.text = String(def.offSeconds)
@@ -106,6 +132,12 @@ Item {
     Connections {
         target: powerController
         function onChanged() {
+            if (pane.pendingSelfTestAfterUnshare && pane.connected && !powerController.remote &&
+                !pane.snapshot.pairingCode && !powerController.pending) {
+                pane.pendingSelfTestAfterUnshare = false
+                pane.submit({ type: "selfTest", confirmed: true })
+            }
+            pane.maybeAutoShare()
             if (!pane.connected || pane.trendPaused) return
             var chs = pane.channels
             if (!chs || chs.length < 3) return
@@ -134,9 +166,10 @@ Item {
     function resetRecoveryBinding() {
         if (typeof recoveryCheck !== "undefined" && recoveryCheck && recoveryCheck.checked)
             recoveryCheck.checked = false
-        powerController.setRecoveryBinding(false, "", [])
+        if (powerController) powerController.setRecoveryBinding(false, "", [])
     }
     function persistTaskDefaults() {
+        if (!powerController) return
         powerController.saveTaskDefaults({
             onSeconds: onSec.text.trim() || "5",
             offSeconds: offSec.text.trim() || "5",
@@ -151,6 +184,7 @@ Item {
         connection.open()
     }
     function submit(cmd) {
+        if (!powerController) return
         problem = ""
         cmd.target = pane.snapshot.connectionId || ""
         cmd.expectedMode = pane.snapshot.mode || ""
@@ -326,6 +360,9 @@ Item {
                     } else if (confirm.command.type === "share") {
                         if (!serialSharing.active) serialSharing.start(false)
                         pane.submit(confirm.command)
+                    } else if (confirm.command.type === "selfTest" && !powerController.remote && !!pane.snapshot.pairingCode) {
+                        pane.pendingSelfTestAfterUnshare = true
+                        pane.submit({ type: "unshare" })
                     } else {
                         pane.submit(confirm.command)
                     }
@@ -375,7 +412,14 @@ Item {
         height: Math.min(parent.height - 24, connectionForm.implicitHeight + 40 + 48 + theme.dialogPadding * 2)
         modal: true; focus: true; padding: theme.dialogPadding
         background: RoundedBox { color: theme.panel; radius: theme.cardRadius; borderWidth: theme.hairline; borderColor: theme.border }
-        onOpened: if (!unlocked) password.input.forceActiveFocus()
+        onOpened: {
+            if (!unlocked) password.input.forceActiveFocus()
+            else if (pane.snapshot.remoteHost && !connected) {
+                backend.index = 1
+                if (!host.text.trim()) host.text = pane.snapshot.remoteHost
+                pairing.input.forceActiveFocus()
+            }
+        }
         onClosed: { password.text = ""; pairing.text = "" }
         Item {
             width: parent.width; height: 28
@@ -526,7 +570,7 @@ Item {
             id: titleRow
             height: 36; spacing: 8
             Icon { anchors.verticalCenter: parent.verticalCenter; width: 18; height: width; glyph: 5; toolbar: true; white: theme.dark }
-            Text { text: "IT6332A"; font: titleFont; color: theme.ink; anchors.verticalCenter: parent.verticalCenter }
+            Text { text: (powerController && (powerController.card.alias || powerController.card.address)) || "IT6332A"; font: titleFont; color: theme.ink; anchors.verticalCenter: parent.verticalCenter }
         }
         Text {
             visible: !pane.narrowHeader
@@ -569,12 +613,44 @@ Item {
         }
         Tool {
             height: 32; label: "一键自检"; selected: true
-            enabled: pane.ready && pane.outputsOff && !powerController.remote && !editing && !pane.monitor.active
+            enabled: pane.ready && pane.outputsOff && !editing && !pane.monitor.active
             onClicked: {
-                if (pane.snapshot.pairingCode) { pane.problem = "请先停止共享电源"; return }
-                pane.ask("请断开负载并核对接线。自检将切换独立模式，逐路以 1 V / 0.1 A 上电，再通过本机回环对 CH1 进行 2 V / 0.15 A 上下电。完成后清零，原参数不会恢复。确认开始？",
-                         { type: "selfTest", confirmed: true })
+                if (powerController.remote) {
+                    pane.ask("请断开负载并核对接线。远程自检将通过远程连接切换独立模式，逐路以 1 V / 0.1 A 上下电、验证远程禁止 batch 越权拦截，再对 CH1 进行 2 V / 0.15 A 上下电。完成后清零，原参数不会恢复。确认开始？",
+                             { type: "selfTest", confirmed: true })
+                } else if (pane.snapshot.pairingCode) {
+                    pane.ask("请断开负载并核对接线。开始本地自检将先停止当前电源共享，切换独立模式，逐路以 1 V / 0.1 A 上电，再通过本机回环对 CH1 进行 2 V / 0.15 A 上下电。完成后清零，原参数不会恢复。确认开始？",
+                             { type: "selfTest", confirmed: true })
+                } else {
+                    pane.ask("请断开负载并核对接线。自检将切换独立模式，逐路以 1 V / 0.1 A 上电，再通过本机回环对 CH1 进行 2 V / 0.15 A 上下电。完成后清零，原参数不会恢复。确认开始？",
+                             { type: "selfTest", confirmed: true })
+                }
             }
+        }
+        Tool {
+            height: 32; selected: true
+            visible: pane.hasReport && !pane.checking
+            label: pane.selfTest.passed ? (pane.selfTest.remote ? "远程自检通过" : "自检通过") : (pane.selfTest.remote ? "远程自检中止" : "自检中止")
+            ink: pane.selfTest.passed ? theme.accent : theme.danger
+            onClicked: report.open()
+        }
+        Tool {
+            height: 32; selected: true
+            visible: connected && !powerController.remote && !!pane.snapshot.pairingCode
+            label: "配对码 " + (pane.snapshot.pairingCode || "")
+            ink: theme.accent
+            hint: "点击复制远程配对码"
+            onClicked: {
+                powerController.copyPairingCode()
+                statusPopup.show("已复制配对码：" + pane.snapshot.pairingCode)
+            }
+        }
+        Tool {
+            height: 32; selected: true
+            visible: connected && !powerController.remote && !pane.snapshot.pairingCode && !pane.checking
+            label: "共享电源"
+            hint: "开启远程共享并显示配对码"
+            onClicked: pane.ask("共享服务的客户端可以查看电源状态。读写模式下，配对后可远程上下电。仅在可信网络开启。", { type: "share" })
         }
     }
     Rectangle { id: topRule; x: 16; y: tabs.y + tabs.height + 10; width: parent.width - 32; height: theme.hairline; color: theme.border }

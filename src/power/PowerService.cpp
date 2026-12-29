@@ -363,8 +363,26 @@ void PowerService::WriteRecoveryFile(const Json &channels) {
     }
 }
 
+void PowerService::SyncRecoveryFileAll() {
+    std::lock_guard<std::mutex> lock(PowerRegistryMutex());
+    unsigned unionMask = 0;
+    for (PowerService *svc : PowerRegistry()) {
+        if (!svc) continue;
+        unionMask |= svc->liveHardwareOutputMask_.load(std::memory_order_relaxed);
+    }
+    if (unionMask == 0) {
+        DeleteFileW(RecoveryFilePath().c_str());
+        return;
+    }
+    Json channels = Json::array();
+    for (int i = 0; i < 3; ++i) {
+        if (unionMask & (1u << i)) channels.push_back(i + 1);
+    }
+    WriteRecoveryFile(channels);
+}
+
 void PowerService::ClearRecoveryFile() {
-    DeleteFileW(RecoveryFilePath().c_str());
+    SyncRecoveryFileAll();
 }
 
 void PowerService::SyncEmergencyFlagsLocked() {
@@ -372,7 +390,6 @@ void PowerService::SyncEmergencyFlagsLocked() {
     const bool taskRunning = state_.contains("task") && state_["task"].value("running", false);
     bool anyOn = false;
     unsigned activeMask = 0;
-    Json activeChannels = Json::array();
     if (state_.contains("channels") && state_["channels"].is_array()) {
         for (int i = 0; i < 3 && i < static_cast<int>(state_["channels"].size()); ++i) {
             const auto &out = state_["channels"][i]["output"];
@@ -381,19 +398,20 @@ void PowerService::SyncEmergencyFlagsLocked() {
             if (active) {
                 anyOn = true;
                 activeMask |= (1u << i);
-                activeChannels.push_back(i + 1);
             }
         }
     }
     emergencyActionInFlight_.store(connected || !queue_.empty() || taskRunning || anyOn, std::memory_order_relaxed);
     if (transport_ && !transport_->simulated) {
-        if (activeMask != 0 && activeMask != activeRecoveryMask_) {
-            WriteRecoveryFile(activeChannels);
+        liveHardwareOutputMask_.store(activeMask, std::memory_order_relaxed);
+        if (activeMask != activeRecoveryMask_) {
+            if (activeMask != 0 || !state_.value("unconfirmedPowerOff", false)) {
+                SyncRecoveryFileAll();
+            }
             activeRecoveryMask_ = activeMask;
-        } else if (activeMask == 0 && activeRecoveryMask_ != 0 && !state_.value("unconfirmedPowerOff", false)) {
-            ClearRecoveryFile();
-            activeRecoveryMask_ = 0;
         }
+    } else {
+        liveHardwareOutputMask_.store(0, std::memory_order_relaxed);
     }
 }
 
@@ -420,6 +438,10 @@ void PowerService::MarkEmergencyRecoveryNeededAll() {
     WriteRecoveryFile(channels);
 }
 
+bool PowerService::LockPending() const {
+    std::lock_guard<std::mutex> lock(const_cast<std::mutex &>(mutex_));
+    return lockRequested_;
+}
 bool PowerService::AuthorizeTest(const std::wstring& password) {
     if(password.size()>128)return false;
     const BYTE expected[32]={0x8e,0xf3,0x61,0x9e,0x00,0x68,0x8b,0x1d,0x9b,0x05,0xc8,0x89,0xe1,0xab,0x38,0x7e,0xb1,0xfd,0xa8,0x70,0xd8,0xe7,0x10,0x83,0x1e,0x0b,0xdd,0x5f,0xa4,0x9d,0xcc,0xc1};
@@ -487,7 +509,13 @@ PowerService::PowerService() {
                                       {"power", nullptr},
                                       {"output", nullptr},
                                       {"timestamp", nullptr}});
+    bool isFirstInstance = false;
     {
+        std::lock_guard<std::mutex> lock(PowerRegistryMutex());
+        isFirstInstance = PowerRegistry().empty();
+        PowerRegistry().insert(this);
+    }
+    if (isFirstInstance) {
         std::ifstream recovery(std::filesystem::path(RecoveryFilePath()), std::ios::binary);
         if (recovery) {
             try {
@@ -501,10 +529,6 @@ PowerService::PowerService() {
             } catch (...) {
             }
         }
-    }
-    {
-        std::lock_guard<std::mutex> lock(PowerRegistryMutex());
-        PowerRegistry().insert(this);
     }
     thread_ = std::thread(&PowerService::Run, this);
 }
@@ -1099,6 +1123,7 @@ void PowerService::Disconnect(bool preserveOutputs, Json *action, bool manualDis
     std::lock_guard<std::mutex> lock(mutex_);
     const bool unexpectedLoss = !manualDisconnect && wasConnected && !stopping_;
     state_["connected"] = false;
+    state_.erase("port");
     state_["connectionLost"] = unexpectedLoss;
     state_.erase("pollRetryCount");
     if (manualDisconnect)
@@ -1324,6 +1349,10 @@ void PowerService::Execute(const std::string &id, const Json &command,
                 state_.erase("disconnectReason");
                 state_["identity"] = identity;
                 state_["backend"] = backend;
+                if (backend == "serial" && command.contains("port") && command["port"].is_string())
+                    state_["port"] = command["port"];
+                else
+                    state_.erase("port");
                 state_["simulation"] = backend == "simulation";
                 state_.erase("error");
                 state_.erase("logError");

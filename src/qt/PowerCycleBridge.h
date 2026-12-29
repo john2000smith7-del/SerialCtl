@@ -26,7 +26,7 @@ class PowerCycleBridge final : public PowerCycleObserver {
         std::unique_lock<std::mutex> lock(mutex_);
         if (!healthy_) return Json::object();
         reply_ = nullptr;
-        writePowerReply({{"cycle",op},{"run",run},{"ticket",++ticket_}});
+        writePowerReply({{"cycle",op},{"run",run},{"cardId",cardId},{"ticket",++ticket_}});
         wake_.wait_for(lock,std::chrono::milliseconds(1000),[&]{ return !healthy_ || !reply_.is_null(); });
         if (!healthy_ || !reply_.is_object() || !reply_.value("ok",false)) {
             lock.unlock();
@@ -38,12 +38,13 @@ class PowerCycleBridge final : public PowerCycleObserver {
     void close(const char* op) {
         if (healthy_.exchange(false)) {
             wake_.notify_all();
-            writePowerReply({{"cycle",op},{"run",run}});
+            writePowerReply({{"cycle",op},{"run",run},{"cardId",cardId}});
         }
     }
 public:
     const unsigned run;
-    explicit PowerCycleBridge(unsigned id) : run(id) {}
+    const int cardId;
+    explicit PowerCycleBridge(unsigned id, int card = 1) : run(id), cardId(card) {}
     ~PowerCycleBridge() override { close("cancel"); }
     void receive(const Json& msg) {
         if (msg.at("run") != run) return;

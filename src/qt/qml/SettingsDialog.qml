@@ -292,11 +292,15 @@ Popup {
                             width: parent.width; spacing: 16
                             CompactCheck {
                                 text: "Test"
-                                checked: powerController.authorized
+                                checked: powerCards.authorized
                                 nextCheckState: function() { return checked ? Qt.Checked : Qt.Unchecked }
                                 onClicked: {
-                                    box.close(); root.aiVisible = false; root.powerVisible = true
-                                    Qt.callLater(supply.showConnection)
+                                    box.close(); root.aiVisible = false
+                                    if (!powerCards.count) root.openPower()
+                                    else {
+                                        root.activatePower(Math.max(0, powerCards.selected), false)
+                                        Qt.callLater(function() { if (root.supply) root.supply.showConnection() })
+                                    }
                                 }
                             }
                             CompactCheck { text: "退出时自动清理"; checked: box.draftAudit; onToggled: box.draftAudit = checked }

@@ -7,7 +7,7 @@
 #include "AuditStore.h"
 #include "AiCards.h"
 #include "PetController.h"
-#include "PowerController.h"
+#include "PowerCards.h"
 #include "TftpController.h"
 #include "SessionList.h"
 #include "SftpDialogs.h"
@@ -445,12 +445,12 @@ int main(int argc, char** argv) {
     SftpDialogs dialogs;
     serialctl::qt::TerminalShortcuts keys(settings);
     serialctl::qt::TftpController tftp;
-    serialctl::qt::PowerController power(&settings);
+    serialctl::qt::PowerCards power(&settings);
     using serialctl::qt::SerialSharing;
-    using serialctl::qt::PowerController;
-    QObject::connect(&sessions.sharing, &SerialSharing::powerMessage, &power, &PowerController::gateway);
-    QObject::connect(&sessions.sharing, &SerialSharing::stopped, &power, &PowerController::unshare);
-    QObject::connect(&power, &PowerController::gatewayReply, &sessions.sharing, &SerialSharing::powerReply);
+    using serialctl::qt::PowerCards;
+    QObject::connect(&sessions.sharing, &SerialSharing::powerMessage, &power, &PowerCards::gateway);
+    QObject::connect(&sessions.sharing, &SerialSharing::stopped, &power, &PowerCards::unshare);
+    QObject::connect(&power, &PowerCards::gatewayReply, &sessions.sharing, &SerialSharing::powerReply);
     serialctl::qt::PetController petController(data);
     serialctl::qt::AiCards ai(settings,petController);
     auto resolveAiCard = [&ai](const QJsonObject& args) -> serialctl::qt::AiController* {
@@ -459,10 +459,7 @@ int main(int argc, char** argv) {
         return ai.currentController();
     };
     mcp.setPowerContextProvider([&power] {
-        return QJsonObject{
-            {QStringLiteral("testUnlocked"), power.authorized()},
-            {QStringLiteral("selectedChannels"), power.selectedChannelsJson()}
-        };
+        return power.mcpPowerContext();
     });
     mcp.setUiStatusProvider([&settings] {
         return QJsonObject{
@@ -562,7 +559,7 @@ int main(int argc, char** argv) {
             return {{QStringLiteral("ok"), true}};
         }
         if (method == QStringLiteral("power.get")) {
-            return power.powerSnapshotForAi();
+            return power.powerSnapshotForAi(args);
         }
         if (method == QStringLiteral("ai.status")) {
             auto* card = resolveAiCard(args);
@@ -682,7 +679,7 @@ int main(int argc, char** argv) {
     engine.rootContext()->setContextProperty("aiCards", &ai);
     engine.rootContext()->setContextProperty("companion", &petController);
     engine.rootContext()->setContextProperty("tftp", &tftp);
-    engine.rootContext()->setContextProperty("powerController", &power);
+    engine.rootContext()->setContextProperty("powerCards", &power);
     engine.rootContext()->setContextProperty(QStringLiteral("sftpDialogs"), &dialogs);
     engine.rootContext()->setContextProperty(QStringLiteral("notebook"), &notebook);
     engine.addImageProvider("utility", new UtilityIcons);
