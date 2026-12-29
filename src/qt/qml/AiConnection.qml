@@ -10,7 +10,6 @@ Popup {
     width: 488; height: Math.min(parent.height - 16, form.implicitHeight + theme.dialogPadding * 2)
     modal: true; focus: true; padding: theme.dialogPadding
     closePolicy: authRetry ? Popup.CloseOnEscape : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
-    property bool forBuild: false
     property bool authRetry: false
     property string authMessage: ""
     property var assistantChat
@@ -84,7 +83,6 @@ Popup {
         authMessage = ""
     }
     function openForAuthRetry(reason) {
-        forBuild = assistantChat === aiCards.boardChat
         authRetry = true
         authMessage = reason || ""
         if (dialog.visible) {
@@ -101,7 +99,7 @@ Popup {
     onOpened: {
         assistantChat.refreshSavedConfigs()
         var p = assistantChat.profile
-        mode.index = forBuild ? 0 : (p.mode === undefined ? 0 : modeToCombo(p.mode))
+        mode.index = p.mode === undefined ? 0 : modeToCombo(p.mode)
         provider.index = Number(p.provider || 0)
         url.text = p.url || ""
         modelName.text = p.model || ""
@@ -121,7 +119,7 @@ Popup {
             authMessage = gateway ? "认证失败，请输入新的 API 密钥" : "SSH 认证失败，请输入新的密码"
         focusPrimaryField()
     }
-    onClosed: { sshPassword.text = ""; gatewaySecret.text = ""; forBuild = false; clearAuthRetry(); removal.close() }
+    onClosed: { sshPassword.text = ""; gatewaySecret.text = ""; clearAuthRetry(); removal.close() }
     function connectNow() {
         if (!connectButton.enabled || locked) return
         var profile = {mode: backendMode, provider: provider.index, cwd: gateway ? "" : path.text.trim(),
@@ -151,7 +149,7 @@ Popup {
             width: parent.width
             spacing: theme.dialogGap
             ConnectionChoice {
-                id: mode; enabled: !dialog.forBuild && !dialog.locked; label: "连接方式"; width: (parent.width - theme.dialogGap) / 2
+                id: mode; enabled: !dialog.locked; label: "连接方式"; width: (parent.width - theme.dialogGap) / 2
                 model: ["远程 SSH", "API 网关", "本地 CLI"]
                 input.onActivated: {
                     dialog.clearAuthRetry()

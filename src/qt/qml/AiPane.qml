@@ -29,8 +29,6 @@ Item {
         expandedDetails = next
         expandRevision += 1
     }
-    readonly property bool boardLocked: assistantChat===aiCards.boardChat &&
-        (boardTest.fullRun || boardTest.pending || !!boardTest.state.running)
     readonly property bool compact: width < 340
     readonly property bool acceptsFiles: assistantChat.connected && !assistantChat.busy && !assistantChat.loadingImages &&
         (assistantChat.profile.mode!==1 || !assistantChat.profile.provider)
@@ -116,7 +114,6 @@ Item {
     AiConnection { id: connection; assistantChat: page.assistantChat }
     function focusPrompt() { prompt.forceActiveFocus() }
     function openConnection() {
-        connection.forBuild=assistantChat===aiCards.boardChat
         connection.open()
     }
     function openAuthRetry(reason) {
@@ -167,7 +164,7 @@ Item {
     }
     function insertQuote(address,text) {
         if (assistantChat.busy) { statusPopup.show("请先停止当前任务，再附加选中的日志"); return }
-        root.boardVisible=root.powerVisible=false
+        root.powerVisible=false
         root.aiVisible=true
         let length=Math.min(text.length,16384)
         const last=text.charCodeAt(length-1)
@@ -393,7 +390,7 @@ Item {
             id: headActions; anchors.right: parent.right; spacing: page.compact ? 4 : 12
             Tool { width: 28; height: 28; glyph: 21; hint: "宠物设置"; onClicked: petOptions.present() }
             Tool { width: 28; height: 28; glyph: 8; toolbar: true; iconSize: 15; hint: "AI 连接设置"
-                enabled: !page.boardLocked && !assistantChat.busy
+                enabled: !assistantChat.busy
                 onClicked: page.openConnection() }
             Tool { width: 28; height: 28; glyph: 0; hint: "历史对话"; enabled: assistantChat.connected && !assistantChat.busy
                 opacity: enabled ? 1 : 0.45; onClicked: historyMenu.open()
@@ -661,12 +658,11 @@ Item {
                     layoutDirection: Qt.RightToLeft
                     Tool {
                         height: 28; primary: true; label: "重试连接"
-                        visible: !!assistantChat && assistantChat.canReconnect && !page.boardLocked
+                        visible: !!assistantChat && assistantChat.canReconnect
                         onClicked: assistantChat.reconnect()
                     }
                     Tool {
                         height: 28; selected: true; label: "修改连接设置"
-                        visible: !page.boardLocked
                         onClicked: page.openConnection()
                     }
                 }

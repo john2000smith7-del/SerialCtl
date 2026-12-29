@@ -6,7 +6,6 @@
 #include "TftpHost.h"
 #include "KeywordEndpoint.h"
 #include "DeviceEndpoint.h"
-#include "BoardEndpoint.h"
 #include "SharedSerialConnection.h"
 #include <ws2tcpip.h>
 #include "SshVault.h"
@@ -133,7 +132,6 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
     auto owner = std::make_shared<QueuedConnection>(std::move(transport));
     auto& connection = *owner;
     serialctl::qt::DeviceEndpoint device;
-    serialctl::qt::BoardEndpoint board;
     struct CancelKeywords { serialctl::qt::KeywordEndpoint& run; ~CancelKeywords() { run.cancel(); } } cancelKeywords{keywords};
     const bool serial = dynamic_cast<SerialConnection*>(connection.Transport()) != nullptr;
     const bool shared = dynamic_cast<SharedSerialConnection*>(connection.Transport()) != nullptr;
@@ -243,14 +241,12 @@ static int run(std::unique_ptr<IConnection> transport, bool cmd = false, SshLogi
             std::fflush(stderr);
             continue;
         }
-        if ((serial && length == wire::Share) || length == wire::Keyword || ((serial || shared) && length == wire::Board) || length == wire::Device) {
+        if ((serial && length == wire::Share) || length == wire::Keyword || length == wire::Device) {
             std::uint32_t size;
             if (std::fread(&size, sizeof size, 1, stdin) != 1 || !size || size > 1024 * 1024) return 2;
             std::string data(size, 0);
             if (std::fread(data.data(), 1, size, stdin) != size) return 2;
-            if (length == wire::Board) {
-                board.handle(Json::parse(data),connection,receive,notebook.running());
-            } else if (length == wire::Device) {
+            if (length == wire::Device) {
                 device.handle(Json::parse(data),owner,cmd ? 4 : login ? 0 : serial ? 1 : shared ? 3 : 2,
                               options,notebook.running(), writeStdout);
             } else if (length == wire::Keyword) {

@@ -295,7 +295,7 @@ Popup {
                                 checked: powerController.authorized
                                 nextCheckState: function() { return checked ? Qt.Checked : Qt.Unchecked }
                                 onClicked: {
-                                    box.close(); root.boardVisible = root.aiVisible = false; root.powerVisible = true
+                                    box.close(); root.aiVisible = false; root.powerVisible = true
                                     Qt.callLater(supply.showConnection)
                                 }
                             }

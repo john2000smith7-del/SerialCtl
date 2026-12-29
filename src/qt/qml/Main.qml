@@ -12,12 +12,6 @@ ApplicationWindow {
     }
     property bool discardOnClose: false
     onClosing: {
-        if (boardTest.fullRun) {
-            close.accepted = false
-            root.showBoard()
-            statusPopup.show("请先停止板卡测试并等待下电确认")
-            return
-        }
         if (notebook.dirty && !discardOnClose) {
             close.accepted = false
             confirm.openFor("")
@@ -115,23 +109,14 @@ ApplicationWindow {
     property real aiRatio: 0.5
     property bool powerCollapsed: false
     property real powerRatio: 0.5
-    property real boardRatio: 0.5
     readonly property bool liveMonitor: aiVisible || powerVisible
     readonly property bool sidebarCollapsed: aiVisible ? aiCollapsed : powerVisible ? powerCollapsed : collapsed
-    readonly property bool autoCollapse: !boardVisible && width < left.width + (liveMonitor ? 568 : 774)
+    readonly property bool autoCollapse: width < left.width + (liveMonitor ? 568 : 774)
     property bool leftCollapsed: false
     property int preferredWidth: 348
     property int preferredLeft: 178
-    property real progress: !boardVisible && (sidebarCollapsed || autoCollapse) ? 1 : 0
+    property real progress: (sidebarCollapsed || autoCollapse) ? 1 : 0
     readonly property TerminalSession terminalSession: sessions.current
-    property bool boardVisible: false
-    property bool boardVisited: false
-    property string boardAlias: ""
-    function showBoard() {
-        boardVisited=true
-        powerVisible=aiVisible=false
-        boardVisible=true
-    }
     property bool aiVisible: false
     readonly property var assistantPane: aiPanes.itemAt(aiCards.selected)
     onAiVisibleChanged: aiCards.setVisible(aiVisible)
@@ -157,8 +142,8 @@ ApplicationWindow {
                 statusPopup.show("AI 连接失败：" + message)
         }
     }
-    function openAi(forBoard) {
-        if (!aiCards.create(forBoard)) { statusPopup.show("最多同时打开 12 个 AI 卡片"); return }
+    function openAi() {
+        if (!aiCards.create()) { statusPopup.show("最多同时打开 12 个 AI 卡片"); return }
         activateAi(aiCards.selected,false)
         const owner=aiCards.current
         Qt.callLater(function() {
@@ -166,7 +151,7 @@ ApplicationWindow {
         })
     }
     function quoteAi(address,text) {
-        if (!aiCards.count && !aiCards.create(false)) return
+        if (!aiCards.count && !aiCards.create()) return
         activateAi(aiCards.selected,false)
         if (assistantPane) assistantPane.insertQuote(address,text)
     }
@@ -188,7 +173,7 @@ ApplicationWindow {
     }
     function activateAi(row,keyboard) {
         aiCards.select(row)
-        boardVisible=powerVisible=false
+        powerVisible=false
         aiVisible=true
         if (keyboard) sessionList.forceActiveFocus()
         else if (assistantPane) assistantPane.focusPrompt()
@@ -204,9 +189,9 @@ ApplicationWindow {
         }
     }
     property bool busy: terminalSession.connected || terminalSession.connecting
-    readonly property bool narrow: width < (updateReady ? 1000 : 840)
-    readonly property int expanded: boardVisible || liveMonitor ? Math.max(260,Math.min(width-left.width-308,
-        Math.round((width-left.width-48)*(boardVisible ? boardRatio : aiVisible ? aiRatio : powerRatio)))) :
+    readonly property bool narrow: width < (updateReady ? 920 : 760)
+    readonly property int expanded: liveMonitor ? Math.max(260,Math.min(width-left.width-308,
+        Math.round((width-left.width-48)*(aiVisible ? aiRatio : powerRatio)))) :
         Math.max(260, Math.min(preferredWidth, width-left.width-448))
     onProgressChanged: if (progress > 0 && notes.editing) root.focusTerminal()
     Behavior on progress {
@@ -234,11 +219,10 @@ ApplicationWindow {
         const view=activeTerminalView()
         const items=[]
         if (sessionList.visible && sessionList.cardCount) items.push(sessionList)
-        if (boardVisible) items.push(station)
-        else if (aiVisible && assistantPane) items.push(assistantPane)
+        if (aiVisible && assistantPane) items.push(assistantPane)
         else if (powerVisible) items.push(supply)
         if (view && view.visible && view.height>0) items.push(view)
-        if (sideContent.visible && sideContent.enabled && !boardVisible) items.push(sidePanel)
+        if (sideContent.visible && sideContent.enabled) items.push(sidePanel)
         if (!items.length) return
         let i=0
         for (let j=0;j<items.length;j++) {
@@ -260,19 +244,12 @@ ApplicationWindow {
         if (view && view.visible && view.enabled && view.height>0) view.forceActiveFocus()
     }
     function activateSession(index,keyboard) {
-        if (boardVisited && index===sessionList.cardCount-1) {
-            showBoard()
-            if (keyboard && sessionList.footerItem) {
-                sessionList.forceActiveFocus(); sessionList.reveal(sessionList.footerItem.boardItem)
-            }
-            return
-        }
         if (index >= sessionList.aiOffset) {
             activateAi(index-sessionList.aiOffset,keyboard)
             return
         }
         if (powerCard.open && index===sessionList.count) {
-            boardVisible=aiVisible=false
+            aiVisible=false
             powerVisible=true
             if (keyboard) {
                 sessionList.forceActiveFocus()
@@ -280,7 +257,6 @@ ApplicationWindow {
             } else supply.forceActiveFocus()
             return
         }
-        root.boardVisible=false
         root.aiVisible=false
         root.powerVisible=false
         sessions.select(index)
@@ -304,25 +280,19 @@ ApplicationWindow {
             anchors.centerIn: parent
             spacing: 8
             Repeater {
-                model: ["SSH", "串口", "Telnet", "CMD", "电源", "AI", "测试"]
+                model: ["SSH", "串口", "Telnet", "CMD", "电源", "AI"]
                 Tool {
                     toolbar: true
                     label: modelData
-                    glyph: [0,1,2,4,5,9,4][index]
+                    glyph: [0,1,2,4,5,9][index]
                     compact: root.narrow
                     width: compact ? 48 : implicitWidth
                     height: 36
-                    selected: index === 6 ? root.boardVisible : index === 5 ? root.aiVisible : index === 4 && (root.powerVisible || !!powerController.state.connected)
+                    selected: index === 5 ? root.aiVisible : index === 4 && (root.powerVisible || !!powerController.state.connected)
                     onClicked: {
-                        if (index===6) {
-                            if (root.boardVisible) root.boardVisible=false
-                            else root.showBoard()
-                            return
-                        }
                         if (index === 5) {
-                            root.openAi(false)
+                            root.openAi()
                         } else if (index === 4) {
-                            root.boardVisible=false
                             root.aiVisible = false
                             root.powerVisible = !root.powerVisible
                             if (!root.powerVisible) root.focusTerminal()
@@ -431,9 +401,8 @@ ApplicationWindow {
                                              root.powerVisible ? root.powerCard.live : root.busy
                 ink: live ? theme.danger : theme.muted
                 hint: live ? "断开" : "关闭"
-                enabled: root.aiVisible ? !!aiCards.current && !aiCards.current.busy && (!live || aiCards.current.connected) &&
-                    (aiCards.current!==aiCards.boardChat || (!boardTest.fullRun && !boardTest.pending && !boardTest.state.running)) :
-                    root.powerVisible ? !boardTest.fullRun && !!root.powerCard.close : sessions.selected >= 0
+                enabled: root.aiVisible ? !!aiCards.current && !aiCards.current.busy && (!live || aiCards.current.connected) :
+                    root.powerVisible ? !!root.powerCard.close : sessions.selected >= 0
                 onClicked: sessionMenu.header(root.aiVisible ? aiCards.current : terminalSession,
                                               live ? "disconnect" : "close",root.powerVisible,root.aiVisible)
             }
@@ -450,7 +419,7 @@ ApplicationWindow {
             ListView {
                 id: sessionList
                 readonly property int aiOffset: count + (root.powerCard.open ? 1 : 0)
-                readonly property int cardCount: aiOffset + aiCards.count + (root.boardVisited ? 1 : 0)
+                readonly property int cardCount: aiOffset + aiCards.count
                 function reveal(item) {
                     if (!item) return
                     const y=item.mapToItem(contentItem,0,0).y
@@ -461,7 +430,6 @@ ApplicationWindow {
                 Keys.onPressed: {
                     if (cardCount && (event.key===Qt.Key_Menu || (event.key===Qt.Key_F10 && event.modifiers===Qt.ShiftModifier))) {
                         event.accepted=true
-                        if (root.boardVisible) return
                         const target=root.aiVisible ? footerItem.railAt(aiCards.selected) : root.powerVisible ? footerItem.powerItem : currentItem
                         if (!event.isAutoRepeat && target)
                             sessionMenu.present(root.aiVisible ? aiCards.current : root.powerVisible ? null : sessions.current,
@@ -470,7 +438,7 @@ ApplicationWindow {
                     }
                     if (!cardCount || (event.modifiers & ~Qt.KeypadModifier)) return
                     const pageRows=Math.max(1,Math.floor((height+spacing)/(48+spacing))-1)
-                    let row=root.boardVisible ? cardCount-1 : root.aiVisible ? aiOffset+aiCards.selected : root.powerVisible ? count : sessions.selected
+                    let row=root.aiVisible ? aiOffset+aiCards.selected : root.powerVisible ? count : sessions.selected
                     switch (event.key) {
                     case Qt.Key_Up: --row; break
                     case Qt.Key_Down: ++row; break
@@ -501,10 +469,9 @@ ApplicationWindow {
                 readonly property real cardWidth: Math.max(0, width - (sessionScroll.shown ? 12 : 0))
                 footer: Column {
                     property alias powerItem: powerRail
-                    property alias boardItem: boardRail
                     function railAt(row) { return aiRail.itemAt(row) }
                     width: sessionList.cardWidth; spacing: 6
-                    topPadding: sessionList.count && (root.powerCard.open || aiCards.count || root.boardVisited) ? 6 : 0
+                    topPadding: sessionList.count && (root.powerCard.open || aiCards.count) ? 6 : 0
                     RoundedBox {
                         id: powerRail
                         objectName: "powerConnectionCard"
@@ -597,42 +564,12 @@ ApplicationWindow {
                             }
                         }
                     }
-                    RoundedBox {
-                        id: boardRail; visible: root.boardVisited; width: sessionList.cardWidth; height: 48; radius: theme.cardRadius
-                        color: root.boardVisible ? theme.accent : theme.raised
-                        borderWidth: root.boardVisible && sessionList.activeFocus ? 2 : 0; borderColor: theme.danger
-                        Icon { x: 10; y: 12; width: 24; height: width; glyph: 9; toolbar: true; white: root.boardVisible || theme.dark }
-                        Column {
-                            x: 40; y: 4; width: parent.width - 44
-                            Text { width: parent.width; text: root.boardAlias || "板卡测试"; elide: Text.ElideRight; font.family: uiFontFamily; font.pixelSize: 13; color: root.boardVisible ? "white" : theme.ink }
-                            Row {
-                                width: parent.width; spacing: 5
-                                Rectangle {
-                                    anchors.verticalCenter: parent.verticalCenter; width: 7; height: 7; radius: 3.5
-                                    color: boardTest.state.running
-                                           ? (root.boardVisible ? theme.statusOnlineOnAccent : theme.statusOnline)
-                                           : (root.boardVisible ? theme.statusOfflineOnAccent : theme.statusOffline)
-                                }
-                                Text { width: parent.width - 12; elide: Text.ElideRight; text: boardTest.state.running ? "工位运行中" : "测试工位";
-                                       font.family: uiFontFamily; font.pixelSize: 12; color: root.boardVisible ? "white" : theme.muted }
-                            }
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            acceptedButtons: Qt.LeftButton | Qt.RightButton
-                            onClicked: {
-                                if (mouse.button === Qt.RightButton)
-                                    sessionMenu.present(null, mapToItem(root.contentItem, mouse.x, mouse.y), false, true)
-                                else root.showBoard()
-                            }
-                        }
-                    }
                 }
                 delegate: RoundedBox {
                     width: sessionList.cardWidth
                     height: 48
                     radius: theme.cardRadius
-                    readonly property bool chosen: !root.boardVisible && !root.powerVisible && !root.aiVisible && index === sessions.selected
+                    readonly property bool chosen: !root.powerVisible && !root.aiVisible && index === sessions.selected
                     borderWidth: sessionList.activeFocus && chosen ? 2 : 0
                     borderColor: theme.danger
                     color: chosen ? theme.accent : theme.raised
@@ -743,7 +680,7 @@ ApplicationWindow {
                 readonly property bool live: sessions.busy || root.powerCard.live || aiCards.live
                 label: live ? "全部断开" : "全部关闭"
                 ink: live ? theme.danger : theme.muted
-                enabled: sessionList.cardCount > 0 && !boardTest.fullRun && (!root.powerCard.open || !!root.powerCard.close)
+                enabled: sessionList.cardCount > 0 && (!root.powerCard.open || !!root.powerCard.close)
                 onClicked: sessionMenu.header(null,"all")
             }
         }
@@ -760,11 +697,6 @@ ApplicationWindow {
     }
     RoundedBox {
         id: center
-        BoardPane {
-            id: station
-            visible: root.boardVisible
-            anchors.fill: parent; anchors.margins: 1
-        }
         Repeater {
             id: aiPanes
             model: aiCards
@@ -794,7 +726,7 @@ ApplicationWindow {
             id: terminalSurface
             parent: root.liveMonitor ? aiMonitor.viewport : center
             anchors.fill: parent
-            visible: !root.boardVisible && (!root.liveMonitor || aiMonitor.tab===0 && !!aiMonitor.pane)
+            visible: !root.liveMonitor || aiMonitor.tab===0 && !!aiMonitor.pane
             clip: true
             Image {
                 visible: theme.christmas && !root.liveMonitor
@@ -878,12 +810,11 @@ ApplicationWindow {
         y: sidePanel.y
         width: 12
         height: sidePanel.height
-        enabled: (root.boardVisible || !root.sidebarCollapsed) && root.progress === 0
+        enabled: !root.sidebarCollapsed && root.progress === 0
         cursorShape: Qt.SplitHCursor
         onPositionChanged: if (pressed) {
             const wanted=root.width-mapToItem(root.contentItem,mouse.x,0).x-18
-            if (root.boardVisible) root.boardRatio=Math.max(0.2,Math.min(0.8,wanted/(root.width-left.width-48)))
-            else if (root.aiVisible) root.aiRatio=Math.max(0.2,Math.min(0.8,wanted/(root.width-left.width-48)))
+            if (root.aiVisible) root.aiRatio=Math.max(0.2,Math.min(0.8,wanted/(root.width-left.width-48)))
             else if (root.powerVisible) root.powerRatio=Math.max(0.2,Math.min(0.8,wanted/(root.width-left.width-48)))
             else root.preferredWidth=Math.max(260,Math.min(650,wanted))
         }
@@ -891,7 +822,7 @@ ApplicationWindow {
     RoundedBox {
         id: sidePanel
         readonly property int terminalTab: root.terminalSession ? root.terminalSession.sidebarTab : 0
-        readonly property int tab: root.boardVisible ? 5 : root.liveMonitor ? -1 : terminalTab
+        readonly property int tab: root.liveMonitor ? -1 : terminalTab
         readonly property var transferJobs: {
             const jobs = []
             if (tab === 1) {
@@ -963,10 +894,9 @@ ApplicationWindow {
             height: parent.height - y - 16
             opacity: Math.max(0, 1 - root.progress * 3)
             visible: opacity > 0
-            enabled: root.boardVisible || !root.sidebarCollapsed
-            BoardEvidence { visible: root.boardVisible; anchors.fill: parent }
+            enabled: !root.sidebarCollapsed
             Row {
-                visible: !root.boardVisible && !root.liveMonitor
+                visible: !root.liveMonitor
                 spacing: 6
                 Repeater {
                     model: ["命令", "SFTP", "传输"]
@@ -1064,7 +994,6 @@ ApplicationWindow {
         Tool {
             x: root.aiVisible && root.progress === 0 ? parent.width - 52 : parent.width - 40
             y: root.aiVisible && root.progress === 0 ? 22 : 16
-            visible: !root.boardVisible
             glyph: 13
             hint: root.sidebarCollapsed ? "展开" : "收起"
             enabled: !root.autoCollapse

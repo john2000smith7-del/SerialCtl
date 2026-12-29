@@ -308,7 +308,6 @@ class McpController : public QObject {
         if (method == QStringLiteral("session.reconnect")) {
             auto* item = findSession(args.value(QStringLiteral("sessionId")).toString());
             if (!item) return {{QStringLiteral("error"), QStringLiteral("会话不存在")}};
-            if (item->boardOwned()) return {{QStringLiteral("error"), QStringLiteral("板卡测试正在占用该会话")}};
             if (item->connected() || item->connecting())
                 return {{QStringLiteral("ok"), true}, {QStringLiteral("sessionId"), ensureSessionId(item)},
                         {QStringLiteral("note"), QStringLiteral("会话已连接或正在连接")}};
@@ -318,7 +317,6 @@ class McpController : public QObject {
         if (method == QStringLiteral("session.disconnect")) {
             auto* item = findSession(args.value(QStringLiteral("sessionId")).toString());
             if (!item) return {{QStringLiteral("error"), QStringLiteral("会话不存在")}};
-            if (item->boardOwned()) return {{QStringLiteral("error"), QStringLiteral("板卡测试正在占用该会话")}};
             item->disconnectSession();
             return {{QStringLiteral("ok"), true}, {QStringLiteral("sessionId"), ensureSessionId(item)}};
         }

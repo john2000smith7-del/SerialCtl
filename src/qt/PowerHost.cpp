@@ -1,7 +1,6 @@
 // One power service per GUI lifetime. Only the existing service decides authorization.
 #include "PowerService.h"
 #include "PowerHostEntry.h"
-#include "BoardBridge.h"
 #include "PowerCycleBridge.h"
 #include "PowerSelfTest.h"
 #include "RemotePowerClient.h"
@@ -22,7 +21,6 @@ std::wstring wide(const std::string& value) {
 class PowerHost {
     std::weak_ptr<PowerCycleBridge> cycle_;
     PowerService local_;
-    board::Bridge board_;
     PowerSelfTest check_{local_};
     RemotePowerClient remote_;
     std::set<std::string> pending_;
@@ -61,10 +59,6 @@ class PowerHost {
         const auto op = request.at("type").get<std::string>();
         if (op == "poll") return;
         const bool card = op == "disconnect" && request.contains("cardRequest");
-        if (board_.hardware()) {
-            if (op=="stop" || (op=="output" && !request.value("enabled",true))) board_.cancel();
-            else throw std::runtime_error(u8"板卡测试占用电源，请先停止测试并等待下电确认");
-        }
         if (op == "unshare") { unshare(); return; }
         if (check_.running()) {
             if (card) throw std::runtime_error(u8"电源自检中，请先停止自检");
@@ -198,10 +192,6 @@ class PowerHost {
 
 public:
     Json handle(Json request) {
-        if (request.value("type","")=="boardWire") { board_.wire(request); return nullptr; }
-        if (request.value("type","")=="board")
-            return board_.handle(request,local_,!paired_ && !check_.running() && sharedId_.empty() &&
-                                 pending_.empty() && cycle_.expired());
         if (request.value("type","") == "cycleReply") {
             if (const auto active = cycle_.lock()) {
                 if (request.contains("audit")) local_.LogKeywordEvent(wide(request.at("audit")));
@@ -213,7 +203,6 @@ public:
             Json result;
             try {
                 if (!PowerService::ConnectionAvailable()) throw std::runtime_error(PowerService::ConnectionUnavailableMessage());
-                if (board_.hardware()) throw std::runtime_error(u8"板卡测试占用电源，请先停止测试并等待下电确认");
                 if (check_.running()) throw std::runtime_error(u8"电源自检中，请先停止自检");
                 const auto snapshot = state();
                 if (!snapshot.value("connected", false)) throw std::runtime_error(u8"电源未连接");

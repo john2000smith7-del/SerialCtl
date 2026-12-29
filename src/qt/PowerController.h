@@ -145,7 +145,6 @@ class PowerController : public QObject {
         outputUnknown_ = outputUnknown_ || cardLive() || !cardRequest_.isEmpty();
         cardRequest_.clear();
         cardOperation_.clear();
-        emit boardMessage({{"running",false},{"bound",false},{"notice",tr("测试组件已退出，请重连构建服务器")}});
         release(tr("电源组件已退出"),false);
         timer_.stop();
         inFlight_ = 0;
@@ -163,9 +162,7 @@ class PowerController : public QObject {
         const bool poll = msg["type"] == "poll";
         if (worker_.state() == QProcess::NotRunning) {
             if (poll) return;
-#ifdef SERIALCTL_QT_BOARD_FIXTURE
-            const auto exe = QCoreApplication::applicationDirPath() + "/serialctl-board-fixture.exe";
-#elif defined(SERIALCTL_QT_POWER_SIM)
+#ifdef SERIALCTL_QT_POWER_SIM
             const auto exe = QCoreApplication::applicationDirPath() + "/serialctl-power-sim.exe";
 #elif defined(SERIALCTL_QT_EMBEDDED_POWER_HOST)
             const auto exe = QCoreApplication::applicationFilePath();
@@ -192,7 +189,7 @@ class PowerController : public QObject {
             reset();
             return;
         }
-        if (msg["type"] == "boardWire" || msg["type"] == "board" || msg["type"] == "gateway" ||
+        if (msg["type"] == "gateway" ||
             msg["type"] == "cycleReply" || msg["type"] == "aiOutput" || msg["type"] == "aiAction") return;
         ++inFlight_;
         if (!poll) {
@@ -201,13 +198,6 @@ class PowerController : public QObject {
         }
     }
 public:
-    bool boardWire(QJsonObject msg) {
-        if (worker_.state()!=QProcess::Running || worker_.bytesToWrite()>2*1024*1024) return false;
-        msg["type"]="boardWire";
-        send(msg);
-        return true;
-    }
-    void sendBoard(QJsonObject msg) { msg["type"]="board"; send(msg); }
     explicit PowerController(QSettings* settings = nullptr) : settings_(settings) {
         if (settings_) cardAlias_ = settings_->value("cards/power").toString();
         loadPendingRecoveryMarker();
@@ -221,8 +211,6 @@ public:
             while (worker_.canReadLine()) {
                 const auto next = QJsonDocument::fromJson(worker_.readLine()).object();
                 if (next.contains("auditCleared")) { AuditStore::ack(worker_,next["auditCleared"].toBool()); continue; }
-                if (next.contains("boardWire")) { emit wireRequest(next["boardWire"].toObject()); continue; }
-                if (next.contains("board")) { emit boardMessage(next["board"].toObject()); continue; }
                 if (next.contains("cycle")) { cycle(next); continue; }
                 if (next.contains("aiReply")) {
                     const int seq = next["aiReply"].toInt();
@@ -691,7 +679,5 @@ signals:
     void changed();
     void cardError(QString message);
     void gatewayReply(QJsonObject reply);
-    void wireRequest(QJsonObject request);
-    void boardMessage(QJsonObject reply);
 };
 }

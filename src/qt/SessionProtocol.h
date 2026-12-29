@@ -19,7 +19,6 @@ constexpr std::uint32_t TraceStart = 0xfffffffc;
 constexpr std::uint32_t TraceStop = 0xfffffffd;
 constexpr std::uint32_t Share = 0xfffffffe; // local serial gateway request
 constexpr std::uint32_t ClearAudit = 0xffffffec;
-constexpr std::uint32_t Board = 0xffffffed; // single board run on the existing serial queue
 constexpr std::uint32_t Device = 0xffffffee; // a single authorized AI tool request
 constexpr std::uint32_t Keyword = 0xffffffef; // bound power-cycle observer
 constexpr std::uint32_t MaxDocument = 4 * 1024 * 1024;

@@ -181,21 +181,8 @@ QJsonObject TerminalSession::serialResource(const QString& id) const {
             {"operations",QJsonArray{"session.get","input","subscribe","unsubscribe","events"}}};
 }
 
-bool TerminalSession::boardRequest(const QJsonObject& msg) {
-    const auto run=msg["run"].toString();
-    const auto op=msg["op"].toString();
-    if (run.isEmpty() || !serial() || !connected_) return false;
-    if (op=="begin") {
-        if (running_ || transferring() || host_.bytesToWrite()>65536) return false;
-        boardRun_=run;
-    } else if (run!=boardRun_) return false;
-    if (sendFrame(protocol::Board,msg)) return true;
-    disconnectSession(); // An uncertain write must never be replayed after a reconnect.
-    return false;
-}
-
 bool TerminalSession::deviceRequest(const QJsonObject& message) {
-    return connected_ && !loginPending() && !running_ && boardRun_.isEmpty() && host_.bytesToWrite() <= 65536 && sendFrame(protocol::Device,message);
+    return connected_ && !loginPending() && !running_ && host_.bytesToWrite() <= 65536 && sendFrame(protocol::Device,message);
 }
 
 bool TerminalSession::keywordRequest(const QJsonObject& message) {
@@ -364,7 +351,6 @@ void TerminalSession::launch(QProcess& process, const QStringList& args) {
 void TerminalSession::finish(const QString& reason) {
     flushOutput();
     bootInterruptActive_ = false;
-    boardRun_.clear();
     verifying_ = false;
     poll_.stop();
     observe_.stop();
@@ -575,12 +561,7 @@ void TerminalSession::readStatus() {
     while (host_.canReadLine()) {
         const QByteArray line = host_.readLine().trimmed();
         if (line == "AUDIT OK" || line == "AUDIT ERROR") { AuditStore::ack(host_,line == "AUDIT OK"); continue; }
-        if (connected_ && line.startsWith("BOARD ")) {
-            auto msg=QJsonDocument::fromJson(line.mid(6)).object();
-            if (boardRun_.isEmpty() || msg["run"].toString()!=boardRun_) continue;
-            if (msg["released"].toBool()) boardRun_.clear();
-            emit boardMessage(msg);
-        } else if (connected_ && line.startsWith("DEVICE ")) {
+        if (connected_ && line.startsWith("DEVICE ")) {
             emit deviceMessage(QJsonDocument::fromJson(line.mid(7)).object());
         } else if (connected_ && line.startsWith("KEYWORD ")) {
             emit keywordMessage(QJsonDocument::fromJson(line.mid(8)).object());

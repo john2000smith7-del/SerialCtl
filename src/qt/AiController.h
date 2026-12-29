@@ -353,8 +353,6 @@ class AiController : public QAbstractListModel {
             return failUpload(tr("无法继续上传附件"));
 
     }
-    QByteArray joiningSecret_;
-    bool boardLinked_=false;
     QVariantList savedGateways_, savedSsh_;
     bool pendingSaveSecret_=false;
     QByteArray pendingSecret_;
@@ -404,12 +402,6 @@ class AiController : public QAbstractListModel {
             }
         }
         if (!secret.isEmpty()) secret.fill(QChar(0));
-    }
-    void clearBuildServer() {
-        joiningSecret_.fill(0);
-        joiningSecret_.clear();
-        if (boardLinked_ && buildServer) buildServer({});
-        boardLinked_=false;
     }
 
     void setActivity(pet::Activity activity) {
@@ -469,7 +461,6 @@ class AiController : public QAbstractListModel {
         emit remoteGitUpdated();
         clearUpload();
         clearPendingSecret();
-        clearBuildServer();
         if (!failed) {
             connectionError_.clear();
             clearRetrySecret();
@@ -973,13 +964,6 @@ class AiController : public QAbstractListModel {
         }
         if (kind=="status") { status_=message; emit changed(); return; }
         if (kind=="ready") {
-            if (buildServer && profile_["mode"].toInt()==1) {
-                buildServer({{"host",profile_["host"].toString()},{"port",profile_.value("port",22).toInt()},
-                             {"user",profile_["user"].toString()},{"secret",QString::fromUtf8(joiningSecret_)}});
-                boardLinked_=true;
-                joiningSecret_.fill(0);
-                joiningSecret_.clear();
-            }
             recent_.load(profile_);
             ready_=true;
             setModels(event);
@@ -1491,7 +1475,6 @@ public:
         std::function<TerminalSession*(const QString&)> sessionById;
         std::function<QJsonArray(TerminalSession*)> connectedSessions;
     } hostHooks;
-    std::function<void(QJsonObject)> buildServer;
     WorkspacePractices practices;
     TerminalSession* monitorTarget() const { return monitorTarget_; }
     void setMonitorTarget(TerminalSession* target) {
@@ -2139,7 +2122,6 @@ public:
         active_=true;
         startAiHost(worker_);
         auto msg=QJsonObject::fromVariantMap(profile_);
-        if (buildServer && profile_["mode"].toInt()==1) joiningSecret_=secret.toUtf8();
         if (!secret.isEmpty() && (mode==0 || mode==1)) {
             retrySecret_ = secret.toUtf8();
             pendingSaveOnRetry_ = saveSecret;
@@ -2183,7 +2165,6 @@ public:
         saveCurrentHistorySnapshot();
         clearUpload();
         clearPendingSecret();
-        clearBuildServer();
         terminal_.release();
         workspace_.release();
         activeLocalFolder_.clear();

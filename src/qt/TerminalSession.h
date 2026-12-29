@@ -56,7 +56,7 @@ public:
 
     QVariantList files() const { return files_; }
     QVariantMap transfer() const { return transfer_; }
-    bool transferring() const { return !boardRun_.isEmpty() || transfer_.value("busy").toBool(); }
+    bool transferring() const { return transfer_.value("busy").toBool(); }
     Q_INVOKABLE void transferAction(QString op, QString path = {}, int mode = 0, bool receive = false, qint64 length = 0);
     QVariantMap sftp() const { return sftp_; }
     bool sftpAvailable() const;
@@ -115,7 +115,6 @@ public:
     QString customAlias() const { return customAlias_; }
     void setCustomAlias(const QString& alias) { customAlias_ = alias; }
     QString cardStamp() const;
-    bool boardOwned() const { return !boardRun_.isEmpty(); }
     bool canReconnect() const { return !connecting_ && !connected_ && host_.state()==QProcess::NotRunning; }
     bool cardTransfer() const;
     void retire();
@@ -129,7 +128,6 @@ public:
     }
     void resize(int columns, int rows);
     void send(const QByteArray& data);
-    bool boardRequest(const QJsonObject& message);
     bool deviceRequest(const QJsonObject& message);
     bool keywordRequest(const QJsonObject& message);
     void sendText(const QByteArray& utf8, bool bracketed = false);
@@ -161,7 +159,6 @@ public:
 
 signals:
     void sidebarTabChanged();
-    void boardMessage(QJsonObject message);
     void deviceMessage(QJsonObject message);
     void keywordMessage(QJsonObject message);
     void shareMessage(const QJsonObject& message);
@@ -187,7 +184,6 @@ private:
     const QString cardId_=QUuid::createUuid().toString(QUuid::WithoutBraces);
     QQueue<bool> pendingSftp_;
     quint64 connectionEpoch_=0, transferEpoch_=0;
-    QString boardRun_;
     QVariantMap transfer_, sftp_;
     QTimer poll_, observe_;
     QString projectKey_;

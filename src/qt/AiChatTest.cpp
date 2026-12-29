@@ -302,7 +302,7 @@ int main(int argc,char** argv) {
             auto* ctrl = qobject_cast<AiController*>(card);
             activeDuringAuthFailed = !ctrl || ctrl->active();
         });
-        CHECK(cards.create(false));
+        CHECK(cards.create());
         auto* one=qobject_cast<AiController*>(cards.current());
         CHECK(cards.indexOf(one) == 0);
         // Bad credential must trigger authFailed AFTER worker finishes (!active) so retry works on the same card.
@@ -313,7 +313,7 @@ int main(int argc,char** argv) {
         authFailedCard = nullptr;
         authFailedMsg.clear();
         one->open(profile,"loopback-only");
-        CHECK(cards.create(false));
+        CHECK(cards.create());
         auto* two=qobject_cast<AiController*>(cards.current());
         CHECK(one!=two && cards.count()==2);
         two->open(profile,"loopback-only");
@@ -338,15 +338,6 @@ int main(int argc,char** argv) {
         cards.select(1);
         CHECK(cards.cardAction(one,stamp(one),"close",{}).isEmpty());
         CHECK(waitFor([&]{return cards.count()==1;}) && cards.current()==two && two->connected());
-        bool locked=true;
-        cards.boardLocked=[&]{return locked;};
-        CHECK(cards.create(true));
-        const auto board=cards.current();
-        CHECK(board==cards.boardChat() && board!=two && !cards.cardInfo(board).value("close").toBool());
-        CHECK(cards.create(true) && cards.count()==2 && cards.current()==board);
-        locked=false;
-        CHECK(cards.cardAction(board,stamp(board),"close",{}).isEmpty());
-        CHECK(!cards.boardChat() && cards.count()==1 && cards.current()==two);
         cards.groupAction(true);
         CHECK(waitFor([&]{return !two->active();}) && cards.count()==1);
         CHECK(two->canReconnect() && cards.cardInfo(two).value("reconnect").toBool());
@@ -356,7 +347,7 @@ int main(int argc,char** argv) {
         CHECK(authFailedCard == two && !authFailedMsg.isEmpty() && !two->active());
         cards.groupAction(false);
         CHECK(cards.count()==0);
-        qInfo()<<"PASS concurrent AI helpers, isolated rows, shared history, unread, stale action, auth retry/reconnect, and board-card guards";
+        qInfo()<<"PASS concurrent AI helpers, isolated rows, shared history, unread, stale action, and auth retry/reconnect";
         return 0;
     }
     ai.open({{"url",QString("http://127.0.0.1:%1/v1").arg(port)},{"mode",0}},"loopback-only");
@@ -675,7 +666,7 @@ int main(int argc,char** argv) {
         QString failedSignalMsg;
         QObject::connect(&cards, &serialctl::qt::AiCards::connectionFailed, &cards,
                          [&](QObject*, const QString& msg) { failedSignalMsg = msg; });
-        CHECK(cards.create(false));
+        CHECK(cards.create());
         auto* cardChat = cards.currentController();
         CHECK(cardChat != nullptr);
         cardChat->open({{"url", QString("http://127.0.0.1:%1/v1").arg(flaky.serverPort())}, {"mode", 0}},

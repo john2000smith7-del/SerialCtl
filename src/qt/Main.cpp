@@ -8,7 +8,6 @@
 #include "AiCards.h"
 #include "PetController.h"
 #include "PowerController.h"
-#include "BoardController.h"
 #include "TftpController.h"
 #include "SessionList.h"
 #include "SftpDialogs.h"
@@ -453,10 +452,7 @@ int main(int argc, char** argv) {
     QObject::connect(&sessions.sharing, &SerialSharing::stopped, &power, &PowerController::unshare);
     QObject::connect(&power, &PowerController::gatewayReply, &sessions.sharing, &SerialSharing::powerReply);
     serialctl::qt::PetController petController(data);
-    serialctl::qt::BoardController board(power,sessions,tftp);
     serialctl::qt::AiCards ai(settings,petController);
-    ai.bindBoard=[&board](QJsonObject msg){ board.server(msg); };
-    ai.boardLocked=[&board]{ return board.fullRun() || board.pending() || board.state().value("running").toBool(); };
     auto resolveAiCard = [&ai](const QJsonObject& args) -> serialctl::qt::AiController* {
         if (args.contains(QStringLiteral("cardIndex")))
             return ai.cardAt(args.value(QStringLiteral("cardIndex")).toInt(-1));
@@ -655,7 +651,6 @@ int main(int argc, char** argv) {
     updates.idle=[&] {
         return !QApplication::activeModalWidget() && !QWidget::mouseGrabber() && !GetCapture() &&
             sessions.updateIdle(true) && !ai.count() && !gitChanges.busy() && power.updateIdle() &&
-            !board.fullRun() && !board.pending() && !board.state()["running"].toBool() &&
             tftp.updateIdle() && !notebook.dirty()
 #ifdef SERIALCTL_QT_OFFLINE_VOICE
             && !voice.busy()
@@ -685,7 +680,6 @@ int main(int argc, char** argv) {
     engine.rootContext()->setContextProperty("operationAudit", &audit);
     engine.rootContext()->setContextProperty("mcpService", &mcp);
     engine.rootContext()->setContextProperty("aiCards", &ai);
-    engine.rootContext()->setContextProperty("boardTest", &board);
     engine.rootContext()->setContextProperty("companion", &petController);
     engine.rootContext()->setContextProperty("tftp", &tftp);
     engine.rootContext()->setContextProperty("powerController", &power);

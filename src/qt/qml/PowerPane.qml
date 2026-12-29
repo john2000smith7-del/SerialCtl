@@ -478,7 +478,6 @@ Item {
             Tool {
                 anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
                 visible: unlocked; label: "关闭 Test"; selected: true; ink: theme.danger
-                enabled: !boardTest.fullRun
                 onClicked: { editing = false; powerController.submit({ type: "lock" }) }
             }
             Row {
@@ -553,7 +552,7 @@ Item {
             label: connected || powerController.remote ? "断开" : "连接"
             primary: !connected && !powerController.remote
             selected: connected || powerController.remote
-            enabled: !boardTest.fullRun && !powerController.card.changing && (!powerController.pending || connected)
+            enabled: !powerController.card.changing && (!powerController.pending || connected)
             onClicked: connected || powerController.remote ? pane.submit({ type: "disconnect" }) : pane.showConnection()
         }
     }

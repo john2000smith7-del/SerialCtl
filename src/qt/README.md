@@ -101,16 +101,6 @@ AI 页右栏默认显示“修改”。“本轮”仅显示最近一轮的文�
 
 qt_ai_loopback 用本地 HTTP 测试服务和两个 Telnet 回环端点验证流式中文回复、会话隔离、取消、敏感配置排除、默认拒绝、只读拒写、目标隔离、屏幕与增量观察、停止和断线撤权。另在临时目录验证越界读取拒绝、只读拒写、写入回读、命令授权和撤权。
 
-## 板卡测试工位
-
-从“测试”进入工位，使用远程 SSH AI 的同一连接配置。只在 SSH 验证通过后通过私有管道绑定构建服务器，断开即清除。当前支持原版的前三项独立操作，分别为环境检查、检出源码、编译与生成测试项。检出和编译将使用远端资源，运行前请核对地址和版本。可编辑本次分析提示词，查看测试卡片和记录。暂停在安全边界生效，取消等待远程任务收尾。切换页面保留当前运行和选择的串口。
-
-“完整测试”使用原 BoardSmokeTest 的七道工序，涉及上电、固件烧录、重启和下电。仅在有授权的测试板和受控网络中使用。先连接板卡串口，在电源面板解锁本机独立模式电源并保存通道参数，确认输出关闭。停止普通 TFTP 服务和电源共享。选择板卡串口、对应通道与板卡可访问的网卡，复核仓库、版本、电压、电流和接线后确认。当前流程使用只读 TFTP 和 UDP 69。
-
-运行中切换页面或其他会话不会改变目标。独占期间阻止手动输入、命令笔记和普通文件传输。断线会取消任务，重新连接后需重新选择。停止后请等待下电回读。出现“下电未确认”或电源进程异常时，请直接核查设备输出。
-
-Windows 启用测试时 qt_board_loopback 在临时目录用离线 Plink 模拟构建服务器，不访问外部仓库、不操作硬件。配置 CMake 时如已有 SERIALCTL_TEST_PASSWORD 且 Python 提供 websockets.asyncio.server，可再运行 qt_board_flow。该测试使用本机回环端口 7000、模拟电源和模拟共享串口，替代 SFTP 下载和 TFTP 服务，覆盖七道工序、输入隔离、串口释放及断线重连后的下电状态。模拟程序仅供测试，不能随安装包交付。
-
 ## IT6332A 电源
 
 工具栏的电源页使用独立 serialctl-power.exe 复用 PowerService 与 RemotePowerClient。每次启动默认锁定。输入原本机 Test 密码并确认后仍需手动连接，支持 RS232 和远程 IPv4 配对。保留当前后端禁用 USB 的行为。关闭 Test 撤销授权并断开通信，不能据此推断实际输出已关闭。退出前应核对设备状态。
@@ -244,11 +234,9 @@ cmake --build build/qt
   x86_64-w64-mingw32-g++ -static -std=c++17 -D_WIN32_WINNT=0x0601 \
     -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN \
     -Ipower -Ilogging -Inetwork -I../third_party/json -Iapp -Iconnections -Iplatform -Iterminal \
-    -Iupdate -Itftp -Isftp app/BoardSmokeTest.cpp update/UpdateManifest.cpp ../build/qt/tftp32.o \
-    connections/{QueuedConnection,PasswordPipe,PuttyHostKey}.cpp sftp/{SftpClient,SftpModel}.cpp tftp/{TftpFileSource,TftpServer}.cpp \
     qt/PowerHost.cpp power/{PowerService,RemotePowerClient,PowerKeywordRun}.cpp \
     logging/{SessionLogger,OperationAuditLogger}.cpp network/{WebSocket,GatewayClient,ApiServer}.cpp \
-    connections/{NetworkConnect,ChildProcess}.cpp -lws2_32 -lshell32 -ladvapi32 -lole32 -lcrypt32 \
+    connections/{NetworkConnect,ChildProcess}.cpp -lws2_32 -lshell32 -ladvapi32 -lcrypt32 \
     -o ../build/qt/serialctl-power.exe
   x86_64-w64-mingw32-g++ -static -std=c++17 -D_WIN32_WINNT=0x0601 \
     -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN \

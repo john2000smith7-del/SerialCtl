@@ -11,7 +11,6 @@ class AiCards : public QAbstractListModel {
     Q_PROPERTY(int count READ count NOTIFY changed)
     Q_PROPERTY(int selected READ selected NOTIFY changed)
     Q_PROPERTY(QObject* current READ current NOTIFY changed)
-    Q_PROPERTY(QObject* boardChat READ boardChat NOTIFY changed)
     Q_PROPERTY(bool live READ live NOTIFY changed)
 
     struct Card {
@@ -26,7 +25,6 @@ class AiCards : public QAbstractListModel {
     QSettings& settings_;
     PetController& pet_;
     AiController* current_=nullptr;
-    AiController* board_=nullptr;
     unsigned sequence_=0;
     bool visible_=false;
 
@@ -35,7 +33,6 @@ class AiCards : public QAbstractListModel {
         return -1;
     }
     QString address(const Card& card) const {
-        if (card.chat==board_) return tr("构建服务器");
         const auto profile=card.chat->profile();
         if (!card.chat->connectionEpoch()) return card.id==1 ? tr("AI") : tr("AI · %1").arg(card.id);
         if (profile.value("mode").toInt()==1) return profile.value("user").toString()+"@"+profile.value("host").toString();
@@ -44,11 +41,9 @@ class AiCards : public QAbstractListModel {
         return endpoint.host().isEmpty() ? tr("API 网关") : endpoint.host();
     }
     bool available(const Card& card) const {
-        return !card.closePending && !card.chat->busy() && (!card.chat->active() || card.chat->connected()) &&
-               (card.chat!=board_ || !boardLocked || !boardLocked());
+        return !card.closePending && !card.chat->busy() && (!card.chat->active() || card.chat->connected());
     }
     QString identity(const Card& card) const {
-        if (card.chat==board_) return QStringLiteral("board-build");
         const auto thread=card.chat->cardThread();
         const auto profile=card.chat->profile();
         if (thread.isEmpty()) return {};
@@ -70,7 +65,6 @@ class AiCards : public QAbstractListModel {
         auto* chat=items_[row].chat;
         const bool current=chat==current_;
         if (current) { current_=nullptr; chat->drivePet(false); }
-        if (chat==board_) board_=nullptr;
         beginRemoveRows({},row,row);
         items_.removeAt(row);
         endRemoveRows();
@@ -100,8 +94,6 @@ class AiCards : public QAbstractListModel {
 
 public:
     enum Role { Chat=Qt::UserRole, Title, Caption, Alert };
-    std::function<void(QJsonObject)> bindBoard;
-    std::function<bool()> boardLocked;
     AiController::HostHooks hostHooks;
     void setHostHooks(AiController::HostHooks hooks) {
         hostHooks = std::move(hooks);
@@ -127,7 +119,6 @@ public:
     int count() const { return items_.size(); }
     int selected() const { return rowFor(current_); }
     QObject* current() const { return current_; }
-    QObject* boardChat() const { return board_; }
     bool live() const {
         return std::any_of(items_.cbegin(),items_.cend(),[](const Card& c){ return c.chat->active(); });
     }
@@ -152,8 +143,7 @@ public:
         default: return {};
         }
     }
-    Q_INVOKABLE bool create(bool board) {
-        if (board && board_) { select(rowFor(board_)); return true; }
+    Q_INVOKABLE bool create() {
         if (count()>=12) return false;
         auto* chat=new AiController(settings_,pet_);
         chat->setParent(this);
@@ -165,10 +155,6 @@ public:
         connect(chat,&AiController::liveMonitorRequested,this,[this,chat]{ emit liveMonitorRequested(chat); });
         connect(chat,&AiController::authFailed,this,[this,chat](const QString& message){ emit authFailed(chat,message); });
         connect(chat,&AiController::connectionFailed,this,[this,chat](const QString& message){ emit connectionFailed(chat,message); });
-        if (board) {
-            board_=chat;
-            chat->buildServer=[this](QJsonObject profile){ if (bindBoard) bindBoard(std::move(profile)); };
-        }
         const int row=count();
         beginInsertRows({},row,row);
         items_.append({chat,++sequence_});

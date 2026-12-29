@@ -337,9 +337,9 @@ QString SessionList::alias(TerminalSession* item) const {
 QVariantMap SessionList::cardInfo(QObject* target) const {
     auto* item=qobject_cast<TerminalSession*>(target);
     if (!item || !items_.contains(item)) return {};
-    const bool available=!item->boardOwned() && !item->connecting();
+    const bool available=!item->connecting();
     return {{"stamp",item->cardStamp()},{"alias",alias(item)},{"address",item->address()},
-            {"close",available},{"disconnect",!item->boardOwned() && (item->connected() || item->connecting())},
+            {"close",available},{"disconnect",item->connected() || item->connecting()},
             {"reconnect",available && item->canReconnect()},{"rename",available},
             {"transfer",item->cardTransfer()}};
 }
@@ -392,7 +392,6 @@ QString SessionList::groupAction(QString stamp,bool confirmed,bool disconnectOnl
     if (stamp.isEmpty() || stamp!=info.value("stamp").toString())
         return tr("连接或传输已变化，请重试");
     if (info.value("transfer").toBool() && !confirmed) return tr("需要确认中断传输");
-    for (auto* item:items_) if (item->boardOwned()) return tr("板卡测试正在使用串口");
     if (disconnectOnly) disconnectAll();
     else closeAll();
     return {};
