@@ -20,6 +20,8 @@ struct TftpDirectoryEntry {
     std::string name;
     uint64_t size = 0;
     bool sizeKnown = false;
+    std::string modified;
+    uint64_t modifiedSortKey = 0;
 };
 
 class LocalTftpFileSource {

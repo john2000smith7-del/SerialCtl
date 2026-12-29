@@ -35,7 +35,20 @@ struct PendingStage {
 };
 }
 
+StartupUpdate::StartupUpdate(QObject* parent) : QObject(parent) {
+    periodicTimer_.setSingleShot(true);
+    connect(&periodicTimer_, &QTimer::timeout, this, [this] {
+        if (cancel_.load() || ready() || worker_.joinable() || executable_.empty()) return;
+        if (!QFileInfo(QString::fromStdWString((executable_.parent_path() / L"update.ini").wstring())).isFile()) {
+            scheduleNextCheck();
+            return;
+        }
+        launchCheck(/*withInitialJitter=*/false);
+    });
+}
+
 StartupUpdate::~StartupUpdate() {
+    periodicTimer_.stop();
     {
         std::lock_guard<std::mutex> lock(mutex_);
         cancel_=true;
@@ -45,24 +58,51 @@ StartupUpdate::~StartupUpdate() {
     discard();
 }
 
+void StartupUpdate::setPeriodicIntervalMsForTest(int intervalMs, bool disableInitialJitter) {
+    if (intervalMs > 0) periodicIntervalMs_ = intervalMs;
+    initialJitterEnabled_ = !disableInitialJitter;
+}
+
 void StartupUpdate::discard() {
     removeStage(stage_);
     stage_.clear();
 }
 
+void StartupUpdate::scheduleNextCheck() {
+    if (!started_ || cancel_.load() || ready() || periodicIntervalMs_ <= 0) return;
+    periodicTimer_.start(periodicIntervalMs_);
+}
+
 void StartupUpdate::start(std::filesystem::path executable,std::string version) {
-    if (worker_.joinable() || _wcsicmp(executable.filename().c_str(),L"serialctl.exe")!=0 ||
+    if (started_ || worker_.joinable() || _wcsicmp(executable.filename().c_str(),L"serialctl.exe")!=0 ||
         !QFileInfo(QString::fromStdWString((executable.parent_path()/L"update.ini").wstring())).isFile()) return;
+    started_=true;
+    executable_=std::move(executable);
     version_=std::move(version);
+    launchCheck(/*withInitialJitter=*/true);
+}
+
+void StartupUpdate::launchCheck(bool withInitialJitter) {
+    if (cancel_.load() || ready() || worker_.joinable() || executable_.empty()) return;
+    periodicTimer_.stop();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        answer_.reset();
+    }
+    const bool applyJitter = withInitialJitter && initialJitterEnabled_;
     try {
-        worker_=std::thread([this, executable=std::move(executable)] {
-            const auto delay=std::chrono::milliseconds(GetTickCount64()%15001);
-            {
+        worker_=std::thread([this, executable=executable_, applyJitter] {
+            if (applyJitter) {
+                const auto delay=std::chrono::milliseconds(GetTickCount64()%15001);
                 std::unique_lock<std::mutex> lock(mutex_);
                 if (condition_.wait_for(lock,delay,[this]{return cancel_.load();})) return;
             }
             update::UpdateCallbacks callbacks;
             callbacks.confirm=[this](const std::string& next) {
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    answer_.reset();
+                }
                 QMetaObject::invokeMethod(this,[this, next=QString::fromStdString(next)] {
                     auto* prompt=new QMessageBox(QMessageBox::Question,tr("SerialCtl 更新"),
                         tr("发现新版本 %1。是否下载？").arg(next),QMessageBox::Yes | QMessageBox::No);
@@ -88,14 +128,19 @@ void StartupUpdate::start(std::filesystem::path executable,std::string version) 
             auto pending=std::make_shared<PendingStage>();
             pending->path.swap(result.stagingDirectory);
             QMetaObject::invokeMethod(this,[this,pending,status=result.status,message=std::move(result.message)] {
+                if (worker_.joinable()) worker_.join();
                 if (status==update::UpdateStatus::Ready) {
                     stage_.swap(pending->path);
                     emit changed();
-                } else if (status==update::UpdateStatus::Failed) emit notice(QString::fromStdWString(message));
+                } else {
+                    if (status==update::UpdateStatus::Failed) emit notice(QString::fromStdWString(message));
+                    if (status!=update::UpdateStatus::Disabled) scheduleNextCheck();
+                }
             },Qt::QueuedConnection);
         });
     } catch (const std::exception&) {
         emit notice(tr("无法启动自动更新检查"));
+        scheduleNextCheck();
     }
 }
 
@@ -108,6 +153,7 @@ void StartupUpdate::install() {
     if (beforeInstall) beforeInstall();
     std::wstring error;
     if (update::LaunchUpdateWorker(stage_,version_,error)) {
+        periodicTimer_.stop();
         stage_.clear();
         QCoreApplication::quit();
         return;
@@ -115,5 +161,6 @@ void StartupUpdate::install() {
     discard();
     emit changed();
     emit notice(tr("更新安装未启动：%1").arg(QString::fromStdWString(error)));
+    scheduleNextCheck();
 }
 }

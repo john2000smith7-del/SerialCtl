@@ -43,14 +43,14 @@ struct RegisterCard {
             for (int bit=0;bit<32;++bit) if (cell(bit).contains(point)) return bit;
         return -1;
     }
-    void paint(QPainter& p,std::uint32_t value,bool dark) const {
+    void paint(QPainter& p,std::uint32_t value,bool dark,bool warmKhaki = false) const {
         if (!columns) return;
         p.save();
         p.setRenderHint(QPainter::Antialiasing);
-        const QColor ink(dark ? "#f5f5f7" : "#25352e");
-        const QColor muted(dark ? "#b5b5bc" : "#55675f");
-        p.setPen(QColor(dark ? "#505054" : "#d6dcd6"));
-        p.setBrush(QColor(dark ? "#202023" : "#ffffff"));
+        const QColor ink(dark ? "#f5f5f7" : warmKhaki ? "#25352e" : "#1d1d1f");
+        const QColor muted(dark ? "#b5b5bc" : warmKhaki ? "#4e5f56" : "#5b6069");
+        p.setPen(QColor(dark ? "#505054" : warmKhaki ? "#d0c6b2" : "#cfd4dc"));
+        p.setBrush(QColor(dark ? "#202023" : warmKhaki ? "#f2ebdc" : "#f0f1f4"));
         p.drawRoundedRect(bounds,10,10);
         const QString mono = QCoreApplication::instance() ? QCoreApplication::instance()->property("serialctlMonoFont").toString() : QString();
         QFont font(!mono.isEmpty() ? mono : QStringLiteral("Consolas"));
@@ -67,7 +67,7 @@ struct RegisterCard {
         p.setPen(muted);
         if (columns==2) p.drawText(title,Qt::AlignRight|Qt::AlignVCenter,QStringLiteral("32 位"));
         p.setPen(Qt::NoPen);
-        p.setBrush(QColor(dark ? "#303033" : "#f2f4ef"));
+        p.setBrush(QColor(dark ? "#303033" : warmKhaki ? "#e5decb" : "#e2e5eb"));
         for (int i=0;i<4;++i) p.drawRoundedRect(group(i),6,6);
         font.setPixelSize(12);
         p.setFont(font);

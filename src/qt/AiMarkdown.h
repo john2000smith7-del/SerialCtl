@@ -52,22 +52,22 @@ class AiMarkdown : public QObject {
         }
         if (christmas) {
             return {
-                QStringLiteral("#25352e"), QStringLiteral("#52635a"), QStringLiteral("#235a47"),
-                QStringLiteral("#d8d1c2"), QStringLiteral("#f2ece0"), QStringLiteral("#e8e0cf"),
-                QStringLiteral("#ebe3d3"), QStringLiteral("#1c4e3d"), QStringLiteral("#f5efe2"),
-                QStringLiteral("#ece5d5"), QStringLiteral("#7b2cbf"), QStringLiteral("#1d6f42"),
-                QStringLiteral("#b45309"), QStringLiteral("#78857d"), QStringLiteral("#16588c"),
-                QStringLiteral("#f7e59b"), QStringLiteral("#e7dfd0"), QStringLiteral("#a86900"),
+                QStringLiteral("#25352e"), QStringLiteral("#4e5f56"), QStringLiteral("#235a47"),
+                QStringLiteral("#d0c6b2"), QStringLiteral("#e8e0ce"), QStringLiteral("#dfd6c2"),
+                QStringLiteral("#e5dcc9"), QStringLiteral("#1c4e3d"), QStringLiteral("#ebe3d2"),
+                QStringLiteral("#e4dbc7"), QStringLiteral("#7b2cbf"), QStringLiteral("#1d6f42"),
+                QStringLiteral("#b45309"), QStringLiteral("#6a7970"), QStringLiteral("#16588c"),
+                QStringLiteral("#eedb8d"), QStringLiteral("#dfd6c2"), QStringLiteral("#a86900"),
                 QStringLiteral("#a63844"), QStringLiteral("#197c48")
             };
         }
         return {
-            QStringLiteral("#1d1d1f"), QStringLiteral("#6e6e73"), QStringLiteral("#1f4fd8"),
-            QStringLiteral("#dcdce2"), QStringLiteral("#f3f4f7"), QStringLiteral("#eaecf1"),
-            QStringLiteral("#eceef3"), QStringLiteral("#1d44b8"), QStringLiteral("#f4f6fa"),
-            QStringLiteral("#eef0f5"), QStringLiteral("#7c2ae8"), QStringLiteral("#16794b"),
-            QStringLiteral("#b45309"), QStringLiteral("#7d8590"), QStringLiteral("#0f5ea8"),
-            QStringLiteral("#fff1a8"), QStringLiteral("#e9ebf0"), QStringLiteral("#b45309"),
+            QStringLiteral("#1d1d1f"), QStringLiteral("#5b6069"), QStringLiteral("#1f4fd8"),
+            QStringLiteral("#cfd4dc"), QStringLiteral("#e6e9ef"), QStringLiteral("#dde1e9"),
+            QStringLiteral("#e2e5ec"), QStringLiteral("#1d44b8"), QStringLiteral("#e9ecf1"),
+            QStringLiteral("#e3e6ed"), QStringLiteral("#7c2ae8"), QStringLiteral("#16794b"),
+            QStringLiteral("#b45309"), QStringLiteral("#68707a"), QStringLiteral("#0f5ea8"),
+            QStringLiteral("#f2e39a"), QStringLiteral("#dde1e9"), QStringLiteral("#b45309"),
             QStringLiteral("#cc2929"), QStringLiteral("#16794b")
         };
     }

@@ -195,7 +195,7 @@ Item {
             width: pane.gutterW + theme.cardRadius
             height: Math.max(0, parent.height - 2)
             radius: Math.max(0, theme.cardRadius - 1)
-            color: theme.dark ? "#1b1b1e" : theme.christmas ? "#f7f4ec" : "#f7f7fa"
+            color: theme.dark ? "#1b1b1e" : theme.christmas ? "#e5decb" : "#e3e6ec"
             borderWidth: 0
         }
         Rectangle {

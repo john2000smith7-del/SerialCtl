@@ -701,7 +701,10 @@ void TerminalView::paint(QPainter* p) {
         }
         p->restore();
     }
-    if (!inspected_.isEmpty()) registerCard().paint(*p,registerValue_,dark_);
+    if (!inspected_.isEmpty()) {
+        const bool warmKhaki = !dark_ && base.isValid() && (base.red() > base.blue() + 6);
+        registerCard().paint(*p, registerValue_, dark_, warmKhaki);
+    }
     const QColor baseThumb = scrollThumb_.isValid() ? scrollThumb_ : QColor(dark_ ? "#54545a" : "#bfb7a8");
     const QColor hoverThumb = scrollThumbHover_.isValid() ? scrollThumbHover_ : QColor(dark_ ? "#72727a" : "#968e7f");
     const QColor pressThumb = scrollThumbPressed_.isValid() ? scrollThumbPressed_ : QColor(dark_ ? "#8e8e96" : "#6d6659");

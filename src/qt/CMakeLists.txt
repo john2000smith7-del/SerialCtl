@@ -518,5 +518,19 @@ if(SERIALCTL_QT_TESTS)
             set_tests_properties(qt_update_startup_check PROPERTIES TIMEOUT 40 RUN_SERIAL TRUE
                 LABELS "tier:desktop_full;mod:update")
         endif()
+        add_executable(qt_update_periodic_test StartupUpdateTest.cpp StartupUpdate.cpp StartupUpdate.h
+            ../update/UpdateInstaller.cpp ../update/UpdateClient.cpp ../update/UpdateManifest.cpp
+            ../update/UpdateArchive.cpp ../update/UpdateInflate.cpp)
+        qt5_import_plugins(qt_update_periodic_test INCLUDE Qt5::QOffscreenIntegrationPlugin EXCLUDE_BY_TYPE scenegraph)
+        target_include_directories(qt_update_periodic_test PRIVATE ../update ../platform ../../third_party/json)
+        target_compile_definitions(qt_update_periodic_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0601)
+        target_link_libraries(qt_update_periodic_test PRIVATE Qt5::Widgets Qt5::Network winhttp advapi32 crypt32 shell32 user32)
+        if(MSVC)
+            target_compile_options(qt_update_periodic_test PRIVATE /utf-8)
+        endif()
+        add_test(NAME qt_update_periodic_check COMMAND qt_update_periodic_test)
+        set_tests_properties(qt_update_periodic_check PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+            LABELS "tier:integration;mod:update")
     endif()
 endif()

@@ -1,6 +1,7 @@
 #include <QCoreApplication>
 #include "TftpController.h"
 #include <QElapsedTimer>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QDebug>
@@ -35,7 +36,9 @@ int main(int argc,char** argv) {
     panel.inspect(dir.path());
     CHECK(ready(panel) && panel.directory()["count"].toInt()==1);
     const auto row=panel.directory()["files"].toList().value(0).toMap();
-    CHECK(row["name"]=="release.bin" && row["size"].toInt()==5);
+    const auto modified = row["modified"].toString();
+    CHECK(row["name"]=="release.bin" && row["size"].toInt()==5 &&
+          QRegularExpression(QStringLiteral("^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}$")).match(modified).hasMatch());
     panel.inspect(dir.filePath("sub"));
     CHECK(ready(panel) && panel.directory()["count"]==0);
     panel.inspect(dir.filePath("missing"));

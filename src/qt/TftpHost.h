@@ -21,7 +21,7 @@ inline int listTftp(const wchar_t* path) {
     auto files=nlohmann::json::array();
     for (const auto& entry:entries) {
         if (files.size()>=500) break;
-        files.push_back({{"name",entry.name},{"size",entry.size}});
+        files.push_back({{"name",entry.name},{"size",entry.size},{"modified",entry.modified}});
     }
     tftpReply({{"files",files},{"count",entries.size()}});
     return 0;

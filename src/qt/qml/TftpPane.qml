@@ -6,9 +6,48 @@ Item {
     id: pane
     clip: true
     readonly property var transfers: tftp.progress.transfers || []
-    readonly property var files: tftp.directory.files || []
-    readonly property int minFileBoxHeight: 38
+    readonly property var rawFiles: tftp.directory.files || []
+    property int sortColumn: 0
+    property bool ascending: true
+    property string selectedName: ""
+    readonly property var files: {
+        const list = rawFiles.slice()
+        const col = sortColumn
+        const asc = ascending ? 1 : -1
+        list.sort(function(a, b) {
+            let cmp = 0
+            if (col === 1) {
+                cmp = (Number(a.size || 0) - Number(b.size || 0))
+            } else if (col === 2) {
+                const ma = String(a.modified || "")
+                const mb = String(b.modified || "")
+                cmp = ma < mb ? -1 : ma > mb ? 1 : 0
+            }
+            if (cmp === 0) {
+                const na = String(a.name || "").toLowerCase()
+                const nb = String(b.name || "").toLowerCase()
+                cmp = na < nb ? -1 : na > nb ? 1 : 0
+            }
+            return cmp * asc
+        })
+        return list
+    }
+    readonly property int minFileBoxHeight: 120
     readonly property int minimumHeight: topFields.implicitHeight + 6 + minFileBoxHeight
+    function sizeText(n) {
+        const v = Number(n || 0)
+        if (v < 1024) return v + " B"
+        if (v < 1048576) return (v / 1024).toFixed(1) + " KB"
+        return (v / 1048576).toFixed(1) + " MB"
+    }
+    function toggleSort(column) {
+        if (sortColumn === column) ascending = !ascending
+        else { sortColumn = column; ascending = true }
+    }
+    onRawFilesChanged: {
+        if (selectedName && !rawFiles.some(function(item) { return item.name === selectedName }))
+            selectedName = ""
+    }
     Timer {
         id: inspect; interval: 450
         onTriggered: if (!tftp.busy) tftp.inspect(folder.text)
@@ -134,6 +173,7 @@ Item {
         }
     }
     RoundedBox {
+        id: fileBox
         y: topFields.height + 6
         width: parent.width
         height: Math.max(pane.minFileBoxHeight, Math.floor(parent.height - y))
@@ -142,60 +182,105 @@ Item {
         borderWidth: theme.hairline
         borderColor: theme.border
         clip: true
-        Text {
-            anchors.centerIn: parent
-            width: parent.width - 16
-            horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.Wrap
-            textFormat: Text.PlainText
-            font.pixelSize: 13
-            color: tftp.directory.error ? theme.danger : theme.muted
-            visible: pane.files.length === 0
-            text: tftp.directory.error ? tftp.directory.error :
-                  tftp.directory.loading ? "正在读取目录…" :
-                  tftp.directory.count === 0 ? "目录中没有普通文件" : "未选择目录"
+        Rectangle {
+            x: 1; y: 1; width: Math.max(0, parent.width - 2); height: 30
+            radius: Math.max(0, theme.cardRadius - 1)
+            color: theme.window
+            Rectangle {
+                anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                height: 12; color: parent.color
+            }
+        }
+        Row {
+            x: 4; y: 1; width: Math.max(0, parent.width - 8 - (listBar.shown ? 12 : 0)); height: 30
+            Repeater {
+                model: ["名称", "大小", "修改时间"]
+                Tool {
+                    width: parent.width * [0.43, 0.24, 0.33][index]; height: 30
+                    clip: true
+                    label: modelData + (pane.sortColumn === index ? (pane.ascending ? " ↑" : " ↓") : "")
+                    hint: "按" + modelData + "排序"
+                    enabled: pane.files.length > 0
+                    onClicked: pane.toggleSort(index)
+                }
+            }
+        }
+        Rectangle {
+            x: 1; y: 31; width: Math.max(0, parent.width - 2); height: theme.hairline
+            color: theme.border
         }
         ListView {
             id: fileList
-            anchors.fill: parent
-            anchors.margins: 4
+            x: 4; y: 33; width: Math.max(0, parent.width - 8); height: Math.max(0, parent.height - y - 4)
             clip: true
+            currentIndex: -1
             boundsBehavior: Flickable.StopAtBounds
+            Keys.onEscapePressed: pane.selectedName = ""
             model: pane.files
             ScrollBar.vertical: AppScrollBar { id: listBar }
+            MouseArea {
+                anchors.fill: parent
+                z: -1
+                onClicked: pane.selectedName = ""
+            }
             delegate: Rectangle {
-                width: fileList.width - (listBar.shown ? 12 : 0)
-                height: 28
+                property var entry: modelData
+                width: Math.max(0, fileList.width - (listBar.shown ? 12 : 0))
+                height: 32
                 radius: theme.itemRadius
-                color: rowArea.containsMouse ? theme.raised : "transparent"
-                Row {
-                    anchors.fill: parent
-                    anchors.leftMargin: 8
-                    anchors.rightMargin: 8
-                    spacing: 6
-                    Text {
-                        width: Math.max(60, parent.width - sizeText.width - 6)
-                        height: parent.height
-                        verticalAlignment: Text.AlignVCenter
-                        color: theme.ink
-                        font.pixelSize: 13
-                        textFormat: Text.PlainText
-                        elide: Text.ElideMiddle
-                        text: modelData.name
-                    }
-                    Text {
-                        id: sizeText
-                        width: Math.min(82, implicitWidth)
-                        height: parent.height
-                        verticalAlignment: Text.AlignVCenter
-                        color: theme.muted
-                        font.pixelSize: 12
-                        horizontalAlignment: Text.AlignRight
-                        text: modelData.size + " B"
-                        elide: Text.ElideRight
+                readonly property bool highlighted: pane.selectedName === entry.name
+                color: highlighted ? theme.accent : rowArea.containsMouse ? theme.raised : "transparent"
+                property color ink: highlighted ? "white" : theme.ink
+                Icon {
+                    x: 5; width: 18; height: width; anchors.verticalCenter: parent.verticalCenter
+                    glyph: 2
+                    tint: parent.highlighted ? "white" : theme.muted
+                }
+                Text {
+                    x: 28; width: Math.max(0, parent.width * 0.43 - x - 3); anchors.verticalCenter: parent.verticalCenter
+                    text: entry.name || ""
+                    textFormat: Text.PlainText; elide: Text.ElideMiddle
+                    color: parent.highlighted ? "white" : (theme.dark ? "#b8b8c0" : "#555b62")
+                }
+                Text {
+                    x: parent.width * 0.43; width: parent.width * 0.24; anchors.verticalCenter: parent.verticalCenter
+                    text: pane.sizeText(entry.size)
+                    horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight
+                    font.pixelSize: 12; color: parent.ink
+                }
+                Text {
+                    x: parent.width * 0.67; width: parent.width * 0.33; anchors.verticalCenter: parent.verticalCenter
+                    text: entry.modified || "—"
+                    textFormat: Text.PlainText
+                    horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight
+                    font.pixelSize: 12; color: parent.ink
+                }
+                MouseArea {
+                    id: rowArea; anchors.fill: parent; hoverEnabled: true
+                    onClicked: {
+                        fileList.forceActiveFocus()
+                        pane.selectedName = entry.name || ""
                     }
                 }
-                MouseArea { id: rowArea; anchors.fill: parent; hoverEnabled: true }
+                AppToolTip {
+                    visible: rowArea.containsMouse && !!entry.name
+                    delay: 550
+                    text: entry.name + "\n大小：" + pane.sizeText(entry.size) + " (" + Number(entry.size || 0) + " B)" +
+                          (entry.modified ? ("\n修改时间：" + entry.modified) : "")
+                }
+            }
+            Text {
+                anchors.centerIn: parent
+                width: parent.width - 16
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                font.pixelSize: 13
+                color: tftp.directory.error ? theme.danger : theme.muted
+                visible: pane.files.length === 0
+                text: tftp.directory.error ? tftp.directory.error :
+                      tftp.directory.loading ? "正在读取目录…" :
+                      tftp.directory.count === 0 ? "目录中没有普通文件" : "未选择目录"
             }
         }
     }

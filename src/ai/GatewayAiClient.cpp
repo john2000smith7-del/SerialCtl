@@ -30,6 +30,16 @@ constexpr size_t kMaxCachedConversations = 24;
 constexpr size_t kCompactTranscriptCapBytes = 140 * 1024;
 constexpr size_t kCompactToolItemCapBytes = 3072;
 constexpr size_t kKeepRecentAutoTurns = 3;
+constexpr size_t kDefaultAutoCompactBudgetBytes = 180 * 1024;
+constexpr size_t kMinAutoCompactBudgetBytes = 48 * 1024;
+constexpr size_t kMaxAutoCompactBudgetBytes = 512 * 1024;
+constexpr size_t kCompactTargetPostRatioNum = 55;
+constexpr size_t kCompactTargetPostRatioDen = 100;
+constexpr size_t kCompactSummaryReserveBytes = 12 * 1024;
+constexpr size_t kRetainedToolResultCapBytes = 8192;
+constexpr size_t kMidTurnToolResultCapBytes = 4096;
+constexpr size_t kMinMidTurnShrinkBytes = 16 * 1024;
+constexpr int kMaxMidTurnAutoCompactions = 2;
 
 bool IsRetryableWinHttpError(DWORD code) {
     return code == ERROR_WINHTTP_TIMEOUT ||
@@ -870,6 +880,41 @@ bool GatewayAiClient::IsContextOverflowError(unsigned long statusCode, const std
     return statusCode == 413;
 }
 
+size_t GatewayAiClient::ComputeAutoCompactBudgetBytes(size_t contextTokens) {
+    if (contextTokens == 0)
+        return kDefaultAutoCompactBudgetBytes;
+    const size_t reserveTokens = (std::min)(contextTokens / 4, static_cast<size_t>(24576));
+    size_t usableTokens = contextTokens > reserveTokens ? (contextTokens - reserveTokens) : (contextTokens / 2);
+    usableTokens = (std::min)(usableTokens, static_cast<size_t>(2000000));
+    // Conservative ~1.6 bytes/token effective budget so mixed UTF-8 Chinese + English logs + tool schemas
+    // use ~55-65% of the model context window without risking overflow or extreme prefill latency.
+    const size_t computed = (usableTokens / 5) * 8;
+    if (computed < kMinAutoCompactBudgetBytes)
+        return kMinAutoCompactBudgetBytes;
+    if (computed > kMaxAutoCompactBudgetBytes)
+        return kMaxAutoCompactBudgetBytes;
+    return computed;
+}
+
+size_t GatewayAiClient::EffectiveAutoCompactBudgetBytes(const std::string &modelId) const {
+    if (autoCompactBudgetOverrideSet_.load())
+        return autoCompactBudgetOverrideBytes_.load();
+    size_t contextTokens = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::string target = !modelId.empty() ? modelId : defaultModel_;
+        for (const auto &m : models_) {
+            if (!target.empty() && m.id == target) {
+                contextTokens = m.contextTokens;
+                break;
+            }
+        }
+        if (contextTokens == 0 && target.empty() && !models_.empty())
+            contextTokens = models_.front().contextTokens;
+    }
+    return ComputeAutoCompactBudgetBytes(contextTokens);
+}
+
 std::vector<GatewayModelInfo> GatewayAiClient::ParseModelsPayload(const std::string &body, std::string &errorOut) {
     errorOut.clear();
     const auto parsed = Json::parse(body, nullptr, false);
@@ -885,6 +930,56 @@ std::vector<GatewayModelInfo> GatewayAiClient::ParseModelsPayload(const std::str
         }
         return {};
     }
+    auto readContextTokens = [](const Json &obj, const char *key) -> size_t {
+        if (!obj.is_object() || !obj.contains(key))
+            return 0;
+        const auto &v = obj[key];
+        uint64_t val = 0;
+        if (v.is_number_unsigned()) {
+            val = v.get<uint64_t>();
+        } else if (v.is_number_integer()) {
+            const auto signedVal = v.get<int64_t>();
+            if (signedVal > 0)
+                val = static_cast<uint64_t>(signedVal);
+        } else if (v.is_string()) {
+            const std::string s = TrimAscii(v.get<std::string>());
+            if (!s.empty() && std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) {
+                try {
+                    val = std::stoull(s);
+                } catch (...) {
+                    val = 0;
+                }
+            }
+        }
+        if (val < 1024)
+            return 0;
+        return static_cast<size_t>((std::min)(val, static_cast<uint64_t>(16000000)));
+    };
+    auto extractContextTokens = [&](const Json &item) -> size_t {
+        static const char *const kDirectKeys[] = {
+            "context_length", "max_model_len", "context_window",
+            "max_context_length", "max_input_tokens", "input_token_limit"
+        };
+        for (const char *key : kDirectKeys) {
+            if (const size_t n = readContextTokens(item, key); n > 0)
+                return n;
+        }
+        if (item.contains("meta") && item["meta"].is_object()) {
+            if (const size_t n = readContextTokens(item["meta"], "n_ctx"); n > 0)
+                return n;
+            if (const size_t n = readContextTokens(item["meta"], "context_length"); n > 0)
+                return n;
+        }
+        if (item.contains("top_provider") && item["top_provider"].is_object()) {
+            if (const size_t n = readContextTokens(item["top_provider"], "context_length"); n > 0)
+                return n;
+        }
+        if (item.contains("limits") && item["limits"].is_object()) {
+            if (const size_t n = readContextTokens(item["limits"], "context"); n > 0)
+                return n;
+        }
+        return 0;
+    };
     std::vector<GatewayModelInfo> list;
     for (const auto &item : parsed["data"]) {
         if (!item.is_object())
@@ -892,10 +987,11 @@ std::vector<GatewayModelInfo> GatewayAiClient::ParseModelsPayload(const std::str
         std::string id = item.value("id", item.value("model", std::string()));
         if (id.empty())
             continue;
-        std::string label = item.value("displayName", item.value("name", id));
+        std::string label = item.value("displayName", item.value("display_name", item.value("name", id)));
         if (label.empty())
             label = id;
-        list.push_back({std::move(id), std::move(label)});
+        const size_t contextTokens = extractContextTokens(item);
+        list.push_back({std::move(id), std::move(label), contextTokens});
     }
     return list;
 }
@@ -1117,8 +1213,12 @@ void GatewayAiClient::WorkerMain(ServerSettings settings) {
             selectedModel = parsedModels.front().id;
 
         Json modelsJson = Json::array();
-        for (const auto &m : parsedModels)
-            modelsJson.push_back({{"id", m.id}, {"label", m.label}, {"reasoning", true}});
+        for (const auto &m : parsedModels) {
+            Json entry = {{"id", m.id}, {"label", m.label}, {"reasoning", true}};
+            if (m.contextTokens > 0)
+                entry["contextLength"] = m.contextTokens;
+            modelsJson.push_back(std::move(entry));
+        }
 
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -1160,13 +1260,19 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
         MultiByteToWide(reinterpret_cast<const uint8_t *>(apiKeyUtf8.data()), apiKeyUtf8.size(), CP_UTF8) +
         L"\r\nContent-Type: application/json; charset=utf-8\r\nAccept: text/event-stream, application/json\r\nCache-Control: no-cache\r\n";
 
-    auto estimateHistoryBytes = [](const std::vector<HistoryItem> &items) -> size_t {
+    auto estimateHistoryBytesRange = [](const std::vector<HistoryItem> &items, size_t beginIndex, size_t endIndex) -> size_t {
         size_t total = 0;
-        for (const auto &it : items) {
+        const size_t cappedEnd = (std::min)(endIndex, items.size());
+        for (size_t i = beginIndex; i < cappedEnd; ++i) {
+            const auto &it = items[i];
             total += 64 + it.text.size() + it.toolName.size() + it.argumentsJson.size() + it.outputJson.size();
             total += it.imageDataUrls.size() * 4096;
         }
         return total;
+    };
+
+    auto estimateHistoryBytes = [&](const std::vector<HistoryItem> &items) -> size_t {
+        return estimateHistoryBytesRange(items, 0, items.size());
     };
 
     auto findUserTurns = [](const std::vector<HistoryItem> &items) -> std::vector<size_t> {
@@ -1662,7 +1768,26 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
         return outcome;
     };
 
-    auto runCompactionPass = [&](size_t keepRecentTurns, bool allowLocalFallback, std::string &errorOut) -> bool {
+    auto shrinkBulkyToolResultsInPlace = [&](size_t protectTailCount, size_t maxBytes, size_t &beforeOut, size_t &afterOut, size_t &shrunkCountOut) -> bool {
+        beforeOut = 0;
+        afterOut = 0;
+        shrunkCountOut = 0;
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto &convHistory = histories_[turn.conversationId];
+        beforeOut = estimateHistoryBytes(convHistory);
+        const size_t limit = convHistory.size() > protectTailCount ? convHistory.size() - protectTailCount : 0;
+        for (size_t i = 0; i < limit; ++i) {
+            if (convHistory[i].kind == HistoryItem::Kind::ToolResult && convHistory[i].outputJson.size() > maxBytes) {
+                convHistory[i].outputJson = TruncateMiddleText(convHistory[i].outputJson, maxBytes);
+                ++shrunkCountOut;
+            }
+        }
+        history = convHistory;
+        afterOut = estimateHistoryBytes(history);
+        return shrunkCountOut > 0 && afterOut < beforeOut;
+    };
+
+    auto runCompactionPass = [&](size_t keepRecentTurns, bool allowLocalFallback, size_t targetPostBytes, std::string &errorOut) -> bool {
         errorOut.clear();
         const auto turnStarts = findUserTurns(history);
         size_t splitIndex = 0;
@@ -1680,26 +1805,39 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
                 splitIndex = turnStarts[turnStarts.size() - keepRecentTurns];
             if (splitIndex > turnStartSize)
                 splitIndex = turnStartSize;
+            // Anti-thrashing: if keeping the recent tail verbatim would still leave history near the
+            // auto-compaction budget, fold older turns into the summary so post-compaction size drops
+            // cleanly below targetPostBytes (~55% of autoBudget).
+            if (targetPostBytes > 0 && turnStarts.size() > 1) {
+                const size_t summaryReserve = (std::min)(kCompactSummaryReserveBytes, targetPostBytes / 3);
+                auto tailWithSummary = [&](size_t idx) -> size_t {
+                    return summaryReserve + estimateHistoryBytesRange(history, idx, history.size());
+                };
+                while (keepRecentTurns > 1 && (splitIndex == 0 || tailWithSummary(splitIndex) > targetPostBytes)) {
+                    --keepRecentTurns;
+                    if (turnStarts.size() > keepRecentTurns) {
+                        splitIndex = turnStarts[turnStarts.size() - keepRecentTurns];
+                        if (splitIndex > turnStartSize)
+                            splitIndex = turnStartSize;
+                    }
+                }
+            }
         }
 
         if (splitIndex == 0) {
             if (!allowLocalFallback)
                 return false;
             // Single massive turn overflow: shrink bulky historical ToolResult outputs in-place.
-            bool shrunk = false;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                auto &convHistory = histories_[turn.conversationId];
-                const size_t limit = convHistory.size() > 2 ? convHistory.size() - 2 : 0;
-                for (size_t i = 0; i < limit; ++i) {
-                    if (convHistory[i].kind == HistoryItem::Kind::ToolResult && convHistory[i].outputJson.size() > 2048) {
-                        convHistory[i].outputJson = TruncateMiddleText(convHistory[i].outputJson, 2048);
-                        shrunk = true;
-                    }
-                }
-                history = convHistory;
-            }
-            return shrunk;
+            size_t beforeBytes = 0, afterBytes = 0, shrunkCount = 0;
+            if (!shrinkBulkyToolResultsInPlace(2, 2048, beforeBytes, afterBytes, shrunkCount))
+                return false;
+            Emit({{"event", "contextCompacted"},
+                  {"conversationId", turn.conversationId},
+                  {"taskId", turn.taskId},
+                  {"beforeBytes", beforeBytes},
+                  {"afterBytes", afterBytes},
+                  {"compactedItems", shrunkCount}});
+            return true;
         }
 
         const size_t beforeBytes = estimateHistoryBytes(history);
@@ -1739,12 +1877,29 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
             compacted.push_back(std::move(sumAsst));
             for (size_t i = splitIndex; i < convHistory.size(); ++i)
                 compacted.push_back(std::move(convHistory[i]));
+            size_t newTurnStart = turnStartSize;
+            size_t newLastClean = lastCleanEnd;
+            if (!turn.isCompact) {
+                newTurnStart = turnStartSize >= splitIndex ? (2 + (turnStartSize - splitIndex)) : 2;
+                newLastClean = lastCleanEnd >= splitIndex ? (2 + (lastCleanEnd - splitIndex)) : newTurnStart;
+                // If retained prior turns still contain bulky tool logs above targetPostBytes, middle-truncate them
+                // without touching the active current turn.
+                if (targetPostBytes > 0 && estimateHistoryBytes(compacted) > targetPostBytes) {
+                    const size_t pruneLimit = (std::min)(newTurnStart, compacted.size());
+                    for (size_t i = 2; i < pruneLimit; ++i) {
+                        if (compacted[i].kind == HistoryItem::Kind::ToolResult &&
+                            compacted[i].outputJson.size() > kRetainedToolResultCapBytes) {
+                            compacted[i].outputJson = TruncateMiddleText(compacted[i].outputJson, kRetainedToolResultCapBytes);
+                        }
+                    }
+                }
+            }
             convHistory = std::move(compacted);
             history = convHistory;
             afterBytes = estimateHistoryBytes(history);
             if (!turn.isCompact) {
-                turnStartSize = turnStartSize >= splitIndex ? (2 + (turnStartSize - splitIndex)) : 2;
-                lastCleanEnd = lastCleanEnd >= splitIndex ? (2 + (lastCleanEnd - splitIndex)) : turnStartSize;
+                turnStartSize = newTurnStart;
+                lastCleanEnd = newLastClean;
             }
         }
         Emit({{"event", "contextCompacted"},
@@ -1760,7 +1915,7 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
         if (turn.isCompact) {
             Emit({{"event", "contextCompacting"}, {"conversationId", turn.conversationId}, {"taskId", turn.taskId}});
             std::string compactErr;
-            const bool ok = runCompactionPass(/*keepRecentTurns=*/2, /*allowLocalFallback=*/false, compactErr);
+            const bool ok = runCompactionPass(/*keepRecentTurns=*/2, /*allowLocalFallback=*/false, /*targetPostBytes=*/0, compactErr);
             if (stop_ || turnStop_) {
                 Emit({{"event", "taskFinished"},
                       {"conversationId", turn.conversationId},
@@ -1785,16 +1940,24 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
             return;
         }
 
-        // Preventive automatic compaction before Round 0 when history exceeds budget.
-        const size_t autoBudget = autoCompactBudgetBytes_.load();
+        // Preventive automatic compaction before Round 0 when history exceeds the model's dynamic budget.
+        const size_t autoBudget = EffectiveAutoCompactBudgetBytes(turn.model);
+        const size_t targetPostBytes = (autoBudget * kCompactTargetPostRatioNum) / kCompactTargetPostRatioDen;
         if (autoBudget > 0 && estimateHistoryBytes(history) >= autoBudget &&
-            findUserTurns(history).size() > kKeepRecentAutoTurns + 1) {
+            findUserTurns(history).size() > 1) {
             Emit({{"event", "contextCompacting"}, {"conversationId", turn.conversationId}, {"taskId", turn.taskId}});
-            std::string ignoredErr;
-            runCompactionPass(kKeepRecentAutoTurns + 1, /*allowLocalFallback=*/false, ignoredErr);
+            std::string compactErr;
+            if (!runCompactionPass(kKeepRecentAutoTurns + 1, /*allowLocalFallback=*/false, targetPostBytes, compactErr) &&
+                !stop_ && !turnStop_) {
+                Emit({{"event", "contextCompactFailed"},
+                      {"conversationId", turn.conversationId},
+                      {"taskId", turn.taskId},
+                      {"message", compactErr}});
+            }
         }
 
         bool didOverflowCompact = false;
+        int midTurnAutoCompactions = 0;
         for (int round = 0; round < kMaxToolRounds; ++round) {
             if (stop_ || turnStop_) {
                 rollbackIncompleteTurn(true);
@@ -1804,6 +1967,50 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
                       {"status", "interrupted"},
                       {"message", std::string()}});
                 return;
+            }
+
+            // Preventive mid-turn compaction when multi-round tool outputs push history over autoBudget.
+            if (round > 0 && autoBudget > 0 && midTurnAutoCompactions < kMaxMidTurnAutoCompactions &&
+                estimateHistoryBytes(history) >= autoBudget) {
+                const bool hasPriorTurns = turnStartSize > 0 && findUserTurns(history).size() > 1;
+                size_t potentialSavings = 0;
+                const size_t shrinkLimit = history.size() > 4 ? history.size() - 4 : 0;
+                for (size_t i = 0; i < shrinkLimit; ++i) {
+                    if (history[i].kind == HistoryItem::Kind::ToolResult &&
+                        history[i].outputJson.size() > kMidTurnToolResultCapBytes) {
+                        potentialSavings += history[i].outputJson.size() - kMidTurnToolResultCapBytes;
+                    }
+                }
+                if (hasPriorTurns || potentialSavings >= kMinMidTurnShrinkBytes) {
+                    ++midTurnAutoCompactions;
+                    Emit({{"event", "contextCompacting"}, {"conversationId", turn.conversationId}, {"taskId", turn.taskId}});
+                    std::string midErr;
+                    bool compactedAny = false;
+                    if (hasPriorTurns) {
+                        compactedAny = runCompactionPass(/*keepRecentTurns=*/1, /*allowLocalFallback=*/false, targetPostBytes, midErr);
+                    }
+                    if (!stop_ && !turnStop_ && estimateHistoryBytes(history) >= autoBudget) {
+                        size_t bBefore = 0, bAfter = 0, shrunkCnt = 0;
+                        if (shrinkBulkyToolResultsInPlace(4, kMidTurnToolResultCapBytes, bBefore, bAfter, shrunkCnt) &&
+                            bBefore > bAfter && (bBefore - bAfter) >= kMinMidTurnShrinkBytes) {
+                            if (!compactedAny) {
+                                Emit({{"event", "contextCompacted"},
+                                      {"conversationId", turn.conversationId},
+                                      {"taskId", turn.taskId},
+                                      {"beforeBytes", bBefore},
+                                      {"afterBytes", bAfter},
+                                      {"compactedItems", shrunkCnt}});
+                            }
+                            compactedAny = true;
+                        }
+                    }
+                    if (!compactedAny && !stop_ && !turnStop_) {
+                        Emit({{"event", "contextCompactFailed"},
+                              {"conversationId", turn.conversationId},
+                              {"taskId", turn.taskId},
+                              {"message", midErr}});
+                    }
+                }
             }
 
             RoundOutcome outcome = executeRoundWithRetry(round);
@@ -1822,9 +2029,15 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
                 didOverflowCompact = true;
                 Emit({{"event", "contextCompacting"}, {"conversationId", turn.conversationId}, {"taskId", turn.taskId}});
                 std::string compactErr;
-                if (runCompactionPass(/*keepRecentTurns=*/2, /*allowLocalFallback=*/true, compactErr)) {
+                if (runCompactionPass(/*keepRecentTurns=*/2, /*allowLocalFallback=*/true, targetPostBytes, compactErr)) {
                     --round;
                     continue;
+                }
+                if (!stop_ && !turnStop_) {
+                    Emit({{"event", "contextCompactFailed"},
+                          {"conversationId", turn.conversationId},
+                          {"taskId", turn.taskId},
+                          {"message", compactErr}});
                 }
             }
 
@@ -1847,6 +2060,7 @@ void GatewayAiClient::RunTurn(const ServerSettings &settings, const PendingTurn 
                       {"taskId", turn.taskId},
                       {"messageId", msgId},
                       {"text", outcome.text},
+                      {"commentary", hasTools},
                       {"final", !hasTools}});
             }
 

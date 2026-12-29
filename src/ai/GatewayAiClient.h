@@ -17,6 +17,7 @@ namespace serialctl::ai {
 struct GatewayModelInfo {
     std::string id;
     std::string label;
+    size_t contextTokens = 0;
 };
 
 // Native WinHTTP OpenAI-compatible AI gateway client (Win7 SP1 compatible, TLS 1.2).
@@ -58,9 +59,14 @@ class GatewayAiClient {
     static Json BuildToolsForChatCompletions();
     static bool ShouldFallbackToChatCompletions(unsigned long statusCode, const std::string &responseBody);
     static std::vector<GatewayModelInfo> ParseModelsPayload(const std::string &body, std::string &errorOut);
+    static size_t ComputeAutoCompactBudgetBytes(size_t contextTokens);
+    size_t EffectiveAutoCompactBudgetBytes(const std::string &modelId = {}) const;
     static bool IsContextOverflowError(unsigned long statusCode, const std::string &errorMessage);
     static const std::vector<int> &DefaultRetryDelaysSec();
-    void SetAutoCompactBudgetBytesForTest(size_t bytes) { autoCompactBudgetBytes_.store(bytes); }
+    void SetAutoCompactBudgetBytesForTest(size_t bytes) {
+        autoCompactBudgetOverrideBytes_.store(bytes);
+        autoCompactBudgetOverrideSet_.store(true);
+    }
     void SetRetryDelaysMsForTest(std::vector<int> delaysMs) {
         std::lock_guard<std::mutex> lock(mutex_);
         retryDelaysMsOverride_ = std::move(delaysMs);
@@ -110,7 +116,8 @@ class GatewayAiClient {
     std::atomic<bool> turnStop_{false};
     std::atomic<bool> running_{false};
     std::atomic<bool> ready_{false};
-    std::atomic<size_t> autoCompactBudgetBytes_{180 * 1024};
+    std::atomic<bool> autoCompactBudgetOverrideSet_{false};
+    std::atomic<size_t> autoCompactBudgetOverrideBytes_{0};
     bool useChatCompletionsFallback_ = false;
 
     void *cancelEvent_ = nullptr; // Win32 HANDLE (manual-reset event)

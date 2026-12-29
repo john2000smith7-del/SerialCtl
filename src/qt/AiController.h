@@ -532,8 +532,10 @@ class AiController : public QAbstractListModel {
                 if (existingRole == QStringLiteral("user") || existingRole == QStringLiteral("compacted"))
                     break;
                 if (existingRole != role) {
-                    if (!(replace && role == QStringLiteral("assistant") &&
-                          existingRole == QStringLiteral("commentary") && rows[i].id == id))
+                    const bool roleTransition = replace && rows[i].id == id &&
+                        ((role == QStringLiteral("assistant") && existingRole == QStringLiteral("commentary")) ||
+                         (role == QStringLiteral("commentary") && existingRole == QStringLiteral("assistant")));
+                    if (!roleTransition)
                         break;
                 }
                 if (rows[i].id != id) continue;
@@ -1307,6 +1309,16 @@ class AiController : public QAbstractListModel {
                 if (busy_ && !stopping_)
                     status(tr("上下文已压缩，正在继续生成…"), pet::Activity::Thinking);
             }
+            return;
+        }
+        if (kind=="contextCompactFailed" && current_>=0) {
+            const auto cid = event["conversationId"].toString();
+            if (!cid.isEmpty() && cid!=chats_[current_].id) return;
+            autoCompacting_ = false;
+            const QString reason = message.isEmpty() ? tr("摘要服务未返回有效结果") : explainServiceError(message);
+            append("notice", tr("自动压缩上下文未完成（%1），将继续使用当前上下文生成").arg(reason));
+            if (busy_ && !stopping_)
+                status(tr("正在思考…"), pet::Activity::Thinking);
             return;
         }
         if (kind=="unsupportedRequest" || kind=="serverApproval") {

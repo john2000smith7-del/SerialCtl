@@ -121,7 +121,22 @@ int main(int argc,char** argv) {
         // 4) Post-compaction thinkingComplete with SAME fallback messageId must NOT merge back above compacted divider
         TA::feed(ai, {{"event", "thinkingComplete"}, {"conversationId", "conv-compact"}, {"taskId", "turn-1"},
                       {"messageId", "thinking:reasoning"}, {"text", "压缩后的新一轮思考"}});
-        // 5) Post-compaction non-commentary reply sets "正在回复", then serverTool switches to working & back to thinking
+        // 5) Gateway streaming text (starts without commentary flag) demotes in-place to "过程说明" on textComplete(commentary=true)
+        TA::feed(ai, {{"event", "textStarted"}, {"conversationId", "conv-compact"}, {"taskId", "turn-1"},
+                      {"messageId", "gw-msg-1"}, {"final", false}});
+        TA::feed(ai, {{"event", "textDelta"}, {"conversationId", "conv-compact"}, {"taskId", "turn-1"},
+                      {"messageId", "gw-msg-1"}, {"text", "网口已采集，继续读取温度。"}});
+        CHECK(ai.status() == QStringLiteral("正在回复"));
+        TA::feed(ai, {{"event", "textComplete"}, {"conversationId", "conv-compact"}, {"taskId", "turn-1"},
+                      {"messageId", "gw-msg-1"}, {"text", "网口已采集，继续读取温度。"}, {"commentary", true}, {"final", false}});
+        CHECK(ai.status() == QStringLiteral("正在思考…"));
+        // 6) Preventive compaction failure clears autoCompacting_ and restores "正在思考…" with visible notice
+        TA::feed(ai, {{"event", "contextCompacting"}, {"conversationId", "conv-compact"}, {"taskId", "turn-1"}});
+        CHECK(ai.status() == QStringLiteral("正在压缩上下文…"));
+        TA::feed(ai, {{"event", "contextCompactFailed"}, {"conversationId", "conv-compact"}, {"taskId", "turn-1"},
+                      {"message", "摘要超时"}});
+        CHECK(ai.status() == QStringLiteral("正在思考…"));
+        // 7) Post-compaction non-commentary reply sets "正在回复", then serverTool switches to working & back to thinking
         TA::feed(ai, {{"event", "textComplete"}, {"conversationId", "conv-compact"}, {"taskId", "turn-1"},
                       {"messageId", "m-mid"}, {"text", "继续推进。"}, {"commentary", false}, {"final", true}});
         CHECK(ai.status() == QStringLiteral("正在回复"));
@@ -132,8 +147,9 @@ int main(int argc,char** argv) {
                       {"execId", "cmd-1"}, {"execKind", "codex"}, {"command", "dmesg"}, {"completed", true}});
         CHECK(ai.status() == QStringLiteral("正在思考…"));
         const auto items = ai.displayItems();
-        // Expected order: user -> thinking("思考") -> thinking("过程说明") -> execution(1) -> compacted -> thinking("思考") -> assistant
-        CHECK(items.size() == 7);
+        // Expected order: user -> thinking("思考") -> thinking("过程说明") -> execution(1) -> compacted
+        //   -> thinking("思考") -> thinking("过程说明", converted in-place) -> execution(1, compactFailed notice) -> assistant
+        CHECK(items.size() == 9);
         CHECK(items[0].toMap()["kind"].toString() == "user");
         CHECK(items[1].toMap()["kind"].toString() == "thinking" &&
               items[1].toMap()["title"].toString() == QStringLiteral("思考") &&
@@ -146,8 +162,12 @@ int main(int argc,char** argv) {
         CHECK(items[5].toMap()["kind"].toString() == "thinking" &&
               items[5].toMap()["title"].toString() == QStringLiteral("思考") &&
               items[5].toMap()["body"].toString() == QStringLiteral("压缩后的新一轮思考"));
-        CHECK(items[6].toMap()["kind"].toString() == "assistant" &&
-              items[6].toMap()["body"].toString() == QStringLiteral("继续推进。"));
+        CHECK(items[6].toMap()["kind"].toString() == "thinking" &&
+              items[6].toMap()["title"].toString() == QStringLiteral("过程说明") &&
+              items[6].toMap()["body"].toString() == QStringLiteral("网口已采集，继续读取温度。"));
+        CHECK(items[7].toMap()["kind"].toString() == "execution" && items[7].toMap()["count"].toInt() == 1);
+        CHECK(items[8].toMap()["kind"].toString() == "assistant" &&
+              items[8].toMap()["body"].toString() == QStringLiteral("继续推进。"));
         TA::resetTest(ai);
     }
     const QJsonObject ls{{"entries",QJsonArray{

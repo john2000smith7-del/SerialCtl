@@ -555,7 +555,7 @@ Item {
             Rectangle {
                 visible: pane.summaryExpanded
                 y: 30; width: parent.width; height: summarySection.listH
-                color: theme.dark ? "#1b1d23" : theme.christmas ? "#f6f1e6" : "#f7f8fa"
+                color: theme.dark ? "#1b1d23" : theme.field
                 ListView {
                     id: summaryList
                     anchors.fill: parent; anchors.topMargin: 3; anchors.bottomMargin: 3
