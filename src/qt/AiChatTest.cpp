@@ -170,6 +170,65 @@ int main(int argc,char** argv) {
               items[8].toMap()["body"].toString() == QStringLiteral("继续推进。"));
         TA::resetTest(ai);
     }
+    // Regression: out-of-order item/completed(reasoning) arriving after agentMessage/delta must
+    // update the existing concrete reasoning row in place rather than duplicating thinking and reply.
+    {
+        using TA = serialctl::qt::AiControllerTestAccess;
+        TA::seedActiveTurn(ai, QStringLiteral("conv-ooo"), QStringLiteral("turn-ooo"));
+        TA::feed(ai, {{"event", "thinkingDelta"}, {"conversationId", "conv-ooo"}, {"taskId", "turn-ooo"},
+                      {"messageId", "thinking:rs_1"}, {"text", "Step 1 reasoning"}});
+        TA::feed(ai, {{"event", "thinkingComplete"}, {"conversationId", "conv-ooo"}, {"taskId", "turn-ooo"},
+                      {"messageId", "thinking:rs_1"}, {"text", "Step 1 reasoning"}});
+        TA::feed(ai, {{"event", "thinkingDelta"}, {"conversationId", "conv-ooo"}, {"taskId", "turn-ooo"},
+                      {"messageId", "thinking:rs_2"}, {"text", "Final reasoning paragraph 1\n\n"}});
+        TA::feed(ai, {{"event", "thinkingDelta"}, {"conversationId", "conv-ooo"}, {"taskId", "turn-ooo"},
+                      {"messageId", "thinking:rs_2"}, {"text", "Final reasoning paragraph 2"}});
+        TA::feed(ai, {{"event", "textStarted"}, {"conversationId", "conv-ooo"}, {"taskId", "turn-ooo"},
+                      {"messageId", "msg_final"}, {"commentary", false}, {"final", false}});
+        TA::feed(ai, {{"event", "textDelta"}, {"conversationId", "conv-ooo"}, {"taskId", "turn-ooo"},
+                      {"messageId", "msg_final"}, {"text", "已加载冒烟测试 skill，"}});
+        TA::feed(ai, {{"event", "textDelta"}, {"conversationId", "conv-ooo"}, {"taskId", "turn-ooo"},
+                      {"messageId", "msg_final"}, {"text", "未执行任何操作。"}});
+        // Out-of-order thinkingComplete for rs_2 arrives AFTER msg_final deltas, followed by textComplete
+        TA::feed(ai, {{"event", "thinkingComplete"}, {"conversationId", "conv-ooo"}, {"taskId", "turn-ooo"},
+                      {"messageId", "thinking:rs_2"},
+                      {"text", "Final reasoning paragraph 1\n\nFinal reasoning paragraph 2"}});
+        TA::feed(ai, {{"event", "textStarted"}, {"conversationId", "conv-ooo"}, {"taskId", "turn-ooo"},
+                      {"messageId", "msg_final"}, {"commentary", false}, {"final", false}});
+        TA::feed(ai, {{"event", "textComplete"}, {"conversationId", "conv-ooo"}, {"taskId", "turn-ooo"},
+                      {"messageId", "msg_final"}, {"text", "已加载冒烟测试 skill，未执行任何操作。"},
+                      {"commentary", false}, {"final", true}});
+        const auto items = ai.displayItems();
+        CHECK(items.size() == 3);
+        CHECK(items[0].toMap()["kind"].toString() == "user");
+        CHECK(items[1].toMap()["kind"].toString() == "thinking" &&
+              items[1].toMap()["title"].toString() == QStringLiteral("思考") &&
+              items[1].toMap()["body"].toString() ==
+                  QStringLiteral("Step 1 reasoning\n\nFinal reasoning paragraph 1\n\nFinal reasoning paragraph 2"));
+        CHECK(items[2].toMap()["kind"].toString() == "assistant" &&
+              items[2].toMap()["body"].toString() == QStringLiteral("已加载冒烟测试 skill，未执行任何操作。"));
+        // Also verify empty messageId string falls back to "reply" and merges streaming deltas cleanly.
+        TA::feed(ai, {{"event", "contextCompacted"}, {"conversationId", "conv-ooo"}, {"taskId", "turn-ooo"}});
+        TA::feed(ai, {{"event", "textDelta"}, {"conversationId", "conv-ooo"}, {"taskId", "turn-ooo"},
+                      {"messageId", ""}, {"text", "第一段"}});
+        TA::feed(ai, {{"event", "textDelta"}, {"conversationId", "conv-ooo"}, {"taskId", "turn-ooo"},
+                      {"messageId", ""}, {"text", "第二段"}});
+        TA::feed(ai, {{"event", "textComplete"}, {"conversationId", "conv-ooo"}, {"taskId", "turn-ooo"},
+                      {"messageId", ""}, {"text", "第一段第二段"}, {"commentary", false}, {"final", true}});
+        const auto itemsAfter = ai.displayItems();
+        CHECK(itemsAfter.size() == 5);
+        CHECK(itemsAfter[3].toMap()["kind"].toString() == "compacted");
+        CHECK(itemsAfter[4].toMap()["kind"].toString() == "assistant" &&
+              itemsAfter[4].toMap()["body"].toString() == QStringLiteral("第一段第二段"));
+        // Concrete id from before compaction must still NEVER backtrack across compacted divider.
+        TA::feed(ai, {{"event", "thinkingComplete"}, {"conversationId", "conv-ooo"}, {"taskId", "turn-ooo"},
+                      {"messageId", "thinking:rs_2"}, {"text", "压缩后同ID思考"}});
+        const auto itemsIsolated = ai.displayItems();
+        CHECK(itemsIsolated.size() == 6);
+        CHECK(itemsIsolated[5].toMap()["kind"].toString() == "thinking" &&
+              itemsIsolated[5].toMap()["body"].toString() == QStringLiteral("压缩后同ID思考"));
+        TA::resetTest(ai);
+    }
     const QJsonObject ls{{"entries",QJsonArray{
         QJsonObject{{"fileName","z"},{"isDirectory",true}},
         QJsonObject{{"fileName","file"},{"isDirectory",false}},

@@ -518,16 +518,19 @@ class AiController : public QAbstractListModel {
         if (current_<0) return;
         auto& rows = chats_[current_].rows;
         if (!id.isEmpty()) {
+            const bool isFallbackId = (id == QStringLiteral("thinking:reasoning") || id == QStringLiteral("reply"));
             for (int i=rows.size()-1; i>=0; --i) {
                 const auto& existingRole = rows[i].role;
                 if (existingRole == QStringLiteral("user") || existingRole == QStringLiteral("compacted"))
                     break;
-                if (existingRole != role) {
-                    const bool roleTransition = replace && rows[i].id == id &&
-                        ((role == QStringLiteral("assistant") && existingRole == QStringLiteral("commentary")) ||
-                         (role == QStringLiteral("commentary") && existingRole == QStringLiteral("assistant")));
-                    if (!roleTransition)
+                const bool sameRole = (existingRole == role);
+                const bool roleTransition = replace && rows[i].id == id &&
+                    ((role == QStringLiteral("assistant") && existingRole == QStringLiteral("commentary")) ||
+                     (role == QStringLiteral("commentary") && existingRole == QStringLiteral("assistant")));
+                if (!sameRole && !roleTransition) {
+                    if (isFallbackId)
                         break;
+                    continue;
                 }
                 if (rows[i].id != id) continue;
                 rows[i].role = role;
@@ -1424,7 +1427,8 @@ class AiController : public QAbstractListModel {
             }
             finish(finalText, finalAct);
         } else if (!stopping_ && (kind=="thinkingDelta" || kind=="thinkingComplete")) {
-            const QString mid = event["messageId"].toString(QStringLiteral("thinking:reasoning"));
+            QString mid = event["messageId"].toString();
+            if (mid.isEmpty()) mid = QStringLiteral("thinking:reasoning");
             if (kind=="thinkingDelta" && event["separatorOnly"].toBool()) {
                 auto& rows = chats_[current_].rows;
                 if (!rows.isEmpty() && rows.last().role == QStringLiteral("thinking") &&
@@ -1445,7 +1449,8 @@ class AiController : public QAbstractListModel {
         } else if (!stopping_ && (kind=="textDelta" || kind=="textComplete")) {
             const auto text = event["text"].toString();
             if (text.isEmpty()) return;
-            const QString mid = event["messageId"].toString(QStringLiteral("reply"));
+            QString mid = event["messageId"].toString();
+            if (mid.isEmpty()) mid = QStringLiteral("reply");
             const bool isCommentary = (kind=="textComplete" && event.contains("commentary"))
                 ? event["commentary"].toBool()
                 : commentaryMessageIds_.contains(mid);
