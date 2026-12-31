@@ -61,6 +61,15 @@ int main() {
                 "Remote path validator confused POSIX and Windows paths");
         Require(ValidLocalWorkspacePath("D:\\workspace\\bsp") && ValidLocalWorkspacePath("d:/workspace/bsp"),
                 "Windows drive-letter paths must be accepted");
+        Require(ValidLocalWorkspacePath("\\\\wsl$\\Ubuntu-24.04.2\\home\\linux\\workspace") &&
+                    ValidLocalWorkspacePath("\\\\wsl.localhost\\Ubuntu\\home\\linux") &&
+                    NormalizeLocalWorkspacePathUtf8("//wsl$/Ubuntu-24.04.2/home//linux/") ==
+                        "\\\\wsl$\\Ubuntu-24.04.2\\home\\linux" &&
+                    WorkspaceParent("\\\\wsl$\\Ubuntu\\home\\linux") == "\\\\wsl$\\Ubuntu\\home" &&
+                    WorkspaceParent("\\\\wsl$\\Ubuntu\\home") == "\\\\wsl$\\Ubuntu\\" &&
+                    !ValidLocalWorkspacePath("\\\\wsl$\\..\\etc") &&
+                    !ValidLocalWorkspacePath("\\\\wsl$\\Ubuntu\\a\\..\\b"),
+                "WSL UNC allowlist validation/normalization failed");
         Require(!ValidLocalWorkspacePath("relative\\path") && !ValidLocalWorkspacePath("\\\\server\\share\\p") &&
                     !ValidLocalWorkspacePath("//server/share") && !ValidLocalWorkspacePath("\\\\.\\C:\\Windows") &&
                     !ValidLocalWorkspacePath("\\\\?\\C:\\Windows") && !ValidLocalWorkspacePath("D:\\a\\..\\b") &&

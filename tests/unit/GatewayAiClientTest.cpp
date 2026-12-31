@@ -447,6 +447,11 @@ void TestChatCompletionsFallbackAndTools() {
 
     Require(session.Request(Operation::StartTask, 11, {{"conversationId", cid}, {"text", "Check boot log"}}),
             "StartTask failed");
+    const auto midCommentary = collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "textComplete" && e.value("text", "") == "Checking serial...";
+    });
+    Require(midCommentary.value("commentary", false) && !midCommentary.value("final", true),
+            "Gateway text accompanying tool_calls must emit commentary=true and final=false");
     const auto toolReq = collector.WaitFor([](const Json &e) {
         return e.value("event", "") == "serialToolRequest" && e.value("tool", "") == "serialctl_read";
     });
@@ -456,7 +461,8 @@ void TestChatCompletionsFallbackAndTools() {
             "ReplyTool failed");
 
     collector.WaitFor([](const Json &e) {
-        return e.value("event", "") == "textComplete" && e.value("final", false) && e.value("text", "") == "Boot succeeded.";
+        return e.value("event", "") == "textComplete" && e.value("final", false) &&
+               !e.value("commentary", true) && e.value("text", "") == "Boot succeeded.";
     });
     collector.WaitFor([](const Json &e) {
         return e.value("event", "") == "taskFinished" && e.value("status", "") == "completed";
@@ -606,6 +612,488 @@ void TestMidStreamCancel() {
     Require(shutMs < 2500, "Shutdown blocked after mid-stream cancel");
 }
 
+void TestCancelRollbackAndToolLimitMsgId() {
+    HANDLE releaseEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    Require(releaseEvent != nullptr, "CreateEventW failed");
+    struct EventGuard {
+        HANDLE h;
+        ~EventGuard() {
+            if (h) {
+                SetEvent(h);
+                CloseHandle(h);
+            }
+        }
+    } guard{releaseEvent};
+
+    std::mutex reqMutex;
+    std::vector<Json> chatBodies;
+    int phase = 0;
+    LoopbackHttpServer srv([&](const MockHttpRequest &req) -> MockHttpResponse {
+        if (req.method == "GET" && req.path == "/v1/models")
+            return {200, "OK", "application/json", {"{\"data\":[{\"id\":\"chat-test\"}]}"}};
+        if (req.method == "POST" && req.path == "/v1/responses")
+            return {404, "Not Found", "application/json", {"{\"error\":{\"message\":\"unsupported\"}}"}};
+        if (req.method == "POST" && req.path == "/v1/chat/completions") {
+            const Json body = Json::parse(req.body);
+            {
+                std::lock_guard<std::mutex> lock(reqMutex);
+                chatBodies.push_back(body);
+            }
+            ++phase;
+            if (phase == 1) {
+                // Held stream for Turn 1 (will be cancelled mid-stream).
+                const std::string chunk =
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"CANCEL_ME_PARTIAL\"}}]}\n\n";
+                return {200, "OK", "text/event-stream", {chunk}, releaseEvent};
+            }
+            if (phase == 2) {
+                // Turn 2 after cancel: MUST NOT contain Turn 1's cancelled user prompt!
+                int userCount = 0;
+                for (const auto &m : body["messages"]) {
+                    if (m.value("role", "") == "user") {
+                        ++userCount;
+                        Require(m.value("content", "").find("CANCELLED_CUBE_TASK") == std::string::npos,
+                                "Cancelled user prompt leaked into next turn history");
+                    }
+                }
+                Require(userCount == 1, "Expected exactly 1 user message after round-0 cancel rollback");
+                return {200, "OK", "text/event-stream",
+                        {"data: {\"choices\":[{\"delta\":{\"content\":\"CLEAN_AFTER_CANCEL\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"}};
+            }
+            if (phase == 3) {
+                // Turn 3 emits 2 parallel tool calls; we will stop while waiting for tool #2.
+                const std::string sse =
+                    "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"tool_calls\":["
+                    "{\"index\":0,\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"serialctl_sessions\",\"arguments\":\"{}\"}},"
+                    "{\"index\":1,\"id\":\"call_b\",\"type\":\"function\",\"function\":{\"name\":\"serialctl_sessions\",\"arguments\":\"{}\"}}"
+                    "]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+                return {200, "OK", "text/event-stream", {sse}};
+            }
+            if (phase == 4) {
+                // Turn 4 after mid-tool stop: MUST NOT contain orphan tool_calls (call_a/call_b)!
+                for (const auto &m : body["messages"]) {
+                    Require(!m.contains("tool_calls"), "Orphan tool_calls leaked after mid-tool StopTask");
+                    Require(m.value("role", "") != "tool", "Orphan tool result leaked after mid-tool StopTask");
+                }
+                return {200, "OK", "text/event-stream",
+                        {"data: {\"choices\":[{\"delta\":{\"content\":\"CLEAN_AFTER_TOOL_STOP\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"}};
+            }
+            // Phase 5..52: 48 rounds of tool calls to trigger kMaxToolRounds summary round (phase 53).
+            if (phase >= 5 && phase <= 52) {
+                const std::string cid = "call_lim_" + std::to_string(phase);
+                const std::string sse =
+                    "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"tool_calls\":["
+                    "{\"index\":0,\"id\":\"" + cid + "\",\"type\":\"function\",\"function\":{\"name\":\"serialctl_sessions\",\"arguments\":\"{}\"}}"
+                    "]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+                return {200, "OK", "text/event-stream", {sse}};
+            }
+            if (phase == 53) {
+                Require(!body.contains("tools"), "Final 48-round summary request must disable tools");
+                return {200, "OK", "text/event-stream",
+                        {"data: {\"choices\":[{\"delta\":{\"content\":\"LIMIT_SUMMARY_TEXT\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"}};
+            }
+        }
+        return {500, "Error", "application/json", {"{}"}};
+    });
+
+    CodexSession session;
+    EventCollector collector;
+    Require(session.Connect(MakeGatewaySettings(srv, L"chat-test"),
+                            [&](Json e) { collector.Push(std::move(e)); },
+                            [](const serialctl::HostKeyChallenge &) { return false; }),
+            "Connect failed");
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "ready"; });
+    session.Request(Operation::NewConversation, 40, Json::object());
+    const std::string cid = collector.WaitFor([](const Json &e) { return e.value("token", Json()) == 40; })
+                                ["result"]["conversationId"].get<std::string>();
+
+    // 1. Mid-stream cancel rollback
+    session.Request(Operation::StartTask, 41, {{"conversationId", cid}, {"text", "CANCELLED_CUBE_TASK"}});
+    const auto d1 = collector.WaitFor([](const Json &e) { return e.value("event", "") == "textDelta"; });
+    session.Request(Operation::StopTask, 42, {{"conversationId", cid}, {"taskId", d1.value("taskId", "")}});
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "taskFinished" && e.value("status", "") == "interrupted"; });
+
+    session.Request(Operation::StartTask, 43, {{"conversationId", cid}, {"text", "Fresh follow-up"}});
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "textComplete" && e.value("text", "") == "CLEAN_AFTER_CANCEL"; });
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "taskFinished" && e.value("status", "") == "completed"; });
+
+    // 2. Mid-tool-loop cancel rollback
+    session.Request(Operation::StartTask, 44, {{"conversationId", cid}, {"text", "Run two tools"}});
+    const auto tA = collector.WaitFor([](const Json &e) { return e.value("event", "") == "serialToolRequest"; });
+    Require(session.ReplyTool(tA["requestId"], {{"ok", true}}, true), "ReplyTool A failed");
+    const auto tB = collector.WaitFor([](const Json &e) { return e.value("event", "") == "serialToolRequest"; });
+    session.Request(Operation::StopTask, 45, {{"conversationId", cid}, {"taskId", tB.value("taskId", "")}});
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "taskFinished" && e.value("status", "") == "interrupted"; });
+
+    session.Request(Operation::StartTask, 46, {{"conversationId", cid}, {"text", "After mid-tool stop"}});
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "textComplete" && e.value("text", "") == "CLEAN_AFTER_TOOL_STOP"; });
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "taskFinished" && e.value("status", "") == "completed"; });
+
+    // 3. 48-round limit: textDelta and textComplete must share exact same messageId (no duplicate bubble)
+    session.Request(Operation::StartTask, 47, {{"conversationId", cid}, {"text", "Hit 48 round limit"}});
+    for (int i = 0; i < 48; ++i) {
+        const auto tr = collector.WaitFor([](const Json &e) { return e.value("event", "") == "serialToolRequest"; });
+        Require(session.ReplyTool(tr["requestId"], {{"ok", true}}, true), "ReplyTool limit loop failed");
+    }
+    const auto limDelta = collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "textDelta" && e.value("text", "") == "LIMIT_SUMMARY_TEXT";
+    });
+    const auto limComplete = collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "textComplete" && e.value("text", "") == "LIMIT_SUMMARY_TEXT";
+    });
+    Require(limDelta.value("messageId", "") == limComplete.value("messageId", "") &&
+                limComplete.value("messageId", "").find("-msg-48") != std::string::npos,
+            "48-round summary textDelta and textComplete messageId mismatch");
+    collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "taskFinished" && e.value("toolRoundLimit", false);
+    });
+    session.Shutdown();
+}
+
+void TestGatewayCompactionAndNewChatIsolation() {
+    int chatCalls = 0;
+    bool injectedOverflowOnce = false;
+    LoopbackHttpServer srv([&](const MockHttpRequest &req) -> MockHttpResponse {
+        if (req.method == "GET" && req.path == "/v1/models")
+            return {200, "OK", "application/json", {"{\"data\":[{\"id\":\"compact-model\"}]}"}};
+        if (req.method == "POST" && req.path == "/v1/responses")
+            return {404, "Not Found", "application/json", {"{\"error\":{\"message\":\"unsupported\"}}"}};
+        if (req.method == "POST" && req.path == "/v1/chat/completions") {
+            const Json body = Json::parse(req.body);
+            ++chatCalls;
+            const std::string sys = body["messages"][0].value("content", "");
+            if (sys.find(u8"上下文压缩器") != std::string::npos) {
+                return {200, "OK", "text/event-stream",
+                        {"data: {\"choices\":[{\"delta\":{\"content\":\"SUMMARY_MEMORY: SECRET_TOKEN_42\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"}};
+            }
+            const std::string lastUser = body["messages"].back().value("content", "");
+            if (lastUser == "TRIGGER_OVERFLOW_TURN" && !injectedOverflowOnce) {
+                injectedOverflowOnce = true;
+                return {400, "Bad Request", "application/json",
+                        {"{\"error\":{\"message\":\"maximum context length exceeded (context_length_exceeded)\"}}"}};
+            }
+            if (lastUser == "VERIFY_COMPACTED_CONTEXT") {
+                bool sawSummary = false;
+                for (const auto &m : body["messages"]) {
+                    if (m.value("content", "").find("SUMMARY_MEMORY: SECRET_TOKEN_42") != std::string::npos)
+                        sawSummary = true;
+                }
+                Require(sawSummary, "Post-compaction turn missing compacted summary in history");
+                return {200, "OK", "text/event-stream",
+                        {"data: {\"choices\":[{\"delta\":{\"content\":\"REMEMBERED_42\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"}};
+            }
+            if (lastUser == "NEW_CHAT_ISOLATION_CHECK") {
+                Require(body["messages"].size() == 2, "New chat must not carry history from prior conversation");
+                return {200, "OK", "text/event-stream",
+                        {"data: {\"choices\":[{\"delta\":{\"content\":\"ISOLATED_OK\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"}};
+            }
+            return {200, "OK", "text/event-stream",
+                    {"data: {\"choices\":[{\"delta\":{\"content\":\"ACK_" + std::to_string(chatCalls) + "\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"}};
+        }
+        return {500, "Error", "application/json", {"{}"}};
+    });
+
+    CodexSession session;
+    EventCollector collector;
+    Require(session.Connect(MakeGatewaySettings(srv, L"compact-model"),
+                            [&](Json e) { collector.Push(std::move(e)); },
+                            [](const serialctl::HostKeyChallenge &) { return false; }),
+            "Connect failed");
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "ready"; });
+    session.Request(Operation::NewConversation, 60, Json::object());
+    const std::string cid1 = collector.WaitFor([](const Json &e) { return e.value("token", Json()) == 60; })
+                                 ["result"]["conversationId"].get<std::string>();
+
+    // Build 3 turns
+    for (int i = 1; i <= 3; ++i) {
+        session.Request(Operation::StartTask, 60 + i, {{"conversationId", cid1}, {"text", "Turn " + std::to_string(i) + " SECRET_TOKEN_42"}});
+        collector.WaitFor([](const Json &e) { return e.value("event", "") == "taskFinished" && e.value("status", "") == "completed"; });
+    }
+
+    // 1. Manual compaction via Operation::CompactConversation
+    Require(session.Request(Operation::CompactConversation, 70, {{"conversationId", cid1}, {"defaultModel", "compact-model"}}),
+            "CompactConversation request failed");
+    collector.WaitFor([](const Json &e) { return e.value("token", Json()) == 70 && !e["result"]["taskId"].get<std::string>().empty(); });
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "contextCompacting"; });
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "contextCompacted"; });
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "taskFinished" && e.value("status", "") == "completed"; });
+
+    // 2. Verify post-compact turn receives the summary
+    session.Request(Operation::StartTask, 71, {{"conversationId", cid1}, {"text", "VERIFY_COMPACTED_CONTEXT"}});
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "textComplete" && e.value("text", "") == "REMEMBERED_42"; });
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "taskFinished" && e.value("status", "") == "completed"; });
+
+    // 3. Overflow HTTP 400 triggers automatic compaction + retry transparently
+    session.Request(Operation::StartTask, 72, {{"conversationId", cid1}, {"text", "TRIGGER_OVERFLOW_TURN"}});
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "contextCompacting"; });
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "contextCompacted"; });
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "taskFinished" && e.value("status", "") == "completed"; });
+
+    // 4. New conversation is strictly isolated from cid1
+    session.Request(Operation::NewConversation, 73, Json::object());
+    const std::string cid2 = collector.WaitFor([](const Json &e) { return e.value("token", Json()) == 73; })
+                                 ["result"]["conversationId"].get<std::string>();
+    Require(cid2 != cid1, "NewConversation returned same id");
+    session.Request(Operation::StartTask, 74, {{"conversationId", cid2}, {"text", "NEW_CHAT_ISOLATION_CHECK"}});
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "textComplete" && e.value("text", "") == "ISOLATED_OK"; });
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "taskFinished" && e.value("status", "") == "completed"; });
+
+    session.Shutdown();
+}
+
+void TestFlakyNetworkRetryBackoffAndCancel() {
+    // 1. Verify exact default production backoff schedule: 30s, 60s, 90s, 180s, 180s
+    const auto &defDelays = serialctl::ai::GatewayAiClient::DefaultRetryDelaysSec();
+    Require(defDelays == std::vector<int>({30, 60, 90, 180, 180}),
+            "DefaultRetryDelaysSec must be {30, 60, 90, 180, 180}");
+
+    // 2. Verify full 5-attempt recovery across 500/502/504/429/524 and instant cancel during long retry wait
+    int attempt = 0;
+    bool holdCancelMode = false;
+    LoopbackHttpServer srv([&](const MockHttpRequest &req) -> MockHttpResponse {
+        if (req.method == "GET" && req.path == "/v1/models")
+            return {200, "OK", "application/json", {"{\"data\":[{\"id\":\"retry-model\"}]}"}};
+        if (req.method == "POST" && req.path == "/v1/responses")
+            return {404, "Not Found", "application/json", {"{\"error\":{\"message\":\"unsupported\"}}"}};
+        if (req.method == "POST" && req.path == "/v1/chat/completions") {
+            if (holdCancelMode) {
+                return {503, "Service Unavailable", "application/json",
+                        {"{\"error\":{\"message\":\"upstream temporarily unavailable\"}}"}};
+            }
+            ++attempt;
+            if (attempt == 1) return {500, "Internal Error", "application/json", {"{\"error\":{\"message\":\"transient 500\"}}"}};
+            if (attempt == 2) return {502, "Bad Gateway", "application/json", {"{\"error\":{\"message\":\"bad gateway\"}}"}};
+            if (attempt == 3) return {504, "Gateway Timeout", "application/json", {"{\"error\":{\"message\":\"timeout\"}}"}};
+            if (attempt == 4) return {429, "Too Many Requests", "application/json", {"{\"error\":{\"message\":\"rate limited\"}}"}};
+            if (attempt == 5) return {524, "Origin Timeout", "application/json", {"{\"error\":{\"message\":\"cf 524\"}}"}};
+            // Attempt 6 succeeds after all 5 retries!
+            return {200, "OK", "text/event-stream",
+                    {"data: {\"choices\":[{\"delta\":{\"content\":\"RECOVERED_ON_6TH_TRY\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"}};
+        }
+        return {404, "Not Found", "application/json", {"{}"}};
+    });
+
+    serialctl::ai::GatewayAiClient client;
+    client.SetRetryDelaysMsForTest({40, 60, 80, 100, 100});
+    EventCollector collector;
+    Require(client.Connect(MakeGatewaySettings(srv, L"retry-model"),
+                           [&](Json e) { collector.Push(std::move(e)); }),
+            "Retry client Connect failed");
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "ready"; });
+    const std::string cid = client.NewConversation("", "retry-model");
+    Require(!client.StartTask(cid, "Recover after 5 failures", "retry-model", "").empty(), "StartTask failed");
+    for (int r = 1; r <= 5; ++r) {
+        const auto ev = collector.WaitFor([](const Json &e) {
+            return e.value("event", "") == "serviceError" && e.value("willRetry", false);
+        });
+        Require(ev.value("retryAttempt", 0) == r && ev.value("retryMax", 0) == 5,
+                "Retry attempt metadata mismatch");
+    }
+    collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "textComplete" && e.value("text", "") == "RECOVERED_ON_6TH_TRY";
+    });
+    collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "taskFinished" && e.value("status", "") == "completed";
+    });
+
+    // 3. Verify instant cancel (<1s) during a 180s retry sleep!
+    holdCancelMode = true;
+    client.SetRetryDelaysMsForTest({180000});
+    Require(!client.StartTask(cid, "Cancel during 180s retry sleep", "retry-model", "").empty(), "StartTask 2 failed");
+    collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "serviceError" && e.value("willRetry", false) && e.value("retryDelaySec", 0) == 180;
+    });
+    const auto t0 = std::chrono::steady_clock::now();
+    client.StopTurn();
+    collector.WaitFor([](const Json &e) {
+        return e.value("event", "") == "taskFinished" && e.value("status", "") == "interrupted";
+    }, 2000);
+    const auto cancelMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    Require(cancelMs < 1200, "Cancel during 180s retry sleep did not abort immediately");
+    client.Shutdown();
+}
+
+void TestDynamicContextBudgetAndAntiThrashCompaction() {
+    using serialctl::ai::GatewayAiClient;
+
+    // 1. Model metadata parsing (context_length, max_model_len, meta.n_ctx, limits.context, display_name)
+    std::string err;
+    const std::string modelsJson = Json{
+        {"object", "list"},
+        {"data", Json::array({
+            {{"id", "Qwen3.8-Flash-Next"}, {"display_name", "Qwen3.8 Flash Next"},
+             {"context_length", 262144}, {"max_model_len", 262144}, {"meta", {{"n_ctx", 262144}}}},
+            {{"id", "vllm-128k"}, {"max_model_len", 131072}},
+            {{"id", "llama-64k"}, {"meta", {{"n_ctx", 65536}}}},
+            {{"id", "small-32k"}, {"limits", {{"context", 32768}}}},
+            {{"id", "legacy-unknown"}}
+        })}
+    }.dump();
+    const auto parsed = GatewayAiClient::ParseModelsPayload(modelsJson, err);
+    Require(err.empty() && parsed.size() == 5, "ParseModelsPayload failed on rich model metadata");
+    Require(parsed[0].label == "Qwen3.8 Flash Next" && parsed[0].contextTokens == 262144,
+            "Failed to parse display_name / context_length for 256K model");
+    Require(parsed[1].contextTokens == 131072 && parsed[2].contextTokens == 65536 &&
+                parsed[3].contextTokens == 32768 && parsed[4].contextTokens == 0,
+            "Failed to parse max_model_len / meta.n_ctx / limits.context / unknown fallback");
+
+    // 2. Dynamic budget curve checks across context window sizes
+    Require(GatewayAiClient::ComputeAutoCompactBudgetBytes(0) == 180 * 1024, "Unknown context must keep 180 KiB default");
+    Require(GatewayAiClient::ComputeAutoCompactBudgetBytes(32768) == 48 * 1024, "32K context must clamp to 48 KiB min");
+    Require(GatewayAiClient::ComputeAutoCompactBudgetBytes(65536) > 64 * 1024 &&
+                GatewayAiClient::ComputeAutoCompactBudgetBytes(65536) < 96 * 1024, "64K budget out of expected range");
+    Require(GatewayAiClient::ComputeAutoCompactBudgetBytes(262144) > 350 * 1024 &&
+                GatewayAiClient::ComputeAutoCompactBudgetBytes(262144) < 420 * 1024, "256K budget should be ~371 KiB");
+    Require(GatewayAiClient::ComputeAutoCompactBudgetBytes(1000000) == 512 * 1024, "1M context must clamp to 512 KiB max");
+
+    // 3. Live loopback verification: dynamic budget resolution, anti-thrash compaction,
+    // mid-turn preventive compaction, and non-silent compaction failure recovery.
+    std::atomic<int> summaryCalls{0};
+    std::atomic<bool> failSummary{false};
+    std::atomic<int> midTurnToolRounds{0};
+    LoopbackHttpServer srv([&](const MockHttpRequest &req) -> MockHttpResponse {
+        if (req.method == "GET" && req.path == "/v1/models")
+            return {200, "OK", "application/json", {modelsJson}};
+        if (req.method == "POST" && req.path == "/v1/responses")
+            return {404, "Not Found", "application/json", {"{\"error\":{\"message\":\"unsupported\"}}"}};
+        if (req.method == "POST" && req.path == "/v1/chat/completions") {
+            const Json body = Json::parse(req.body);
+            const std::string sys = body["messages"][0].value("content", "");
+            if (sys.find(u8"上下文压缩器") != std::string::npos) {
+                ++summaryCalls;
+                if (failSummary.load()) {
+                    return {400, "Bad Request", "application/json",
+                            {"{\"error\":{\"message\":\"summary endpoint rejected\"}}"}};
+                }
+                return {200, "OK", "text/event-stream",
+                        {"data: {\"choices\":[{\"delta\":{\"content\":\"COMPACT_SUMMARY_OK\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"}};
+            }
+            const auto &lastMsg = body["messages"].back();
+            const std::string lastRole = lastMsg.value("role", "");
+            const std::string lastContent = lastMsg.is_object() && lastMsg["content"].is_string()
+                ? lastMsg["content"].get<std::string>() : std::string();
+            if (lastRole == "user" && lastContent.find("BULK_TURN_") == 0) {
+                const std::string callTag = lastContent.substr(0, (std::min)(lastContent.size(), size_t(12)));
+                const std::string sse =
+                    "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"Reading board log.\",\"tool_calls\":["
+                    "{\"index\":0,\"id\":\"call_" + callTag + "\",\"type\":\"function\",\"function\":{\"name\":\"serialctl_read\",\"arguments\":\"{}\"}}"
+                    "]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+                return {200, "OK", "text/event-stream", {sse}};
+            }
+            if (lastRole == "user" && lastContent == "MIDTURN_BURST") {
+                midTurnToolRounds.store(1);
+                const std::string sse =
+                    "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"tool_calls\":["
+                    "{\"index\":0,\"id\":\"call_mid_1\",\"type\":\"function\",\"function\":{\"name\":\"serialctl_read\",\"arguments\":\"{}\"}}"
+                    "]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+                return {200, "OK", "text/event-stream", {sse}};
+            }
+            if (lastRole == "tool" && midTurnToolRounds.load() > 0 && midTurnToolRounds.load() < 5) {
+                const int nextR = midTurnToolRounds.fetch_add(1) + 1;
+                const std::string sse =
+                    "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"tool_calls\":["
+                    "{\"index\":0,\"id\":\"call_mid_" + std::to_string(nextR) + "\",\"type\":\"function\",\"function\":{\"name\":\"serialctl_read\",\"arguments\":\"{}\"}}"
+                    "]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+                return {200, "OK", "text/event-stream", {sse}};
+            }
+            if (lastRole == "tool" && midTurnToolRounds.load() >= 5) {
+                midTurnToolRounds.store(0);
+                // Latest tool output must remain verbatim even after mid-turn compaction!
+                Require(lastContent.find("MID_TAIL_VERBATIM_5") != std::string::npos,
+                        "Mid-turn compaction must preserve latest tool output verbatim");
+            }
+            return {200, "OK", "text/event-stream",
+                    {"data: {\"choices\":[{\"delta\":{\"content\":\"TURN_DONE\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"}};
+        }
+        return {500, "Error", "application/json", {"{}"}};
+    });
+
+    GatewayAiClient client;
+    client.SetRetryDelaysMsForTest({20});
+    EventCollector collector;
+    Require(client.Connect(MakeGatewaySettings(srv, L"Qwen3.8-Flash-Next"),
+                           [&](Json e) { collector.Push(std::move(e)); }),
+            "Connect failed");
+    const auto readyEv = collector.WaitFor([](const Json &e) { return e.value("event", "") == "ready"; });
+    Require(readyEv["models"][0].value("contextLength", 0) == 262144, "ready event missing contextLength");
+    Require(client.EffectiveAutoCompactBudgetBytes("Qwen3.8-Flash-Next") ==
+                GatewayAiClient::ComputeAutoCompactBudgetBytes(262144),
+            "EffectiveAutoCompactBudgetBytes did not use 256K context_length");
+    Require(client.EffectiveAutoCompactBudgetBytes("legacy-unknown") == 180 * 1024,
+            "Unknown model must use 180 KiB default budget");
+
+    // Now test anti-thrashing with a 70 KiB test budget and 22 KiB tool outputs per turn:
+    // Turns 1..3 accumulate ~66 KiB (< 70 KiB) -> Turn 4 prompt crosses 70 KiB, compacts ONCE
+    // and drops cleanly below 55% (~38.5 KiB), so Turn 5 (another 22 KiB) MUST NOT thrash-compact!
+    client.SetAutoCompactBudgetBytesForTest(70 * 1024);
+    const std::string cid = client.NewConversation("", "Qwen3.8-Flash-Next");
+    const std::string bulk22k(22 * 1024, 'L');
+    for (int t = 1; t <= 3; ++t) {
+        Require(!client.StartTask(cid, "BULK_TURN_" + std::to_string(t), "Qwen3.8-Flash-Next", "").empty(), "StartTask failed");
+        const auto tr = collector.WaitFor([](const Json &e) { return e.value("event", "") == "serialToolRequest"; });
+        Require(client.ReplyTool(tr["requestId"], {{"ok", true}, {"text", bulk22k}}, true), "ReplyTool failed");
+        collector.WaitFor([](const Json &e) { return e.value("event", "") == "taskFinished" && e.value("status", "") == "completed"; });
+    }
+    Require(summaryCalls.load() == 0, "Unexpected compaction before budget threshold on turns 1-3");
+
+    // Turn 4: 66 KiB + 6 KiB prompt >= 70 KiB -> Round-0 compacts ONCE and drops below 38.5 KiB (55% target)!
+    Require(!client.StartTask(cid, "BULK_TURN_4_" + std::string(6 * 1024, 'Q'), "Qwen3.8-Flash-Next", "").empty(), "StartTask 4 failed");
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "contextCompacting"; });
+    const auto compactedEv = collector.WaitFor([](const Json &e) { return e.value("event", "") == "contextCompacted"; });
+    Require(compactedEv.value("afterBytes", size_t(999999)) <= (70 * 1024 * 55) / 100,
+            "Anti-thrash compaction failed to bring afterBytes below 55% of autoBudget");
+    const auto tr4 = collector.WaitFor([](const Json &e) { return e.value("event", "") == "serialToolRequest"; });
+    Require(client.ReplyTool(tr4["requestId"], {{"ok", true}, {"text", bulk22k}}, true), "ReplyTool 4 failed");
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "taskFinished" && e.value("status", "") == "completed"; });
+    Require(summaryCalls.load() == 1, "Expected exactly 1 summary call on Turn 4");
+
+    // Turn 5: after Turn 4 history is ~32 KiB (< 70 KiB) -> adds 22 KiB (~54 KiB < 70 KiB), ZERO thrashing!
+    Require(!client.StartTask(cid, "BULK_TURN_5", "Qwen3.8-Flash-Next", "").empty(), "StartTask 5 failed");
+    const auto tr5 = collector.WaitFor([](const Json &e) { return e.value("event", "") == "serialToolRequest"; });
+    Require(client.ReplyTool(tr5["requestId"], {{"ok", true}, {"text", bulk22k}}, true), "ReplyTool 5 failed");
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "taskFinished" && e.value("status", "") == "completed"; });
+    Require(summaryCalls.load() == 1, "Compaction thrashing occurred on Turn 5 immediately after Turn 4 compaction");
+
+    // Turn 6: Preventive compaction failure must emit contextCompactFailed and still finish cleanly!
+    // History is now ~52 KiB; send a 24 KiB prompt (~76 KiB >= 70 KiB) and force summary HTTP 400.
+    failSummary.store(true);
+    Require(!client.StartTask(cid, std::string(24 * 1024, 'P'), "Qwen3.8-Flash-Next", "").empty(), "StartTask 6 failed");
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "contextCompacting"; });
+    const auto failEv = collector.WaitFor([](const Json &e) { return e.value("event", "") == "contextCompactFailed"; });
+    Require(failEv.value("message", "").find("summary endpoint rejected") != std::string::npos,
+            "contextCompactFailed missing failure detail");
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "taskFinished" && e.value("status", "") == "completed"; });
+    failSummary.store(false);
+
+    // Fresh conversation: single-turn multi-round tool burst (>60 KiB) triggers preventive mid-turn compaction!
+    const std::string cidMid = client.NewConversation("", "Qwen3.8-Flash-Next");
+    Require(!client.StartTask(cidMid, "MIDTURN_BURST", "Qwen3.8-Flash-Next", "").empty(), "Mid-turn StartTask failed");
+    bool sawMidTurnCompact = false;
+    for (int r = 1; r <= 5; ++r) {
+        Json ev;
+        for (;;) {
+            ev = collector.WaitFor([](const Json &e) {
+                const auto k = e.value("event", "");
+                return k == "serialToolRequest" || k == "contextCompacted";
+            });
+            if (ev.value("event", "") == "contextCompacted") {
+                sawMidTurnCompact = true;
+                Require(ev.value("afterBytes", size_t(999999)) < ev.value("beforeBytes", size_t(0)),
+                        "Mid-turn compaction did not reduce history size");
+                continue;
+            }
+            break;
+        }
+        const std::string payload = std::string(20 * 1024, 'M') + "MID_TAIL_VERBATIM_" + std::to_string(r);
+        Require(client.ReplyTool(ev["requestId"], {{"ok", true}, {"text", payload}}, true), "Mid-turn ReplyTool failed");
+    }
+    collector.WaitFor([](const Json &e) { return e.value("event", "") == "taskFinished" && e.value("status", "") == "completed"; });
+    Require(sawMidTurnCompact, "Preventive mid-turn compaction did not fire during large multi-round tool burst");
+
+    client.Shutdown();
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -620,8 +1108,14 @@ int main(int argc, char **argv) {
         TestChatCompletionsFallbackAndTools();
         TestResponsesToolLoopAnd401();
         TestMidStreamCancel();
+        TestCancelRollbackAndToolLimitMsgId();
+        TestGatewayCompactionAndNewChatIsolation();
+        TestFlakyNetworkRetryBackoffAndCancel();
+        TestDynamicContextBudgetAndAntiThrashCompaction();
         std::cout << "GatewayAiClient: CredManager, /models, /responses SSE, /chat/completions fallback, "
-                     "multi-round Function Calling, 401 auth error and mid-stream cancel passed\n";
+                     "multi-round Function Calling, 401 auth error, cancel rollback, 48-round summary ID, "
+                     "manual/overflow/anti-thrash/mid-turn compaction, dynamic context budget, commentary tagging, "
+                     "new-chat isolation and 30/60/90/180/180 retry passed\n";
         return 0;
     } catch (const std::exception &e) {
         std::cerr << "GatewayAiClientTest FAILED: " << e.what() << '\n';

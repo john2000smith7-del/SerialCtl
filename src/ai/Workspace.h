@@ -9,25 +9,66 @@ inline bool ValidRemoteWorkspacePath(const std::string &path) {
            std::none_of(path.begin(), path.end(), [](unsigned char c) { return c < 32 || c == 127; });
 }
 
+inline bool MatchAllowedWslUncPrefix(const std::string &path, size_t &rootEndOut) {
+    rootEndOut = 0;
+    if (path.size() < 8)
+        return false;
+    const bool backslash = path[0] == '\\' && path[1] == '\\';
+    const bool slash = path[0] == '/' && path[1] == '/';
+    if (!backslash && !slash)
+        return false;
+    std::string lower;
+    lower.reserve(std::min<size_t>(path.size(), 24));
+    for (size_t i = 0; i < std::min<size_t>(path.size(), 24); ++i)
+        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(path[i]))));
+    size_t hostEnd = 0;
+    if ((lower.rfind("\\\\wsl$\\", 0) == 0) || (lower.rfind("//wsl$/", 0) == 0))
+        hostEnd = 7;
+    else if ((lower.rfind("\\\\wsl.localhost\\", 0) == 0) || (lower.rfind("//wsl.localhost/", 0) == 0))
+        hostEnd = 16;
+    else
+        return false;
+    if (hostEnd >= path.size())
+        return false;
+    size_t distroEnd = path.find_first_of("\\/", hostEnd);
+    if (distroEnd == std::string::npos)
+        distroEnd = path.size();
+    const std::string distro = path.substr(hostEnd, distroEnd - hostEnd);
+    if (distro.empty() || distro == "." || distro == "..")
+        return false;
+    for (char ch : distro) {
+        if (ch == ':' || ch == '<' || ch == '>' || ch == '"' || ch == '|' || ch == '?' || ch == '*')
+            return false;
+    }
+    rootEndOut = distroEnd;
+    return true;
+}
+
 inline bool ValidLocalWorkspacePath(const std::string &path) {
     if (path.size() < 3 || path.size() > 4096)
         return false;
     if (std::any_of(path.begin(), path.end(), [](unsigned char c) { return c < 32 || c == 127; }))
         return false;
-    // Disallow UNC (\\server\share) and Win32 device namespace (\\.\, \\?\)
-    if ((path[0] == '\\' && path[1] == '\\') || (path[0] == '/' && path[1] == '/'))
-        return false;
-    const unsigned char drive = static_cast<unsigned char>(path[0]);
-    if (!((drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z')) ||
-        path[1] != ':' || (path[2] != '\\' && path[2] != '/'))
-        return false;
-    for (size_t i = 2; i < path.size(); ++i) {
+    size_t scanFrom = 2;
+    size_t wslRootEnd = 0;
+    if (MatchAllowedWslUncPrefix(path, wslRootEnd)) {
+        scanFrom = wslRootEnd;
+    } else {
+        // Disallow general UNC (\\server\share) and Win32 device namespace (\\.\, \\?\)
+        if ((path[0] == '\\' && path[1] == '\\') || (path[0] == '/' && path[1] == '/'))
+            return false;
+        const unsigned char drive = static_cast<unsigned char>(path[0]);
+        if (!((drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z')) ||
+            path[1] != ':' || (path[2] != '\\' && path[2] != '/'))
+            return false;
+    }
+    for (size_t i = scanFrom; i < path.size(); ++i) {
         const char ch = path[i];
         if (ch == ':' || ch == '<' || ch == '>' || ch == '"' || ch == '|' || ch == '?' || ch == '*')
             return false;
     }
     // Reject explicit parent-traversal segments
-    size_t pos = 2;
+    size_t pos = scanFrom;
     while (pos < path.size()) {
         while (pos < path.size() && (path[pos] == '\\' || path[pos] == '/'))
             ++pos;
@@ -59,17 +100,34 @@ inline bool ValidWorkspacePath(const std::string &path, bool local) {
 inline std::string NormalizeLocalWorkspacePathUtf8(std::string path) {
     if (!ValidLocalWorkspacePath(path))
         return {};
-    path[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(path[0])));
+    size_t wslRootEnd = 0;
+    const bool isWsl = MatchAllowedWslUncPrefix(path, wslRootEnd);
     for (char &ch : path) {
         if (ch == '/')
             ch = '\\';
     }
+    if (!isWsl)
+        path[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(path[0])));
     std::string collapsed;
     collapsed.reserve(path.size());
-    for (char ch : path) {
+    size_t start = 0;
+    if (isWsl) {
+        collapsed = "\\\\";
+        start = 2;
+    }
+    for (size_t i = start; i < path.size(); ++i) {
+        const char ch = path[i];
         if (ch == '\\' && !collapsed.empty() && collapsed.back() == '\\')
             continue;
         collapsed.push_back(ch);
+    }
+    if (isWsl) {
+        MatchAllowedWslUncPrefix(collapsed, wslRootEnd);
+        while (collapsed.size() > wslRootEnd + 1 && collapsed.back() == '\\')
+            collapsed.pop_back();
+        if (collapsed.size() == wslRootEnd)
+            collapsed.push_back('\\');
+        return collapsed;
     }
     while (collapsed.size() > 3 && collapsed.back() == '\\')
         collapsed.pop_back();
@@ -81,6 +139,15 @@ inline std::string NormalizeLocalWorkspacePathUtf8(std::string path) {
 inline std::string WorkspaceParent(std::string path) {
     if (ValidLocalWorkspacePath(path)) {
         path = NormalizeLocalWorkspacePathUtf8(std::move(path));
+        size_t wslRootEnd = 0;
+        if (MatchAllowedWslUncPrefix(path, wslRootEnd)) {
+            if (path.size() <= wslRootEnd + 1)
+                return path;
+            const auto slash = path.rfind('\\');
+            if (slash == std::string::npos || slash <= wslRootEnd)
+                return path.substr(0, wslRootEnd) + "\\";
+            return path.substr(0, slash);
+        }
         if (path.size() <= 3)
             return path;
         const auto slash = path.rfind('\\');

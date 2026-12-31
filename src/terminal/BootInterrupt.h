@@ -37,21 +37,54 @@ public:
         nextSend_ = 0;
         return true;
     }
-    // Two built-in strategies. Prepare before queuing reboot; no interrupt
-    // bytes may precede an accepted restart command on that same transport.
+    // Built-in U-Boot and UEFI strategies. Prepare before queuing reboot; no
+    // interrupt bytes may precede an accepted restart command on that transport.
+    static bool IsUefiPreset(const std::string& p) {
+        return p == "phytium_uefi_f2" || p == "uefi_f2" || p == "uefi_f10" ||
+               p == "uefi_f12" || p == "uefi_del" || p == "uefi_esc";
+    }
+    static bool IsUbootPreset(const std::string& p) {
+        return p == "uboot_stop" || p == "uboot_space" || p == "uboot_ctrl_c";
+    }
     bool PreparePreset(const std::string& preset, unsigned seconds, std::uint64_t now, unsigned intervalMs = 300) {
-        const bool uboot=preset=="uboot_stop"||preset=="uboot_space";
-        if ((!uboot && preset != "phytium_uefi_f2") || seconds > 120 ||
-            (intervalMs != 300 && intervalMs != 500)) return false;
+        const bool uboot = IsUbootPreset(preset);
+        const bool uefi = IsUefiPreset(preset);
+        if ((!uboot && !uefi) || seconds > 120 ||
+            (intervalMs != 150 && intervalMs != 300 && intervalMs != 500)) return false;
         std::lock_guard<std::mutex> lock(mutex_);
         if (Active()) return false;
         status_ = {};
         status_.state = "prepared";
         ++generation_;
-        status_.preset = uboot ? "uboot_stop" : preset;
-        status_.intervalMs = uboot ? 500 : intervalMs;
-        status_.prompt = uboot ? "=>" : "UEFI setup/boot menu";
-        bytes_ = uboot ? " stop" : "\x1bOQ";
+        ctrlcGrace_ = false;
+        ctrlcArmed_ = true;
+        sawBootProgress_ = false;
+        restartAt_ = now;
+        ctrlcFallbackAt_ = 0;
+        if (preset == "uboot_stop" || preset == "uboot_space") {
+            status_.preset = "uboot_stop";
+            status_.intervalMs = 500;
+            status_.prompt = "=>";
+            bytes_ = " stop";
+        } else if (preset == "uboot_ctrl_c") {
+            status_.preset = "uboot_ctrl_c";
+            // Rockchip/embedded U-Boot often uses bootdelay=0 (sub-2s total reboot);
+            // 150ms cadence catches the narrow Hotkey window cleanly once reboot starts.
+            status_.intervalMs = intervalMs == 500 ? 300 : 150;
+            status_.prompt = "=>";
+            bytes_ = "\x03";
+            ctrlcGrace_ = true;
+            ctrlcArmed_ = false;
+        } else {
+            status_.preset = preset;
+            status_.intervalMs = intervalMs == 150 ? 300 : intervalMs;
+            status_.prompt = "UEFI setup/boot menu";
+            if (preset == "uefi_f10") bytes_ = "\x1b[21~";
+            else if (preset == "uefi_f12") bytes_ = "\x1b[24~";
+            else if (preset == "uefi_del") bytes_ = "\x1b[3~";
+            else if (preset == "uefi_esc") bytes_ = "\x1b";
+            else bytes_ = "\x1bOQ"; // phytium_uefi_f2 / uefi_f2: raw VT100 F2 (never GUI 232start)
+        }
         continuous_ = true;
         tail_.clear(); tailStartsLine_ = true;
         escapeState_ = 0;
@@ -63,7 +96,17 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         if (status_.state != "prepared") return;
         status_.state = "interrupting";
-        nextSend_ = now;
+        restartAt_ = now;
+        if (ctrlcGrace_) {
+            // Never transmit Ctrl+C at t=0ms right after "reboot\r" — on real Linux
+            // that sends SIGINT to reboot/systemctl and aborts the reboot! Wait until
+            // receive-path detects shutdown/boot progress, or a 2.5s quiet-reboot fallback.
+            ctrlcArmed_ = false;
+            ctrlcFallbackAt_ = now + 2500ull;
+            nextSend_ = ctrlcFallbackAt_;
+        } else {
+            nextSend_ = now;
+        }
         Recognize();
     }
     Burst FeedBurst(const char *data, size_t size, std::uint64_t now) {
@@ -84,6 +127,21 @@ public:
                 else if(c=='\t')tail_.push_back(' ');
             }
             if (status_.state != "prepared" && Recognize()) return {};
+            if (ctrlcGrace_ && status_.state == "interrupting") {
+                if (!sawBootProgress_ && HasBootTransition()) {
+                    sawBootProgress_ = true;
+                    if (!ctrlcArmed_) {
+                        ctrlcArmed_ = true;
+                        nextSend_ = now;
+                    }
+                } else if (ctrlcArmed_ && !sawBootProgress_ && now >= restartAt_ + 6000ull &&
+                           status_.submitted >= 10 && CountToken("^C") >= 5) {
+                    status_.state = "failed";
+                    status_.error = "Reboot did not start (Linux shell is still echoing ^C); stopped automatically";
+                    ++generation_;
+                    return {};
+                }
+            }
             if (!continuous_ && !status_.matched && tail_.find(status_.pattern) != std::string::npos) {
                 status_.matched = true;
                 status_.state = "interrupting";
@@ -139,16 +197,18 @@ private:
     }
     bool Recognize() {
         bool found = false;
-        if (status_.preset == "phytium_uefi_f2") {
+        if (IsUefiPreset(status_.preset)) {
             // A vendor/UEFI banner or "Press F2" instruction is not entry.
             // Require actual, distinctive menu content or a fresh shell prompt.
             found = (tail_.find("Boot Manager") != std::string::npos &&
                      tail_.find("Boot Maintenance Manager") != std::string::npos) ||
                     (tail_.find("Setup Utility") != std::string::npos && tail_.find("Main") != std::string::npos &&
-                     tail_.find("Advanced") != std::string::npos && tail_.find("Save & Exit") != std::string::npos);
+                     tail_.find("Advanced") != std::string::npos && tail_.find("Save & Exit") != std::string::npos) ||
+                    (tail_.find("Select Boot Device") != std::string::npos &&
+                     tail_.find("UEFI") != std::string::npos);
         } else {
             found=HasPrompt(status_.prompt);
-            if(!found&&status_.preset=="uboot_stop") {
+            if(!found && IsUbootPreset(status_.preset)) {
                 // Match a real line prompt, including ANSI-colored prompts and
                 // named U-Boot consoles. Banners/countdown prose are not entry.
                 for(const auto* prompt:{"U-Boot>","U-Boot#","U-Boot #","hisilicon #","HiSilicon #"}) {
@@ -162,10 +222,32 @@ private:
         if (found) { status_.state = "entered"; status_.entered = true; }
         return found;
     }
+    bool HasBootTransition() const {
+        for (const char* marker : {
+                 "Restarting system", "System Reboot", "reboot:", "Stopping ", "Power down",
+                 "DDR ", "LPDDR", "U-Boot", "SPL:", "Trusted Firmware", "BL31",
+                 "Hotkey", "Hit key", "Hit any key", "autoboot"}) {
+            if (tail_.find(marker) != std::string::npos) return true;
+        }
+        return false;
+    }
+    unsigned CountToken(const char* token) const {
+        unsigned count = 0;
+        const std::string needle(token);
+        for (size_t pos = tail_.find(needle); pos != std::string::npos; pos = tail_.find(needle, pos + needle.size()))
+            ++count;
+        return count;
+    }
     std::string Step(std::uint64_t now) {
         if (!Active()) return {};
         if (deadline_ && now >= deadline_) { status_.state = "timed_out"; return {}; }
-        if (status_.state == "prepared" || (!continuous_ && (!status_.matched || status_.submitted >= 3)) || now < nextSend_) return {};
+        if (status_.state == "prepared" || (!continuous_ && (!status_.matched || status_.submitted >= 3))) return {};
+        if (ctrlcGrace_ && !ctrlcArmed_) {
+            if (now < ctrlcFallbackAt_) return {};
+            ctrlcArmed_ = true;
+            nextSend_ = now;
+        }
+        if (now < nextSend_) return {};
         ++status_.submitted;
         nextSend_ = now + status_.intervalMs;
         return bytes_;
@@ -175,7 +257,10 @@ private:
     std::string bytes_, tail_;
     bool tailStartsLine_ = true;
     bool continuous_ = false;
-    std::uint64_t deadline_ = 0, nextSend_ = 0;
+    bool ctrlcGrace_ = false;
+    bool ctrlcArmed_ = true;
+    bool sawBootProgress_ = false;
+    std::uint64_t deadline_ = 0, nextSend_ = 0, restartAt_ = 0, ctrlcFallbackAt_ = 0;
     std::uint64_t generation_ = 0;
     int escapeState_ = 0;
 };

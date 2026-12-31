@@ -58,20 +58,7 @@ bool SerialDevice::Open(const SerialSettings &settings, DataCallback onData, Sta
     }
     if (canceled(handle)) return false;
 
-    dcb.BaudRate = settings.baudRate;
-    dcb.ByteSize = settings.dataBits;
-    dcb.Parity = settings.parity;
-    dcb.StopBits = settings.stopBits;
-    dcb.fBinary = TRUE;
-    dcb.fNull = FALSE;
-    dcb.fErrorChar = FALSE;
-    dcb.fAbortOnError = FALSE;
-    dcb.fDsrSensitivity = FALSE;
-    dcb.fParity = settings.parity != NOPARITY;
-    dcb.fOutxCtsFlow = settings.flowControl == 1;
-    dcb.fRtsControl = settings.flowControl == 1 ? RTS_CONTROL_HANDSHAKE : RTS_CONTROL_DISABLE;
-    dcb.fOutX = settings.flowControl == 2;
-    dcb.fInX = settings.flowControl == 2;
+    ConfigureDcb(dcb, settings);
 
     if (!SetCommState(handle, &dcb)) {
         error = L"设置串口参数失败：" + Win32ErrorMessage();
@@ -97,6 +84,8 @@ bool SerialDevice::Open(const SerialSettings &settings, DataCallback onData, Sta
     if (canceled(handle)) return false;
 
     SetupComm(handle, 64 * 1024, 64 * 1024);
+    DWORD initialErrors = 0;
+    ClearCommError(handle, &initialErrors, nullptr);
     // Do not discard bytes received during device setup/startup.
 
     if (canceled(handle)) return false;

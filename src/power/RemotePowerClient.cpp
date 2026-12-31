@@ -268,6 +268,8 @@ void RemotePowerClient::Run(const RemotePowerTarget &target) {
                     local["state"] = status == "completed" || status == "canceled" ? status : "failed";
                     if (result.contains("error")) local["error"] = result.at("error").get<std::string>();
                     if (result.contains("result")) local["result"] = result.at("result");
+                    for (const char *field : {"channels", "offResults", "unconfirmedChannels", "offConfirmation", "timestamp"})
+                        if (result.contains(field)) local[field] = result.at(field);
                     nextPoll = 0;
                 }
             }

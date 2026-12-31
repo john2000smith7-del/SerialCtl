@@ -908,14 +908,59 @@ int main() {
 
             const auto firstPartEv = DecodeNotification({{"method", "item/reasoning/summaryPartAdded"},
                                                          {"params", {{"threadId", "t1"}, {"turnId", "k1"}, {"itemId", "r1"}, {"summaryIndex", 0}}}});
-            Require(firstPartEv.value("event", std::string()) == "taskActivity",
-                    "item/reasoning/summaryPartAdded summaryIndex=0 must not prepend leading blank lines");
+            Require(firstPartEv.value("event", std::string()) == "taskActivity" &&
+                        firstPartEv.value("activity", std::string()) == "reasoning",
+                    "item/reasoning/summaryPartAdded summaryIndex=0 must emit reasoning taskActivity");
             const auto sepEv = DecodeNotification({{"method", "item/reasoning/summaryPartAdded"},
                                                    {"params", {{"threadId", "t1"}, {"turnId", "k1"}, {"itemId", "r1"}, {"summaryIndex", 1}}}});
             Require(sepEv.value("event", std::string()) == "thinkingDelta" &&
                         sepEv.value("separatorOnly", false) == true &&
                         sepEv.value("text", std::string()) == "\n\n",
                     "item/reasoning/summaryPartAdded must emit double-newline separatorOnly thinkingDelta");
+
+            // Reasoning summary auto-request on thread/start, thread/resume, and turn/start
+            const auto startWithSummary = MakeRequest(Operation::NewConversation, 401, {{"cwd", "/srv/code"}});
+            const auto resumeWithSummary = MakeRequest(Operation::RestoreConversation, 402, {{"conversationId", "t1"}});
+            const auto turnWithSummary = MakeRequest(Operation::StartTask, 403, {{"conversationId", "t1"}, {"text", "go"}});
+            Require(startWithSummary["params"]["config"].value("model_reasoning_summary", std::string()) == "auto" &&
+                        resumeWithSummary["params"]["config"].value("model_reasoning_summary", std::string()) == "auto" &&
+                        turnWithSummary["params"].value("summary", std::string()) == "auto",
+                    "Codex thread/start, thread/resume and turn/start must request auto reasoning summary");
+
+            // Live item/completed (reasoning) fallback, empty itemId guard, and commentary flag
+            const auto reasonStarted = DecodeNotification({{"method", "item/started"},
+                                                           {"params", {{"threadId", "t1"}, {"turnId", "k1"}, {"item", {{"type", "reasoning"}, {"id", "rs-1"}}}}}});
+            Require(reasonStarted.value("event", std::string()) == "taskActivity" &&
+                        reasonStarted.value("activity", std::string()) == "reasoning",
+                    "item/started (reasoning) must mark reasoning taskActivity");
+            const auto reasonCompleted = DecodeNotification({{"method", "item/completed"},
+                                                             {"params", {{"threadId", "t1"},
+                                                                         {"turnId", "k1"},
+                                                                         {"item", {{"type", "reasoning"},
+                                                                                   {"id", "rs-1"},
+                                                                                   {"summary", Json::array({"Check logs", {{"type", "summary_text"}, {"text", "Verify clock"}}})},
+                                                                                   {"content", Json::array({"Raw trace"})}}}}}});
+            Require(reasonCompleted.value("event", std::string()) == "thinkingComplete" &&
+                        reasonCompleted.value("messageId", std::string()) == "thinking:rs-1" &&
+                        reasonCompleted.value("text", std::string()) == "Check logs\n\nVerify clock\n\nRaw trace",
+                    "item/completed (reasoning) must decode summary/content into thinkingComplete");
+            const auto emptyIdThought = DecodeNotification({{"method", "item/reasoning/summaryTextDelta"},
+                                                            {"params", {{"threadId", "t1"}, {"turnId", "k1"}, {"itemId", ""}, {"delta", "abc"}}}});
+            Require(emptyIdThought.value("event", std::string()) == "thinkingDelta" &&
+                        emptyIdThought.value("messageId", std::string()) == "thinking:reasoning",
+                    "Empty reasoning itemId must fall back to thinking:reasoning");
+            const auto commStart = DecodeNotification({{"method", "item/started"},
+                                                       {"params", {{"threadId", "t1"}, {"turnId", "k1"},
+                                                                   {"item", {{"type", "agentMessage"}, {"id", "c1"}, {"phase", "commentary"}}}}}});
+            const auto commDone = DecodeNotification({{"method", "item/completed"},
+                                                      {"params", {{"threadId", "t1"}, {"turnId", "k1"},
+                                                                  {"item", {{"type", "agentMessage"}, {"id", "c1"}, {"phase", "commentary"}, {"text", "Checking..."}}}}}});
+            const auto finalDone = DecodeNotification({{"method", "item/completed"},
+                                                       {"params", {{"threadId", "t1"}, {"turnId", "k1"},
+                                                                   {"item", {{"type", "agentMessage"}, {"id", "f1"}, {"phase", nullptr}, {"text", "Final"}}}}}});
+            Require(commStart.value("commentary", false) == true && commDone.value("commentary", false) == true &&
+                        finalDone.value("commentary", true) == false && finalDone.value("final", false) == true,
+                    "agentMessage commentary phase must be surfaced separately from null/final_answer");
         }
 
         // WorkspaceActivity formatting, newline normalization, and unified diff helpers

@@ -74,6 +74,29 @@ int main() {
         controller.Finish(*result, &session, true);
         Check(controller.Transfers()[0].state == SftpController::TransferState::Completed &&
               !controller.ActiveTransfer(), "completed transfer leaves no active worker state");
+        // Verify unknown-size (MCP) download backfills transferred/total from the downloaded file size on completion.
+        const auto zeroSizeLocal = std::filesystem::temp_directory_path() /
+            (L"serialctl-sftp-dl-" + std::to_wstring(GetCurrentProcessId()) + L".bin");
+        std::error_code rmEc;
+        std::filesystem::remove(zeroSizeLocal, rmEc);
+        const auto unknownDownload = controller.EnqueueDownload(1, L"/controlled/mcp.bin", zeroSizeLocal.wstring(), 0, true, error, true);
+        Check(unknownDownload != 0, "enqueue zero-size MCP download");
+        SftpControllerTestAccess::Control(controller, [zeroSizeLocal](auto& done, const auto*, const auto&) {
+            std::ofstream out(zeroSizeLocal, std::ios::binary);
+            out << std::string(1234, 'Z');
+            done.success = true;
+        });
+        Check(controller.Begin(unknownDownload, {}), "begin zero-size MCP download");
+        controller.Join();
+        result = controller.TakeResult(); Check(result && result->success, "zero-size download result delivered");
+        controller.Finish(*result, &session, true);
+        Check(controller.Transfers().back().state == SftpController::TransferState::Completed &&
+              controller.Transfers().back().total == 1234 &&
+              controller.Transfers().back().transferred == 1234 &&
+              controller.Transfers().back().percent == 100,
+              "unknown-size download backfills bytes and total from downloaded file size");
+        std::filesystem::remove(zeroSizeLocal, rmEc);
+        controller.ClearFinished();
         auto gate = std::make_shared<Gate>();
         SftpControllerTestAccess::Control(controller, [gate](auto&, const auto* cancel, const auto&) { gate->Run(cancel); });
         const auto canceled = controller.EnqueueUpload(1, L"controller-input.tmp", L"/controlled", error);
@@ -83,9 +106,9 @@ int main() {
         Check(cancelUsec < 100000, "cancel acceptance blocks the UI caller");
         controller.Join(); result = controller.TakeResult(); Check(result && result->canceled, "worker observes persistent cancellation");
         controller.Finish(*result, &session, true);
-        Check(controller.Transfers()[1].state == SftpController::TransferState::Canceled, "cancellation remains canceled at completion");
+        Check(controller.Transfers()[0].state == SftpController::TransferState::Canceled, "cancellation remains canceled at completion");
         controller.Retry(canceled, false);
-        Check(controller.Transfers()[1].state == SftpController::TransferState::Failed, "retry cannot silently bind to another session");
+        Check(controller.Transfers()[0].state == SftpController::TransferState::Failed, "retry cannot silently bind to another session");
         controller.Retry(canceled, true);
         Check(controller.Next() && controller.Next()->id == canceled && controller.Next()->transferred == 0,
               "retry is explicit and resets submission progress");

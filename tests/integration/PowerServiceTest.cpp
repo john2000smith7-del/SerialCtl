@@ -770,7 +770,36 @@ void TestBoardSmokeReservation() {
     PowerServiceTestAccess::SetBoardSmokeTestAuthorization(false);
 }
 
+void TestShutdownTurnsOffManualOutputs() {
+    PowerService power;
+    Expect(Wait(power, power.Submit({{"type", "connect"}, {"backend", "simulation"}})).value("state", "") == "completed",
+           "Connect simulation for shutdown manual-OFF test");
+    Expect(Wait(power, power.Submit({{"type", "batch"}, {"mode", "independent"}, {"settings", Json::array({
+        Json{{"channels", {1}}, {"voltage", 3.3}, {"current", 0.5}},
+        Json{{"channels", {3}}, {"voltage", 1.8}, {"current", 0.2}}
+    })}})).value("state", "") == "completed", "Save CH1 and CH3 for shutdown test");
+    Expect(Wait(power, power.Submit({{"type", "output"}, {"channels", {1, 3}}, {"enabled", true}})).value("state", "") == "completed",
+           "Manually turn CH1 and CH3 ON without starting any task");
+    const size_t beforeWrites = power.State().value("testWrites", Json::array()).size();
+    power.Shutdown();
+    const auto st = power.State();
+    const auto writes = st.value("testWrites", Json::array());
+    std::string selected;
+    bool ch1Off = false, ch3Off = false;
+    for (size_t i = beforeWrites; i < writes.size(); ++i) {
+        const auto line = writes[i].get<std::string>();
+        if (line.rfind("INST:NSEL ", 0) == 0) selected = line;
+        if (line == "CHAN:OUTP OFF") {
+            if (selected == "INST:NSEL 1") ch1Off = true;
+            if (selected == "INST:NSEL 3") ch3Off = true;
+        }
+    }
+    Expect(!st.value("connected", true) && ch1Off && ch3Off && !st.value("unconfirmedPowerOff", true),
+           "Shutdown powers off all manually enabled channels cleanly");
+}
+
 int main() {
+    TestShutdownTurnsOffManualOutputs();
     TestBoardSmokeReservation();
     TestConnectZeroingAndFailures();
     TestKeywordCycle();

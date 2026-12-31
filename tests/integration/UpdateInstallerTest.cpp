@@ -165,14 +165,16 @@ struct Fixture {
         Check(!fs::exists(root / L"README.md"), "newly added file removed by rollback");
         Check(Read(root / L"update.ini") == "private user update URL" && Read(root / L"drivers" / L"driver.txt") == "preserve driver", "configuration and driver bytes preserved");
     }
-    void ExecutablePayload(Key &key, bool embedded = false) {
+    void ExecutablePayload(Key &key, bool embedded = false, const fs::path& replacement = {},
+                           const std::string& version = "V9.0.0") {
         fs::copy_file(Self(), root / L"serialctl.exe", fs::copy_options::overwrite_existing);
-        fs::copy_file(Self(), stage / L"files" / L"serialctl.exe", fs::copy_options::overwrite_existing);
-        Write(stage / L"files" / L"VERSION", "PROJECT_VERSION=V9.0.0\nCPP_VERSION=V9.0.0\n");
+        fs::copy_file(replacement.empty() ? Self() : replacement, stage / L"files" / L"serialctl.exe",
+                      fs::copy_options::overwrite_existing);
+        Write(stage / L"files" / L"VERSION", "PROJECT_VERSION=" + version + "\nCPP_VERSION=" + version + "\n");
         Json manifest{{"schema", 1},
                       {"product", "SerialCtl"},
                       {"architecture", "x64"},
-                      {"version", "V9.0.0"},
+                      {"version", version},
                       {"files", Json::array()}};
         for (const auto &item : fs::directory_iterator(stage / L"files")) {
             const auto name = item.path().filename().u8string();
@@ -269,6 +271,48 @@ int Child(int count, wchar_t** args, bool& handled) {
 }
 int wmain(int argc, wchar_t** argv) {
     try {
+        if (argc==4 && std::wstring_view(argv[1])==L"--qt-replacement") {
+            const fs::path replacement=fs::absolute(argv[2]);
+            const auto version=serialctl::WideToMultiByte(argv[3],CP_UTF8);
+            Key key;
+            for (bool mismatch : {false,true}) {
+                Fixture f(mismatch ? 102 : 101);
+                const auto data=f.root / L"qt-profile";
+                if (!SetEnvironmentVariableW(L"SERIALCTL_QT_DATA_DIR",data.c_str()) ||
+                    !SetEnvironmentVariableW(L"QT_QPA_PLATFORM",L"windows") ||
+                    !SetEnvironmentVariableW(L"QML_DISABLE_DISK_CACHE",L"1"))
+                    throw std::runtime_error("Cannot isolate Qt replacement environment");
+                f.ExecutablePayload(key,true,replacement,mismatch ? "V9.0.0" : version);
+                const auto oldHash=Sha256File(f.root / L"serialctl.exe");
+                Process parent(f.root / L"serialctl.exe", L"--test-update-parent " + serialctl::QuoteCommandLineArgument(f.stage.wstring()));
+                Check(parent.Wait()==0,"signed test update parent exits normally");
+                if (mismatch) {
+                    Check(WaitFile(f.root / L"recovered.txt"),"Qt compiled version mismatch rolls back and restarts old executable");
+                    Check(Sha256File(f.root / L"serialctl.exe")==oldHash,"rollback restored original executable");
+                } else {
+                    Check(WaitText(f.stage / L"update.log","COMMITTED " + version),"real Qt first frame commits signed fixture transaction");
+                    Check(Sha256File(f.root / L"serialctl.exe")==Sha256File(replacement),"committed executable matches Qt candidate");
+                    // The installation is unique; close only its replacement window.
+                    const auto expected=f.root / L"serialctl.exe";
+                    EnumWindows([](HWND window,LPARAM parameter)->BOOL {
+                        DWORD pid=0;
+                        GetWindowThreadProcessId(window,&pid);
+                        HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+                        if (!process) return TRUE;
+                        wchar_t path[32768]{};
+                        DWORD length=32768;
+                        if (QueryFullProcessImageNameW(process,0,path,&length) &&
+                            _wcsicmp(path,reinterpret_cast<const wchar_t*>(parameter))==0)
+                            PostMessageW(window,WM_CLOSE,0,0);
+                        CloseHandle(process);
+                        return TRUE;
+                    },reinterpret_cast<LPARAM>(expected.c_str()));
+                }
+                Check(Read(f.root / L"update.ini")=="private user update URL" &&
+                      Read(f.root / L"drivers" / L"driver.txt")=="preserve driver","Qt upgrade fixture preserves configuration and driver bytes");
+            }
+            return 0;
+        }
         bool handled = false;
         const int childResult = Child(argc, argv, handled);
         if (handled) return childResult;

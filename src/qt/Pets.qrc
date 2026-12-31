@@ -1,0 +1,11 @@
+<RCC>
+    <qresource prefix="/pets">
+        <file alias="ai-pet-actions.png">../app/assets/ai-pet-actions.png</file>
+        <file alias="ai-pet-cat.png">../app/assets/ai-pet-cat.png</file>
+        <file alias="ai-pet-kitty-classic.png">../app/assets/ai-pet-kitty-classic.png</file>
+        <file alias="ai-pet-lulu-v2.png">../app/assets/ai-pet-lulu-v2.png</file>
+        <file alias="ai-pet-red-cat.png">../app/assets/ai-pet-red-cat.png</file>
+        <file alias="ai-pet-whale-v2.png">../app/assets/ai-pet-whale-v2.png</file>
+        <file alias="ai-pet.png">../app/assets/ai-pet.png</file>
+    </qresource>
+</RCC>

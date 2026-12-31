@@ -147,7 +147,7 @@ TerminalFeedResult TerminalModel::Feed(const std::wstring& text, const std::wstr
     for (const wchar_t character : text) {
         // Do not enter or finish a pending device VT sequence with local text.
         if (localEcho) {
-            if (character == L'\r' || character == L'\n' || character == L'\t')
+            if (character == L'\r' || character == L'\n' || character == L'\t' || character == L'\b')
                 ControlCharacter(character, timestamp, result);
             else if (character >= 0x20 && !(character >= 0x7f && character <= 0x9f))
                 PutCharacter(character, timestamp, result, false);
@@ -464,6 +464,9 @@ void TerminalModel::ScrollDown(int count) {
 void TerminalModel::EraseDisplay(int mode) {
     Screen& screen = ActiveScreen();
     if (mode == 2 || mode == 3) {
+        // Firmware/UEFI full-screen clears on the primary screen must not leak a stale
+        // SGR 7 reverse-video flag into subsequent plain kernel boot output.
+        if (!alternateScreen_) attributes_.inverse = false;
         for (TerminalLine& line : screen.lines) line = EraseBlankLine();
         if (mode == 3) {
             ++screenGeneration_;
@@ -739,6 +742,21 @@ void TerminalModel::ExecuteCsi(wchar_t finalCharacter, TerminalFeedResult& resul
         }
         break;
     case L'p':
+        if (prefix == L'!') {
+            // VT220 DECSTR (Soft Terminal Reset): reset SGR/modes without clearing screen history.
+            attributes_ = {};
+            savedAttributes_ = {};
+            cursorVisible_ = true;
+            originMode_ = false;
+            autoWrap_ = true;
+            insertMode_ = false;
+            decSpecialGraphics_ = false;
+            applicationCursorKeys_ = false;
+            screen.scrollTop = 0;
+            screen.scrollBottom = rows_ - 1;
+            screen.wrapPending = false;
+            return;
+        }
         if (prefix == L'?' && !csiBuffer_.empty() && csiBuffer_.back() == L'$' &&
             responseRole_ == ResponseRole::Owner) {
             const int mode = parameters[0];
@@ -1433,6 +1451,54 @@ std::wstring TerminalModel::LineText(size_t displayLine, bool trimRight) const {
 
 std::wstring TerminalModel::CurrentLineText() const {
     return LineText(CursorDisplayLine());
+}
+
+std::wstring TerminalModel::CurrentLogicalLineText(
+    bool trimRight, size_t maximumRows, bool joinReadlineWideBreak) const {
+    const size_t total = HistorySize() + ActiveScreen().lines.size();
+    if (!total) return {};
+    if (alternateScreen_) return LineText(CursorDisplayLine(), trimRight);
+    const size_t cursor = std::min(HistorySize() + static_cast<size_t>(ActiveScreen().cursorRow), total - 1);
+    auto continuesLine = [&](const TerminalLine& prev, const TerminalLine& curr) {
+        if (prev.wrapped && curr.logicalId && curr.logicalId == prev.logicalId &&
+            curr.logicalOffset > prev.logicalOffset)
+            return true;
+        // GNU Readline emits "\r\n\r" before a 2-column glyph when only 1 cell remains at the right margin.
+        return joinReadlineWideBreak && columns_ >= 2 &&
+               prev.used == static_cast<size_t>(columns_ - 1) &&
+               curr.used >= 2 && !curr.cells.empty() && IsWideCharacter(curr.cells[0].character);
+    };
+    size_t first = cursor;
+    size_t span = 1;
+    while (first > 0) {
+        const auto& prev = RawDisplayLine(first - 1);
+        const auto& curr = RawDisplayLine(first);
+        if (!continuesLine(prev, curr)) break;
+        if (maximumRows && span >= maximumRows) return {};
+        --first;
+        ++span;
+    }
+    size_t last = cursor;
+    while (last + 1 < total) {
+        const auto& curr = RawDisplayLine(last);
+        const auto& next = RawDisplayLine(last + 1);
+        if (!continuesLine(curr, next)) break;
+        if (maximumRows && span >= maximumRows) return {};
+        ++last;
+        ++span;
+    }
+    std::wstring text;
+    for (size_t row = first; row <= last; ++row) {
+        const auto& line = RawDisplayLine(row);
+        const size_t used = std::min(line.used, line.cells.size());
+        for (size_t col = 0; col < used; ++col) {
+            if (!line.cells[col].continuation) text += line.cells[col].character;
+        }
+    }
+    if (trimRight) {
+        while (!text.empty() && text.back() == L' ') text.pop_back();
+    }
+    return text;
 }
 
 std::wstring TerminalModel::SelectedText(size_t firstLine, int firstColumn,

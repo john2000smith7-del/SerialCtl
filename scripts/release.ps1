@@ -2,7 +2,9 @@
 param(
     [string]$TestFixtureDirectory,
 
-    [switch]$ProductionOnly
+    [switch]$ProductionOnly,
+
+    [switch]$KeepBuild
 )
 
 Set-StrictMode -Version Latest
@@ -47,11 +49,19 @@ if (-not (Test-Path -LiteralPath $candidateArchive -PathType Leaf)) {
 $candidateHash = (Get-FileHash -LiteralPath $candidateArchive -Algorithm SHA256).Hash
 
 if (-not $ProductionOnly) {
-    Write-Host '==> Native extraction of the exact full release ZIP (temporary test signature)'
-    $archiveTest = Join-Path (Get-SerialCtlBuildOutputDirectory -Architecture x64 -Configuration Release -RepositoryRoot $repositoryRoot) 'update_client_test.exe'
-    python (Join-Path $repositoryRoot 'tests/integration/test_full_update_archive.py') $candidateArchive $archiveTest
-    if ($LASTEXITCODE -ne 0) {
-        throw 'The full release ZIP failed native update extraction verification'
+    if (Test-SerialCtlUsesQtStatic -RepositoryRoot $repositoryRoot) {
+        Write-Host '==> Verify schema-2 archive descriptor on the exact full release ZIP'
+        python (Join-Path $repositoryRoot 'tools/new_update_feed.py') --describe-archive $candidateArchive | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw 'The full Qt release ZIP failed schema-2 update feed descriptor verification'
+        }
+    } else {
+        Write-Host '==> Native extraction of the exact full release ZIP (temporary test signature)'
+        $archiveTest = Join-Path (Get-SerialCtlBuildOutputDirectory -Architecture x64 -Configuration Release -RepositoryRoot $repositoryRoot) 'update_client_test.exe'
+        python (Join-Path $repositoryRoot 'tests/integration/test_full_update_archive.py') $candidateArchive $archiveTest
+        if ($LASTEXITCODE -ne 0) {
+            throw 'The full release ZIP failed native update extraction verification'
+        }
     }
 }
 
@@ -119,8 +129,12 @@ try {
     throw $promotionError
 }
 
-Write-Host '==> Remove disposable build state after successful promotion'
-Remove-SerialCtlSafeDirectory -Path $buildRoot -AllowedParent $repositoryRoot
+if (-not $KeepBuild) {
+    Write-Host '==> Remove disposable build state after successful promotion'
+    Remove-SerialCtlSafeDirectory -Path $buildRoot -AllowedParent $repositoryRoot
+} else {
+    Write-Host '==> KeepBuild requested; retaining build directory'
+}
 
 $publishedHash = (Get-FileHash -LiteralPath $finalArchive -Algorithm SHA256).Hash.ToLowerInvariant()
 Write-Host "[PASS] Local release ready: $finalArchive"

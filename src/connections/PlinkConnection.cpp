@@ -61,7 +61,7 @@ bool PlinkConnection::Start(DataCallback onData, StatusCallback onStatus, std::w
     for (int attempt = 0; attempt < (isTelnet ? 1 : 2); ++attempt) {
         hostKey_.clear();
         if (!isTelnet && !ResolvePuttyHostKey(plink, host_, port_, username_, password_,
-                hostKey_, error, &cancelStarting_, {}, reverify, 0, interactive)) {
+                hostKey_, error, &cancelStarting_, confirmHostKey_, reverify, 0, interactive)) {
             return false;
         }
         passwordPipe_.Reset();

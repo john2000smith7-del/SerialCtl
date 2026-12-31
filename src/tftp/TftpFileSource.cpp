@@ -2,6 +2,7 @@
 #include "Win32Helpers.h"
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <filesystem>
 #include <memory>
 #include <utility>
@@ -221,6 +222,15 @@ bool ListLocalTftpDirectory(const std::wstring& dirPath, std::vector<TftpDirecto
         entry.name = utf8Name;
         entry.size = (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
         entry.sizeKnown = true;
+        entry.modifiedSortKey = (static_cast<uint64_t>(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime;
+        FILETIME localFt{};
+        SYSTEMTIME st{};
+        if (FileTimeToLocalFileTime(&fd.ftLastWriteTime, &localFt) && FileTimeToSystemTime(&localFt, &st)) {
+            char buf[32]{};
+            std::snprintf(buf, sizeof(buf), "%04u-%02u-%02u %02u:%02u",
+                          st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
+            entry.modified = buf;
+        }
         entries.push_back(std::move(entry));
     } while (FindNextFileW(find, &fd));
 

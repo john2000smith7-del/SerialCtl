@@ -119,6 +119,13 @@ def main():
     def class_name(h):
         name=c.create_unicode_buffer(128);user.GetClassNameW(h,name,len(name))
         return name.value
+    def window_title(h):
+        title=c.create_unicode_buffer(256);user.GetWindowTextW(h,title,len(title))
+        return title.value
+    def is_app_window(h):
+        cls=class_name(h)
+        if cls==MAIN_WINDOW_CLASS:return True
+        return cls.startswith('Qt5') and 'QWindow' in cls and window_title(h)=='SerialCtl'
     def windows(cls=None):
         result=[]
         @callback
@@ -126,7 +133,9 @@ def main():
             if user.IsWindowVisible(h) and (cls is None or class_name(h)==cls):result.append(h)
             return True
         user.EnumWindows(visit,0);return result
-    require(not windows(MAIN_WINDOW_CLASS),'An existing GUI instance is running')
+    def app_windows():
+        return [h for h in windows() if is_app_window(h)]
+    require(not app_windows(),'An existing GUI instance is running')
     def wait(fn,seconds=60,*,message='Upgrade stage timed out'):
         deadline=time.monotonic()+seconds
         while time.monotonic()<deadline:
@@ -211,8 +220,8 @@ def main():
         sample('lastInstallErrorLog',lambda:log_excerpt(root/'last-install-error.log'))
         return snapshot
     def shutdown_apps():
-        for h in windows(MAIN_WINDOW_CLASS):user.PostMessageW(h,0x10,0,0)
-        wait(lambda:not windows(MAIN_WINDOW_CLASS),20)
+        for h in app_windows():user.PostMessageW(h,0x10,0,0)
+        wait(lambda:not app_windows(),20)
     shell.SHGetFolderPathW.argtypes=(w.HWND,c.c_int,w.HANDLE,w.DWORD,w.LPWSTR)
     buf=c.create_unicode_buffer(260);require(shell.SHGetFolderPathW(None,0x1A,None,0,buf)==0,'No actual profile directory')
     config=Path(buf.value)/'SerialCtl';backup=config.with_name('SerialCtl.upgrade-backup-'+uuid.uuid4().hex)
@@ -492,7 +501,7 @@ def main():
                 wait_install(lambda:observed_log(commit_marker),'Installer did not log COMMITTED for the signed version in this case')
                 case['phase']='await-new-main-window'
                 def restarted_pid():
-                    return next((pid for h in windows(MAIN_WINDOW_CLASS)
+                    return next((pid for h in app_windows()
                                  if (pid:=window_pid(h)) and pid!=old_pid),None)
                 case['restartedPid']=wait(restarted_pid,30,message='No visible SerialCtl main window with a new PID after commit')
                 case['phase']='verify-installed-files'

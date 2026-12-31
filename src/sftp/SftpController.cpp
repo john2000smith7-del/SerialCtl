@@ -242,6 +242,10 @@ bool SftpController::Finish(Result& result, Session* session, bool selected) {
             item->state = result.success ? TransferState::Completed : (result.canceled ? TransferState::Canceled : TransferState::Failed);
             item->error = result.error;
             if (result.success) {
+                if (item->direction == Direction::Download && item->total == 0) {
+                    const std::uint64_t downloadedSize = LocalFileSize(item->localPath);
+                    if (downloadedSize > 0) item->total = downloadedSize;
+                }
                 item->percent = 100; item->transferred = item->total;
                 if (item->direction == Direction::Upload) { refreshSession_ = item->sessionId; refreshDirectory_ = item->remotePath; }
             }

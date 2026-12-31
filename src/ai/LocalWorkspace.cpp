@@ -101,10 +101,49 @@ std::string Win32ErrorUtf8(DWORD code = GetLastError()) {
     return WideToUtf8(msg);
 }
 
+bool MatchAllowedWslUncWide(const std::wstring &path, size_t &rootEndOut) {
+    rootEndOut = 0;
+    if (path.size() < 8 || path[0] != L'\\' || path[1] != L'\\')
+        return false;
+    std::wstring lower;
+    lower.reserve(std::min<size_t>(path.size(), 24));
+    for (size_t i = 0; i < std::min<size_t>(path.size(), 24); ++i)
+        lower.push_back(static_cast<wchar_t>(towlower(path[i])));
+    size_t hostEnd = 0;
+    if (lower.rfind(L"\\\\wsl$\\", 0) == 0)
+        hostEnd = 7;
+    else if (lower.rfind(L"\\\\wsl.localhost\\", 0) == 0)
+        hostEnd = 16;
+    else
+        return false;
+    if (hostEnd >= path.size())
+        return false;
+    size_t distroEnd = path.find(L'\\', hostEnd);
+    if (distroEnd == std::wstring::npos)
+        distroEnd = path.size();
+    const std::wstring distro = path.substr(hostEnd, distroEnd - hostEnd);
+    if (distro.empty() || distro == L"." || distro == L"..")
+        return false;
+    for (wchar_t c : distro) {
+        if (c == L':' || c == L'<' || c == L'>' || c == L'"' || c == L'|' || c == L'?' || c == L'*')
+            return false;
+    }
+    rootEndOut = distroEnd;
+    return true;
+}
+
 std::wstring NormalizeWideSlashes(std::wstring path) {
     for (wchar_t &ch : path) {
         if (ch == L'/')
             ch = L'\\';
+    }
+    size_t wslRootEnd = 0;
+    if (MatchAllowedWslUncWide(path, wslRootEnd)) {
+        while (path.size() > wslRootEnd + 1 && path.back() == L'\\')
+            path.pop_back();
+        if (path.size() == wslRootEnd)
+            path.push_back(L'\\');
+        return path;
     }
     while (path.size() > 3 && path.back() == L'\\')
         path.pop_back();
@@ -116,12 +155,19 @@ std::wstring NormalizeWideSlashes(std::wstring path) {
 }
 
 bool StripDosDevicePrefix(std::wstring &path) {
-    if (path.rfind(L"\\\\?\\UNC\\", 0) == 0)
-        return false; // Reject UNC targets strictly
+    if (path.rfind(L"\\\\?\\UNC\\", 0) == 0) {
+        path = L"\\\\" + path.substr(8);
+        path = NormalizeWideSlashes(std::move(path));
+        size_t wslRootEnd = 0;
+        return MatchAllowedWslUncWide(path, wslRootEnd);
+    }
     if (path.rfind(L"\\\\?\\", 0) == 0)
         path.erase(0, 4);
-    if (path.size() >= 2 && path[0] == L'\\' && path[1] == L'\\')
-        return false;
+    if (path.size() >= 2 && path[0] == L'\\' && path[1] == L'\\') {
+        path = NormalizeWideSlashes(std::move(path));
+        size_t wslRootEnd = 0;
+        return MatchAllowedWslUncWide(path, wslRootEnd);
+    }
     path = NormalizeWideSlashes(std::move(path));
     return path.size() >= 3 && path[1] == L':' && path[2] == L'\\';
 }
@@ -228,7 +274,9 @@ bool ResolvePathInsideRoot(const std::wstring &canonicalRoot, const std::string 
         if (ch == L'/')
             ch = L'\\';
     }
-    if (wideInput.rfind(L"\\\\", 0) == 0) {
+    size_t wslInputEnd = 0;
+    const bool isAllowedWslInput = MatchAllowedWslUncWide(wideInput, wslInputEnd);
+    if (wideInput.rfind(L"\\\\", 0) == 0 && !isAllowedWslInput) {
         errorOut = "UNC and device paths are forbidden";
         return false;
     }
@@ -238,13 +286,22 @@ bool ResolvePathInsideRoot(const std::wstring &canonicalRoot, const std::string 
                                 ((wideInput[0] >= L'A' && wideInput[0] <= L'Z') ||
                                  (wideInput[0] >= L'a' && wideInput[0] <= L'z')) &&
                                 wideInput[1] == L':' && wideInput[2] == L'\\';
-    if (hasDrivePrefix) {
+    if (hasDrivePrefix || isAllowedWslInput) {
         const std::wstring normAbs = NormalizeWideSlashes(wideInput);
-        if (!IsSameOrChildCanonicalPath(canonicalRoot, normAbs)) {
+        // Normalize \\wsl$\ vs \\wsl.localhost\ equivalence against canonicalRoot if both are WSL paths.
+        std::wstring matchAbs = normAbs;
+        size_t rootWslEnd = 0;
+        if (isAllowedWslInput && MatchAllowedWslUncWide(canonicalRoot, rootWslEnd)) {
+            const std::wstring rootHost = canonicalRoot.substr(0, canonicalRoot.find(L'\\', 2));
+            const size_t inputHostEnd = matchAbs.find(L'\\', 2);
+            if (inputHostEnd != std::wstring::npos)
+                matchAbs = rootHost + matchAbs.substr(inputHostEnd);
+        }
+        if (!IsSameOrChildCanonicalPath(canonicalRoot, matchAbs)) {
             errorOut = "Path escapes active local workspace root";
             return false;
         }
-        if (SamePathInsensitive(canonicalRoot, normAbs)) {
+        if (SamePathInsensitive(canonicalRoot, matchAbs)) {
             if (!allowEmptyAsRoot) {
                 errorOut = "Cannot target workspace root directory for this operation";
                 return false;
@@ -255,7 +312,7 @@ bool ResolvePathInsideRoot(const std::wstring &canonicalRoot, const std::string 
         std::wstring prefix = canonicalRoot;
         if (prefix.back() != L'\\')
             prefix.push_back(L'\\');
-        relPart = normAbs.substr(prefix.size());
+        relPart = matchAbs.substr(prefix.size());
     } else {
         if (wideInput.front() == L'\\' || wideInput.find(L':') != std::wstring::npos) {
             errorOut = "Path must be relative to the local workspace or inside its root";
@@ -850,6 +907,39 @@ bool SameCommandFile(const CommandFile &left, const CommandFile &right) {
     return left.metadata.nFileSizeHigh == right.metadata.nFileSizeHigh &&
            left.metadata.nFileSizeLow == right.metadata.nFileSizeLow &&
            CompareFileTime(&left.metadata.ftLastWriteTime, &right.metadata.ftLastWriteTime) == 0;
+}
+
+bool IsCompiledBinaryHeader(const std::string &bytes) {
+    if (bytes.size() >= 4 && bytes.compare(0, 4, "\x7F" "ELF") == 0)
+        return true;
+    if (bytes.size() >= 8 && bytes.compare(0, 8, "!<arch>\n") == 0)
+        return true;
+    if (bytes.size() >= 4 && (bytes.compare(0, 4, "\xFE\xED\xFA\xCE") == 0 ||
+                              bytes.compare(0, 4, "\xCE\xFA\xED\xFE") == 0 ||
+                              bytes.compare(0, 4, "\xFE\xED\xFA\xCF") == 0 ||
+                              bytes.compare(0, 4, "\xCF\xFA\xED\xFE") == 0 ||
+                              bytes.compare(0, 4, "\xCA\xFE\xBA\xBE") == 0 ||
+                              bytes.compare(0, 4, "BC\xC0\xDE") == 0))
+        return true;
+    if (bytes.size() >= 64 && bytes[0] == 'M' && bytes[1] == 'Z' && ContainsNulByte(bytes))
+        return true;
+    return false;
+}
+
+bool IsCompiledBinaryCommandFile(const std::wstring &root, const std::string &relPath, const CommandFile *file) {
+    if (!file)
+        return false;
+    if (file->hasContent)
+        return IsCompiledBinaryHeader(file->content);
+    std::wstring resolved;
+    std::string err;
+    if (!ResolvePathInsideRoot(root, relPath, false, resolved, err))
+        return false;
+    std::string head;
+    bool truncated = false;
+    if (!ReadFileBoundedBytes(resolved, 64, head, truncated, err, &root))
+        return false;
+    return IsCompiledBinaryHeader(head);
 }
 
 bool CommandFileText(const CommandFile *file, std::string &text) {
@@ -2096,6 +2186,9 @@ Json LocalWorkspaceService::RunWorkspaceProcess(const LocalWorkspaceSnapshot &sn
             if (epochCancel->load())
                 return;
             if (IsBuildOrIntermediateArtifactPath(path))
+                return;
+            if ((newFile && IsCompiledBinaryCommandFile(snap.canonicalRoot, path, newFile)) ||
+                (!newFile && oldFile && oldFile->hasContent && IsCompiledBinaryHeader(oldFile->content)))
                 return;
             if (emitted >= 100) {
                 limited = true;

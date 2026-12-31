@@ -117,6 +117,10 @@ public:
 
     std::wstring LineText(size_t displayLine, bool trimRight = true) const;
     std::wstring CurrentLineText() const;
+    // Returns the full soft-wrapped logical line containing the cursor (bounded to maximumRows visual rows).
+    // When joinReadlineWideBreak is true, also stitches GNU Readline's explicit margin break before a 2-column glyph.
+    std::wstring CurrentLogicalLineText(bool trimRight = true, size_t maximumRows = 64,
+                                        bool joinReadlineWideBreak = false) const;
     std::wstring PlainText(bool includeTimestamps) const;
     // Inclusive cell endpoints; preserve written spaces and hard line breaks,
     // but omit unused padding and wide-character continuation cells.

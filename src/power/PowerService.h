@@ -16,6 +16,7 @@ class PowerService {
     PowerService();
     ~PowerService();
     static bool ConnectionAvailable() { return testEnabled_.load(); }
+    bool LockPending() const;
     bool AuthorizeTest(const std::wstring& password);
     void DisableTest();
     static constexpr const char *ConnectionUnavailableMessage() {
@@ -101,7 +102,11 @@ class PowerService {
     std::uint64_t taskRecoveryEpoch_ = 0;
     std::atomic<bool> emergencyActionInFlight_{false};
     std::atomic<bool> emergencyOutputActive_[3]{};
+    std::atomic<unsigned> liveHardwareOutputMask_{0};
+    static void WriteRecoveryFile(const Json &channels);
     void SyncEmergencyFlagsLocked();
+    static void SyncRecoveryFileAll();
     static void ClearRecoveryFile();
+    unsigned activeRecoveryMask_ = 0;
 };
 } // namespace serialctl

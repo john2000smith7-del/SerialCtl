@@ -107,7 +107,11 @@ Json AiDeviceBridge::Request(const std::string& method, const Json& params, std:
     if (!session || !*ai::TerminalKind(session->mode) || !session->connection || !session->connection->IsConnected())
         return error("Associated terminal session is not open; no connection was opened automatically");
     if (method == "boot_enter") {
-        if (session->state.bootRestartUsed) return error("A reboot was already submitted in this task; query boot_status instead of resubmitting");
+        const auto prevBoot = session->state.boot->Status(now);
+        const bool prevNeverRebooted = prevBoot.state == "failed" &&
+                                       prevBoot.error.find("Reboot did not start") != std::string::npos;
+        if (session->state.bootRestartUsed && !prevNeverRebooted)
+            return error("A reboot was already submitted in this task; query boot_status instead of resubmitting");
         if ((session->mode != 1 && session->mode != 3) || context.macroRunning)
             return error("Boot entry requires the explicitly selected idle board serial connection");
         const auto preset = params.value("preset", std::string());
@@ -245,6 +249,40 @@ Json AiDeviceBridge::Request(const std::string& method, const Json& params, std:
         }
         const bool gap = after && (after > session->state.aiCursor ||
             (!session->state.aiOutput.empty() && after + 1 < session->state.aiOutput.front().seq));
+        const auto lineW = Trim(session->terminal.CurrentLineText());
+        std::string currentLine = WideToMultiByte(lineW, CP_UTF8);
+        if (currentLine.size() > 160) currentLine.erase(0, currentLine.size() - 160);
+        const bool outputSinceCmd = session->state.aiCursor > session->state.aiCommandCursor;
+        const std::uint64_t idleMs = session->state.aiLastReceivedAt ? (now - session->state.aiLastReceivedAt) : 0;
+        const std::uint64_t cmdAgeMs = session->state.aiCommandAt ? (now - session->state.aiCommandAt) : 0;
+        const auto endsWithPrompt = [&](const std::string& s) -> bool {
+            if (s.empty()) return false;
+            const char lastCh = s.back();
+            if (lastCh == '#' || lastCh == '$' || lastCh == '>') return true;
+            if (s.size() >= 6 && s.compare(s.size() - 6, 6, "login:") == 0) return true;
+            if (s.size() >= 9 && s.compare(s.size() - 9, 9, "Password:") == 0) return true;
+            return false;
+        };
+        const bool promptDetected = endsWithPrompt(currentLine);
+        std::string likelyState = "idle";
+        if (boot.state == "interrupting" || boot.state == "prepared" || boot.state == "armed") {
+            likelyState = "boot_interrupting";
+        } else if (session->state.aiCommandAt) {
+            if (outputSinceCmd && promptDetected && idleMs >= 150)
+                likelyState = "completed_prompt";
+            else if (session->state.aiLastReceivedAt && idleMs < 1500)
+                likelyState = "streaming_output";
+            else if (!outputSinceCmd && cmdAgeMs >= 5000)
+                likelyState = "silent_after_command";
+            else if (session->state.aiLastReceivedAt && idleMs >= 60000)
+                likelyState = "long_silence_warning";
+            else if (outputSinceCmd)
+                likelyState = "interactive_or_running";
+            else
+                likelyState = "waiting_initial_output";
+        } else if (session->state.aiLastReceivedAt && idleMs < 1500) {
+            likelyState = "streaming_output";
+        }
         return {{"sessionId", id}, {"name", WideToMultiByte(session->name, CP_UTF8)},
             {"text", text}, {"source", "device-output"}, {"kind", ai::TerminalKind(session->mode)},
             {"encoding", "UTF-8"}, {"sourceCodePage", session->connection->OutputCodePage() ? session->connection->OutputCodePage() : session->codePage},
@@ -252,12 +290,17 @@ Json AiDeviceBridge::Request(const std::string& method, const Json& params, std:
             {"cursor", session->state.aiCursor}, {"gap", gap}, {"truncated", limited || session->state.aiTruncated},
             {"transportNotice", session->state.aiTransportNotice},
             {"maximumBytes", 65536}, {"maximumLines", lines}, {"bytes", text.size()},
-            {"lastOutputAgeMs", session->state.aiLastReceivedAt ? Json(now - session->state.aiLastReceivedAt) : Json(nullptr)},
+            {"lastOutputAgeMs", session->state.aiLastReceivedAt ? Json(idleMs) : Json(nullptr)},
+            {"idleMs", session->state.aiLastReceivedAt ? Json(idleMs) : Json(nullptr)},
             {"commandId", session->state.aiCommandNumber},
-            {"commandAgeMs", session->state.aiCommandAt ? Json(now - session->state.aiCommandAt) : Json(nullptr)},
-            {"outputSinceCommand", session->state.aiCursor > session->state.aiCommandCursor},
-            {"execution", "unknown"}, {"noOutputIsNotHangProof", true},
-            {"bootState",boot.state},{"bootEntered",boot.entered},{"bootPrompt",boot.prompt}};
+            {"commandAgeMs", session->state.aiCommandAt ? Json(cmdAgeMs) : Json(nullptr)},
+            {"outputSinceCommand", outputSinceCmd},
+            {"promptDetected", promptDetected},
+            {"currentLine", currentLine},
+            {"likelyState", likelyState},
+            {"execution", promptDetected && outputSinceCmd ? "prompt-observed" : "unknown"},
+            {"noOutputIsNotHangProof", true},
+            {"bootState",boot.state},{"bootEntered",boot.entered},{"bootPrompt",boot.prompt},{"bootError",boot.error}};
     }
     if (method == "command" || method == "text") {
         const auto boot=session->state.boot->Status(now);

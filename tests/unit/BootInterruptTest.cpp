@@ -44,7 +44,50 @@ int main() {
         Check(!boot.Status(4001).entered,"OSC title cannot fake a prompt");
         boot.Cancel();
         Check(boot.Poll(5000).empty(),"explicit cancel stops all later output");
-        std::cout<<"PASS: exact stop bytes/500ms, ANSI chunking, prompt evidence, cancellation generations and unchanged UEFI\n";
+        // Verify U-Boot Ctrl+C holds off at t=0ms so Linux 'reboot' is never killed by SIGINT,
+        // fires immediately on real reboot/boot transition output (catching RK3588 bootdelay=0),
+        // and auto-stops with failure if Linux keeps echoing ^C without rebooting.
+        {
+            Check(boot.PreparePreset("uboot_ctrl_c", 0, 6000, 300), "uboot_ctrl_c must prepare");
+            boot.RestartSubmitted(6000);
+            Check(boot.PollBurst(6000).bytes.empty(), "uboot_ctrl_c must not emit ^C at t=0ms and kill Linux reboot");
+            Check(boot.PollBurst(7000).bytes.empty(), "uboot_ctrl_c must hold off before reboot progress or 2.5s fallback");
+            const std::string rebootMsg = "\r\n[123.45] reboot: Restarting system\r\nDDR d5483af87d\r\n";
+            const auto triggered = boot.FeedBurst(rebootMsg.data(), rebootMsg.size(), 7100);
+            Check(triggered.bytes == "\x03", "uboot_ctrl_c must fire ^C immediately once reboot/DDR output appears");
+            const std::string prompt = "\r\n=> ";
+            boot.Feed(prompt.data(), prompt.size(), 7500);
+            Check(boot.Status(7500).entered && boot.Poll(8000).empty(), "uboot_ctrl_c must stop immediately on U-Boot prompt");
+
+            // Stuck-shell auto-stop: fallback fires at +2.5s, repeated ^C past +6s auto-fails instead of looping forever.
+            Check(boot.PreparePreset("uboot_ctrl_c", 0, 10000, 300), "stuck-shell prepare");
+            boot.RestartSubmitted(10000);
+            Check(boot.PollBurst(12499).bytes.empty() && boot.PollBurst(12500).bytes == "\x03", "quiet-reboot 2.5s fallback");
+            for (int k = 1; k <= 12; ++k) {
+                boot.PollBurst(12500 + k * 300);
+                const std::string echo = "root@firefly:~# ^C\r\n";
+                boot.Feed(echo.data(), echo.size(), 12500 + k * 300 + 10);
+            }
+            Check(boot.Status(16500).state == "failed" && boot.Poll(17000).empty(),
+                  "uboot_ctrl_c must auto-stop if shell keeps echoing ^C without rebooting");
+        }
+        // Verify UEFI F2/F10/F12/Del/Esc presets send exact wire sequences (never GUI 232start).
+        struct PresetExpect { const char* name; const char* bytes; bool uefi; };
+        for (const PresetExpect& p : {
+                PresetExpect{"uefi_f2", "\x1bOQ", true},
+                PresetExpect{"uefi_f10", "\x1b[21~", true},
+                PresetExpect{"uefi_f12", "\x1b[24~", true},
+                PresetExpect{"uefi_del", "\x1b[3~", true},
+                PresetExpect{"uefi_esc", "\x1b", true}}) {
+            Check(boot.PreparePreset(p.name, 0, 20000, 300), "extended boot preset must prepare");
+            boot.RestartSubmitted(20000);
+            const auto b = boot.PollBurst(20000);
+            Check(b.bytes == p.bytes, "extended boot preset must emit exact wire bytes");
+            const std::string done = "\r\nBoot Manager\r\nBoot Maintenance Manager\r\n";
+            boot.Feed(done.data(), done.size(), 20010);
+            Check(boot.Status(20010).entered && boot.Poll(21000).empty(), "extended boot preset must stop immediately on entry");
+        }
+        std::cout<<"PASS: exact stop bytes/500ms, ANSI chunking, prompt evidence, cancellation generations and UEFI F2/F10/F12/Del/Esc\n";
         return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }
