@@ -32,6 +32,10 @@ def digest(path):
 
 
 def required_client_versions(candidate, previous, older):
+    if candidate == "V2.0.32":
+        require((previous, older) == ("V2.0.31", "V2.0.30"),
+                "V2.0.32 requires only V2.0.31 and V2.0.30 as upgrade baselines")
+        return previous, older
     if candidate == "V2.0.31":
         require(previous == "V2.0.30" and older is None,
                 "V2.0.31 requires V2.0.30 as its sole upgrade baseline")

@@ -169,6 +169,24 @@ class ReleaseGateTests(unittest.TestCase):
             upgrade.validate_client_versions("V2.0.30", None, "V2.0.31", forward_fixture=True)
 
 
+    def test_v2032_requires_both_approved_baselines_and_all_six_cases(self):
+        report = {"status": "PASS", "candidateSha256": self.archive, "metadataSha256": "4" * 64,
+                  "previousVersion": "V2.0.31", "olderVersion": "V2.0.30", "cases": []}
+        for version in ("V2.0.31", "V2.0.30"):
+            for fields in (("invalidSignature",), ("corruptArchive", "oldExecutablePreserved"),
+                           ("signature", "installation", "healthyRestart", "configurationAndNotebook", "driverAndUserFiles")):
+                report["cases"].append({"from": version, **dict.fromkeys(fields, "PASS")})
+        gate.validate_upgrade_report(report, self.archive, "4" * 64, "V2.0.32")
+        for previous, older in (("V2.0.31", "V2.0.6"), ("V2.0.31", None), ("V2.0.30", "V2.0.29")):
+            invalid = dict(report, previousVersion=previous, olderVersion=older)
+            with self.assertRaises(ValueError):
+                gate.validate_upgrade_report(invalid, self.archive, "4" * 64, "V2.0.32")
+        for index in range(6):
+            reduced = dict(report, cases=report["cases"][:index] + report["cases"][index + 1:])
+            with self.assertRaises(ValueError):
+                gate.validate_upgrade_report(reduced, self.archive, "4" * 64, "V2.0.32")
+
+
 class PolicyTests(unittest.TestCase):
     def test_current_plan_defers_paid_rulesets_without_requesting_them(self):
         def response(endpoint, method="GET", data=None):

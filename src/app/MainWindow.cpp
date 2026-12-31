@@ -4568,7 +4568,7 @@ void MainWindow::DrawOwnerItem(const DRAWITEMSTRUCT& source) {
         const COLORREF ink = recording ? UiAccentInk(darkMode_) : (text == L"未设置" ? colors.muted : colors.text);
         DrawTextSimple(dc, text, textRect, ink, uiFont_,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-        if (item.itemState & ODS_FOCUS) DrawFocusRect(dc, &textRect);
+        UiButtonKeyboardFocus(dc, rect, item.itemState, Ui::Dpi, UiFocusInk(darkMode_));
         return;
     }
 
@@ -8790,7 +8790,7 @@ INT_PTR CALLBACK MainWindow::SettingsDialogProc(HWND dialog, UINT message, WPARA
             InvalidateRect(tab, nullptr, FALSE);
             for (HWND control : state->pages[i]) ShowWindow(control, page == i ? SW_SHOWNA : SW_HIDE);
         }
-        if (page == 1) UiDialogViewport::Fit(dialog, Ui::Dpi, {IDCANCEL, IDOK, 2561, 2562, IdShortcutEdit, IdShortcutReset}, Ui::Scale(52));
+        if (page == 1) UiDialogViewport::Fit(dialog, Ui::Dpi, {IDCANCEL, IDOK, 2561, 2562, IdShortcutEdit, IdShortcutReset}, Ui::Scale(80));
         else UiDialogViewport::Fit(dialog, Ui::Dpi);
     };
     auto refreshMcp = [&] {
